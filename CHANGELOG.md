@@ -8,12 +8,31 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.6.1-alpha] - 2026-12-01
+
+The Explorer's note under a multipart form now says what a multipart request sends, and the Explorer and the Nuxt
+module depend on newer releases of Vue, Vite and `@nuxt/kit`. Nothing else in the packages changes, and the
+format versions are unchanged.
+
 ### Fixed
 
 - The Explorer showed the note of a raw upload under every multipart form: that the file's bytes go with the declared
   content type and that its filename is not sent. A multipart form sends each file as a part of its own, with its
   filename and the content type `application/octet-stream`. The note under such a form now says so, and a form without a
   file field shows none.
+
+### Changed
+
+- `@kkdev92/tisilia-nuxt` depends on `@nuxt/kit` 4.7.0 instead of 4.6.4, the version Nuxt 4.7.0 itself depends on.
+- `@kkdev92/tisilia-explorer` depends on `vue` 3.5.46 instead of 3.5.45, `vite` 8.4.0 instead of 8.3.6 and
+  `@vitejs/plugin-vue` 6.0.11 instead of 6.0.10.
+
+### Compatibility
+
+- Use matching **0.6.1-alpha** NuGet and npm packages when exporting contracts and generating clients.
+- The Explorer's Vite 8.4.0 also becomes the Vite of an application that installs the Explorer next to Nuxt, unless the
+  application pins another. Nuxt 4.6.4 fails to build an application with pages on Vite 8.4.0 (`INVALID_EXTERNAL_ID` in
+  the server build), with or without Tisilia; Nuxt 4.7.0 builds it.
 
 ## [0.6.0-alpha] - 2026-11-16
 
@@ -523,7 +542,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.6.0-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.6.1-alpha...HEAD
+[0.6.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.6.1-alpha
 [0.6.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.6.0-alpha
 [0.5.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.5.0-alpha
 [0.4.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.4.1-alpha
