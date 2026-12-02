@@ -24,6 +24,11 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   when that changes. It also names an input whose directory does not exist yet, which it cannot watch until a later
   run finds it.
 - `--no-build` followed by an argument that is not an option took that argument as its value, and the build ran.
+- `int64()` and `uint64()` of the runtime returned a value for input that is not an integer, and a wrong one for a number
+  too large to be exact: `int64("")` and `int64("  ")` were `0n`, `int64("0x10")` was `16n`, `int64(true)` was `1n`, and
+  `int64(9007199254740993)` was `9007199254740992n`. They now take a bigint, a string that is an optional sign and
+  digits, or a number that is a safe integer, and anything else is a `CodecError` (`grammar`, `precision` or
+  `type-mismatch`).
 - `tisilia generate` refused every file with "escapes the output root" (TIS1501) when the config's `output` ended with a
   separator (`"output": "src/api/"`): a path the config schema accepts, and the one `tisilia init --output src/api/`
   wrote. The output directory is the same with or without the separator, and `init` stores it without. A module `root`
@@ -42,6 +47,10 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 - A script that passes a command an option it does not take now fails with exit code 2 where the option used to be
   ignored: `--allow-execute-binders` on `export` (it is `doctor`'s), `--verbose` on any command. Remove the option.
+- Code that passed `int64()` or `uint64()` a string with spaces around the digits, or in hexadecimal, octal or binary
+  notation, or a number beyond 2^53 − 1, now gets a `CodecError` where it got a value. Trim the string, or pass a bigint
+  (`int64(0x10n)`, `int64(BigInt(text))` for the notations `BigInt` reads). A string that is not a number at all, and a
+  number with a fraction, fail with a `CodecError` where they failed with a `SyntaxError` or a `RangeError`.
 
 ## [0.6.1-alpha] - 2026-12-01
 

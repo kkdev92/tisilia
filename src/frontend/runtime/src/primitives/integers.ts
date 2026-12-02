@@ -61,14 +61,38 @@ export function formatInteger(value: bigint): string {
   return value.toString(10);
 }
 
+/**
+ * A System.Int64 from a bigint, from a number that is a safe integer, or from the string form .NET reads as an integer
+ * (an optional sign and digits, see {@link parseIntegerString}). Anything else is a CodecError, never a value that was
+ * guessed or rounded on the way in.
+ */
 export function int64(value: bigint | number | string): Int64 {
-  const v = typeof value === "bigint" ? value : BigInt(value);
-  return checkIntegerRange("int64", v, "") as Int64;
+  return integerFrom("int64", value) as Int64;
 }
 
+/** A System.UInt64, from what {@link int64} takes. */
 export function uint64(value: bigint | number | string): UInt64 {
-  const v = typeof value === "bigint" ? value : BigInt(value);
-  return checkIntegerRange("uint64", v, "") as UInt64;
+  return integerFrom("uint64", value) as UInt64;
+}
+
+/**
+ * BigInt() is not asked to read the value: it reads "" and "  " as 0, "0x10" as 16 and true as 1, and a number beyond
+ * 2^53 − 1 names its nearest double (9007199254740993 arrives as 9007199254740992), so its digits are already lost.
+ */
+function integerFrom(name: "int64" | "uint64", value: unknown): bigint {
+  if (typeof value === "bigint") {
+    return checkIntegerRange(name, value, "");
+  }
+  if (typeof value === "string") {
+    return parseIntegerString(name, value, "");
+  }
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new CodecError("type-mismatch", "", `${name} requires a bigint, an integer number or a string of digits`);
+  }
+  if (!Number.isSafeInteger(value)) {
+    throw new CodecError("precision", "", `${name} from a number beyond 2^53 - 1 would carry digits the number has already lost; pass a bigint or a string`);
+  }
+  return checkIntegerRange(name, BigInt(value), "");
 }
 
 export function isSmallInteger(name: IntegerScalarName): boolean {

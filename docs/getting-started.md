@@ -237,7 +237,7 @@ tell Tisilia whether its value is secret.
 | C# | TypeScript |
 |---|---|
 | `int`, `short`, `byte`, `float`, `double` | `number` |
-| `long`, `ulong` | `Int64`, `UInt64` (bigint; `int64(…)`) |
+| `long`, `ulong` | `Int64`, `UInt64` (bigint; `int64(…)` of a bigint, a string of digits or a safe integer) |
 | `decimal` | `Decimal` (exact; `decimalFromString`, `formatDecimal`) |
 | `Guid` | `Guid` (`guid("…")`) |
 | `DateOnly`, `TimeOnly`, `DateTimeOffset`, `TimeSpan` | `DateOnly`, `TimeOnly`, `DateTimeOffset`, `Duration` (`parseDateOnly("2026-10-02")`, `formatDateOnly(…)` and the like; `dateTimeOffsetFromDate(new Date())` / `dateTimeOffsetToDate(…)` convert to and from a JS `Date`, which holds milliseconds) |
