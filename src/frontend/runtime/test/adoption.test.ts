@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildPlannedUrl, type RouteParameter, type RoutePlan } from "../src/http/routes.js";
-import { execute, fetchResponse, prepareRequest, type BufferedFile, type OperationDescriptor } from "../src/http/client.js";
+import { execute, fetchResponse, prepareRequest, type OperationDescriptor } from "../src/http/client.js";
 import { safeFileName, suggestedFileName } from "../src/http/filename.js";
 import { standardBinder } from "../src/http/binders.js";
 import { createHydrationEnvelope, checkHydrationEnvelope } from "../src/hydration.js";
