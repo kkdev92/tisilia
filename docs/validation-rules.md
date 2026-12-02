@@ -48,7 +48,7 @@ every envelope against the contract before it hydrates).
 | SV35 | hydration per case; binary is server-only even with an unsafe hand-authored descriptor | `SemanticValidator.Http`, runtime `hydration.ts`, Nuxt composable/core: SSR serverResult retained, safe envelope carries no file, hydration does not refetch it |
 | SV36 | redaction selectors resolve, safe fallback for invalid bodies; exposed response headers cannot name standard credentials (`authorization`, `proxy-authorization`, `cookie`, `cookie2`, `set-cookie`, `set-cookie2`), including server-only cases | `SemanticValidator.Http`, explorer `redactTree`/`wirePreview` |
 | SV37 | limits are positive safe integers, same bound in decoder and HTTP stream | `Pipeline` (config), runtime `limits.ts`, `transport.ts` |
-| SV38 | output path containment, symlinks, reserved names, case collisions | `OwnedOutput`, `PortableCodegen`, `TsGenerator`, `Commands.Explorer` |
+| SV38 | output path containment, symlinks, reserved names, case collisions | `PathContainment`, `OwnedOutput`, `PortableCodegen`, `TsGenerator`, `Commands.Explorer` |
 | SV39 | TypeScript ≥ 6, moduleMode / ESM / `.js` imports | `Commands.Conformance` (runner matrix), generator |
 | SV40 | portable imports/digests/ids, no project cycles | `PortableProjectLoader` |
 | SV41 | portable read token-unions reach one domain with a unique writer | `PortableProjectLoader` |

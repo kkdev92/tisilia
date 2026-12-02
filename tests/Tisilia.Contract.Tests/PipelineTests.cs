@@ -306,6 +306,113 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public void An_output_directory_written_with_a_trailing_separator_is_the_same_directory()
+    {
+        // "output": "web/generated/" is a path the config schema accepts, and names the directory "web/generated"
+        var configPath = WriteConfig(c => c["output"] = "web/generated/");
+        var output = Path.Combine(_root, "web", "generated");
+        var bag = new DiagnosticBag { File = configPath };
+        var config = Pipeline.LoadConfig(configPath, bag)!;
+        Assert.Equal(output, config.OutputRoot);
+        var plan = Pipeline.BuildPlan(config, bag)!;
+        Assert.True(OwnedOutput.Write(config.OutputRoot, plan.Output, previous: null, force: false, bag), string.Join("\n", bag.Items));
+        Assert.Empty(bag.Items);
+        Assert.All(plan.Output.Files, file => Assert.True(File.Exists(Path.Combine(output, file.Path)), file.Path));
+
+        // the writer takes the directory in either form as well: a second generation finds everything in place, and removes
+        // a file the previous one owned and this one no longer writes
+        var withSeparator = output + Path.DirectorySeparatorChar;
+        Assert.Empty(OwnedOutput.Check(withSeparator, plan.Output));
+        var stale = Path.Combine(output, "stale.ts");
+        File.WriteAllText(stale, "export {};\n");
+        var previous = OwnedOutput.ReadManifest(withSeparator, bag)!;
+        previous = previous with { Files = [.. previous.Files, new Documents.GeneratedFile { Path = "stale.ts", Digest = Generator.Canonical.TisiliaHash.Sha256OfBytes("export {};\n"u8) }] };
+        Assert.True(OwnedOutput.Write(withSeparator, plan.Output, previous, force: false, bag), string.Join("\n", bag.Items));
+        Assert.Empty(bag.Items);
+        Assert.False(File.Exists(stale));
+    }
+
+    [Fact]
+    public void A_directory_inside_the_output_that_is_a_link_is_not_written_through()
+    {
+        // generation writes files into directories under the output root: with one of them linked to a directory outside, those
+        // writes would land outside the output root
+        var (plan, bag) = Plan(WriteConfig());
+        var output = Path.Combine(_root, "web", "generated");
+        var outside = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(output);
+        Directory.CreateDirectory(outside);
+        var nested = plan!.Output.Files.Select(file => file.Path).First(path => path.Contains('/', StringComparison.Ordinal));
+        var linked = nested[..nested.IndexOf('/', StringComparison.Ordinal)];
+        LinkDirectory(Path.Combine(output, linked), outside);
+
+        Assert.False(OwnedOutput.Write(output, plan.Output, previous: null, force: true, bag));
+        // one diagnostic for the link, however many files lie behind it
+        var refused = Assert.Single(bag.Items);
+        Assert.Equal((TisiliaCodes.OutputPath, "SV38", DiagnosticSeverity.Error), (refused.Code, refused.Rule, refused.Severity));
+        Assert.Contains($"'{linked}' in the output root is a symlink or reparse point", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(outside));
+        // the plan is checked as a whole before the first write: nothing is written beside the link either
+        Assert.False(File.Exists(Path.Combine(output, "client.ts")));
+
+        // a file the previous generation owned behind such a link is not removed: it is not a file generation wrote
+        Directory.Delete(Path.Combine(output, linked));
+        Assert.True(OwnedOutput.Write(output, plan.Output, previous: null, force: false, bag = new DiagnosticBag()), string.Join("\n", bag.Items));
+        Directory.Delete(Path.Combine(output, linked), recursive: true);
+        LinkDirectory(Path.Combine(output, linked), outside);
+        var kept = Path.Combine(outside, "kept.ts");
+        File.WriteAllText(kept, "export {};\n");
+        var flat = plan.Output with { Files = [.. plan.Output.Files.Where(file => !file.Path.Contains('/', StringComparison.Ordinal))] };
+        var previous = OwnedOutput.ReadManifest(output, bag)!;
+        previous = previous with { Files = [.. previous.Files, new Documents.GeneratedFile { Path = linked + "/kept.ts", Digest = Generator.Canonical.TisiliaHash.Sha256OfBytes("export {};\n"u8) }] };
+        Assert.True(OwnedOutput.Write(output, flat, previous, force: false, bag), string.Join("\n", bag.Items));
+        Assert.True(File.Exists(kept));
+    }
+
+    [Fact]
+    public void A_leftover_staging_file_that_names_a_file_outside_is_replaced_and_never_written_into()
+    {
+        // files are staged as <name>.tisilia-tmp and then moved into place. A hard link under that name is another name of a
+        // file outside the output root: writing into it would change that file
+        var (plan, bag) = Plan(WriteConfig());
+        var output = Path.Combine(_root, "web", "generated");
+        Directory.CreateDirectory(output);
+        var outside = Path.Combine(_root, "outside.txt");
+        File.WriteAllText(outside, "mine\n");
+        File.CreateHardLink(Path.Combine(output, "client.ts.tisilia-tmp"), outside);
+        File.CreateHardLink(Path.Combine(output, OutputPlan.ManifestFileName + ".tisilia-tmp"), outside);
+
+        Assert.True(OwnedOutput.Write(output, plan!.Output, previous: null, force: false, bag), string.Join("\n", bag.Items));
+        Assert.Equal("mine\n", File.ReadAllText(outside));
+        Assert.Equal(ClientOf(plan), File.ReadAllText(Path.Combine(output, "client.ts")));
+        Assert.Empty(Directory.GetFiles(output, "*.tisilia-tmp", SearchOption.AllDirectories));
+    }
+
+    /// <summary>A directory link: a symbolic link where this process may create one, else (Windows without that privilege) a junction.</summary>
+    private static void LinkDirectory(string link, string target)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(link, target);
+        }
+        catch (Exception e) when (OperatingSystem.IsWindows() && e is IOException or UnauthorizedAccessException)
+        {
+            var mklink = new System.Diagnostics.ProcessStartInfo("cmd.exe") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            foreach (var argument in new[] { "/c", "mklink", "/J", link, target })
+            {
+                mklink.ArgumentList.Add(argument);
+            }
+
+            using var process = System.Diagnostics.Process.Start(mklink)!;
+            var error = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            Assert.True(process.ExitCode == 0, "mklink /J failed: " + error);
+        }
+
+        Assert.True(new DirectoryInfo(link).Attributes.HasFlag(FileAttributes.ReparsePoint));
+    }
+
+    [Fact]
     public void A_client_compiled_in_place_qualifies_while_its_compiled_files_are_unchanged()
     {
         // a bundler's client is compiled next to the generated sources for conformance, which records each compiled file:
@@ -472,6 +579,17 @@ public sealed class PipelineTests : IDisposable
         var config = JsonSerializer.Deserialize<ConfigDocument>(File.ReadAllText(ConfigPath), TisiliaJson.Options)!;
         Assert.Equal((SampleContracts.ApiId, "api/tisilia.contract.json", "web/src/generated", ModuleMode.Bundler), (config.ApiId, config.Contract, config.Output, config.Target.ModuleMode));
         Assert.Equal(Limits.Default, config.Limits);
+        var (plan, bag) = Plan(ConfigPath);
+        Assert.NotNull(plan);
+        Assert.Empty(bag.Items);
+    }
+
+    [Fact]
+    public void Init_stores_a_directory_given_with_a_trailing_separator_without_it()
+    {
+        // shell completion leaves "web/generated/": the config names the directory, and generates
+        Assert.Equal(ExitCodes.Success, Init("--contract", ContractPath, "--output", Path.Combine(_root, "web", "generated") + Path.DirectorySeparatorChar));
+        Assert.Equal("web/generated", JsonSerializer.Deserialize<ConfigDocument>(File.ReadAllText(ConfigPath), TisiliaJson.Options)!.Output);
         var (plan, bag) = Plan(ConfigPath);
         Assert.NotNull(plan);
         Assert.Empty(bag.Items);
