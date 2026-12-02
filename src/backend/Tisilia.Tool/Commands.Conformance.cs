@@ -22,6 +22,7 @@ public static partial class Commands
     /// </summary>
     public static async Task<int> ConformanceAsync(CommandLine cli, bool json)
     {
+        cli.Accept("conformance", "config", "project", "allow-execute-adapters", "client", "output", "report", "suite-output", "issuer", "seed", "cases", "operation", "environment", "no-build");
         var configPath = cli.Require("config");
         var project = Path.GetFullPath(cli.Require("project"));
         var seed = cli.WholeNumber("seed", 1UL);

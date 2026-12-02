@@ -26,6 +26,7 @@ public static partial class Commands
             throw new UsageException("explorer build --registry <file> --allow-execute-build [--output <dir>]");
         }
 
+        cli.Accept("explorer build", "registry", "allow-execute-build", "output");
         var registryPath = Path.GetFullPath(cli.Require("registry"));
         var bag = new DiagnosticBag { File = registryPath };
         if (!File.Exists(registryPath))

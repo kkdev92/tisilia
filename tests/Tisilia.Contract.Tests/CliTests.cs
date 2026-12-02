@@ -108,6 +108,120 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Watch_follows_the_inputs_a_later_run_names()
+    {
+        InitFixtureProject();
+        // a config that cannot be read when watching starts: the only input the first run can name is the config itself
+        var configPath = Path.Combine(_dir, "tisilia.json");
+        var config = File.ReadAllText(configPath);
+        File.WriteAllText(configPath, "{ not json");
+        var psi = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, WorkingDirectory = _dir };
+        foreach (var a in new[] { Path.Combine(AppContext.BaseDirectory, "Tisilia.Tool.dll"), "watch", "--config", "tisilia.json", "--runs", "50", "--debounce-ms", "100" })
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        using var process = Process.Start(psi)!;
+        try
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            Assert.NotNull(await ReadUntil(process.StandardError, "watching 1 file(s)", TimeSpan.FromMinutes(1)));
+
+            // repaired, the config names the contract, which lies in another directory: watch says that it follows it
+            File.WriteAllText(configPath, config);
+            Assert.True(await ReadUntil(process.StandardError, "now watching 2 file(s)", TimeSpan.FromSeconds(30)) is not null,
+                "after the config was repaired, watch did not start watching the contract it names");
+
+            // a change to the contract now runs generate: the client removed here comes back
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            var client = Path.Combine(_dir, "web", "generated", "client.ts");
+            Assert.True(File.Exists(client));
+            File.Delete(client);
+            File.SetLastWriteTimeUtc(Path.Combine(_dir, "api", "tisilia.contract.json"), DateTime.UtcNow);
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (!File.Exists(client) && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(100);
+            }
+
+            Assert.True(File.Exists(client), "a change to the contract did not run generate");
+        }
+        finally
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        }
+    }
+
+    /// <summary>The first line that contains <paramref name="text"/>, or null when none arrives in time (or the stream ends).</summary>
+    private static async Task<string?> ReadUntil(StreamReader reader, string text, TimeSpan timeout)
+    {
+        using var cancel = new CancellationTokenSource(timeout);
+        try
+        {
+            while (await reader.ReadLineAsync(cancel.Token) is { } line)
+            {
+                if (line.Contains(text, StringComparison.Ordinal))
+                {
+                    return line;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // nothing more arrived in time
+        }
+
+        return null;
+    }
+
+    [Theory]
+    [InlineData("check", "--config", "tisilia.json", "--ouput", "elsewhere")]
+    [InlineData("generate", "--config", "tisilia.json", "--forse")]
+    [InlineData("export", "--project", ".", "--allow-execute-project", "--timout", "5")]
+    // doctor's permission: export has no use for it
+    [InlineData("export", "--project", ".", "--allow-execute-project", "--allow-execute-binders")]
+    [InlineData("validate", "--contract", "c.json", "--verbose")]
+    [InlineData("codec", "generate", "--project", "p.json", "--config", "tisilia.json")]
+    public void An_option_the_command_does_not_take_is_a_usage_error_not_ignored(params string[] args)
+    {
+        var result = Run(args);
+        Assert.Equal(ExitCodes.ConfigOrSchema, result.ExitCode);
+        Assert.Contains("usage: '", result.Stderr, StringComparison.Ordinal);
+        Assert.Contains("' does not take --", result.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("Unhandled exception", result.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_mistyped_option_stops_the_command_before_it_does_anything()
+    {
+        InitFixtureProject();
+        // without the check, this generated without the evidence: an unqualified client, and nothing to notice it by
+        var mistyped = Run("generate", "--config", "tisilia.json", "--evidnce", "api/tisilia.evidence.json");
+        Assert.Equal(ExitCodes.ConfigOrSchema, mistyped.ExitCode);
+        Assert.Contains("usage: 'generate' does not take --evidnce (did you mean --evidence?); its options are --config --evidence --force --format --trusted-issuer", mistyped.Stderr, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(_dir, "web", "generated")));
+        Assert.Equal(ExitCodes.Success, Run("generate", "--config", "tisilia.json").ExitCode);
+        Assert.True(File.Exists(Path.Combine(_dir, "web", "generated", "client.ts")));
+    }
+
+    [Fact]
+    public void Help_and_version_are_answered_wherever_they_stand()
+    {
+        InitFixtureProject();
+        // `generate --help` asks for help, not for a generation
+        var help = Run("generate", "--config", "tisilia.json", "--help");
+        Assert.Equal(ExitCodes.Success, help.ExitCode);
+        Assert.Contains("commands:", help.Stdout, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(_dir, "web", "generated")));
+
+        var version = Run("--version");
+        Assert.Equal(ExitCodes.Success, version.ExitCode);
+        Assert.Equal(Run("version").Stdout, version.Stdout);
+        Assert.DoesNotContain("commands:", version.Stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_file_the_command_cannot_write_is_a_diagnostic_not_a_crash()
     {
         InitFixtureProject();

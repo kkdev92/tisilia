@@ -8,7 +8,11 @@ namespace Tisilia.Tool;
 public static partial class Commands
 {
     /// <summary><c>generate --config file [--force]</c>: validate → generate → own. No network, no C# build, no module execution.</summary>
-    public static Task<int> GenerateAsync(CommandLine cli, bool json) => Task.FromResult(Generate(cli.Require("config"), EvidencePaths(cli), TrustedIssuers(cli), cli.Flag("force"), json, out _));
+    public static Task<int> GenerateAsync(CommandLine cli, bool json)
+    {
+        cli.Accept("generate", "config", "evidence", "trusted-issuer", "force");
+        return Task.FromResult(Generate(cli.Require("config"), EvidencePaths(cli), TrustedIssuers(cli), cli.Flag("force"), json, out _));
+    }
 
     /// <summary>One generation run; <paramref name="inputs"/> receives the files the run depended on (config, contract, evidence) so that <c>watch</c> can observe them.</summary>
     internal static int Generate(string configPath, IReadOnlyList<string> evidencePaths, IReadOnlySet<string> trustedIssuers, bool force, bool json, out IReadOnlyList<string> inputs)
@@ -63,6 +67,7 @@ public static partial class Commands
     /// <summary><c>check --config file</c>: diff planned output against owned files; never writes. Exit 4 on differences.</summary>
     public static Task<int> CheckAsync(CommandLine cli, bool json)
     {
+        cli.Accept("check", "config", "evidence", "trusted-issuer");
         var configPath = cli.Require("config");
         var bag = new DiagnosticBag { File = configPath };
         var config = Pipeline.LoadConfig(configPath, bag);
@@ -117,6 +122,7 @@ public static partial class Commands
 
     public static int Diff(CommandLine cli, bool json)
     {
+        cli.Accept("diff", "old", "new");
         var oldPath = cli.Require("old");
         var newPath = cli.Require("new");
         var bag = new DiagnosticBag();
@@ -139,6 +145,9 @@ public static partial class Commands
     /// </summary>
     public static async Task<int> ExportAsync(CommandLine cli, bool json, bool doctor = false)
     {
+        // doctor is export with a report instead of a contract, and with the one permission export has no use for
+        string[] shared = ["project", "allow-execute-project", "output", "configuration", "environment", "no-build", "timeout"];
+        cli.Accept(doctor ? "doctor" : "export", doctor ? [.. shared, "allow-execute-binders"] : shared);
         var project = cli.Require("project");
         if (!cli.Flag("allow-execute-project"))
         {

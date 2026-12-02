@@ -16,6 +16,7 @@ public static partial class Commands
     /// </summary>
     public static int Init(CommandLine cli, bool json)
     {
+        cli.Accept("init", "contract", "output", "config", "api-id", "module-mode", "force");
         var configPath = Path.GetFullPath(cli.Option("config") ?? "tisilia.json");
         var configDirectory = Path.GetDirectoryName(configPath)!;
         var bag = new DiagnosticBag { File = configPath };

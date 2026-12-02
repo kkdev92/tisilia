@@ -30,7 +30,8 @@ if (cli.Option("format") is { } format && format is not ("json" or "text"))
 
 try
 {
-    var command = cli.Positional.Count > 0 ? cli.Positional[0] : "help";
+    // --help and --version are answered wherever they stand: `tisilia generate --help` asks for help, not for a generation
+    var command = cli.Flag("help") ? "help" : cli.Flag("version") ? "version" : cli.Positional.Count > 0 ? cli.Positional[0] : "help";
     return command switch
     {
         "init" => Commands.Init(cli, json),
@@ -78,21 +79,26 @@ static int Help()
           validate  --contract <file> [--format json]          structural + semantic validation (SV01–SV55), no code execution
           hash      --contract <file> [--write]                recompute semanticHash / profile fingerprints (--write updates the file)
           closure   --contract <file> --operation <id>[,..]    print the qualification closure record input
-          generate  --config <file> [--evidence a.json,b.json --trusted-issuer id]
+          generate  --config <file> [--evidence a.json,b.json --trusted-issuer id --force]
                                                                TypeScript client generation; valid evidence marks coverage qualified (SV45/46)
-          check     --config <file>                            compare owned generated files with what would be generated (no writes)
+          check     --config <file> [--evidence a.json,b.json --trusted-issuer id]
+                                                               compare owned generated files with what would be generated (no writes)
           diff      --old <file> --new <file>                  per-direction compatibility diff
           export    --project <dir> --allow-execute-project [--output <file> --configuration <c> --environment <e> --no-build --timeout <s>]
                                                                build, then run the application's export host (executes user code; 120 s by default)
           doctor    --project <dir> --allow-execute-project [--allow-execute-binders --format json --output <report.json> --no-build --timeout <s>]
                                                                aggregate adoption diagnostics; startup executes user code; no handler probing and no sandbox
-          conformance --config <file> --project <dir> --allow-execute-adapters [--client <dir> --output <evidence.json> --report <file> --issuer <id> --seed <n> --cases <n> --operation a,b]
+          conformance --config <file> --project <dir> --allow-execute-adapters [--client <dir> --output <evidence.json> --report <file> --suite-output <file> --issuer <id> --seed <n> --cases <n> --operation a,b --environment <e> --no-build]
                                                                run the standard suite through the C# and TypeScript runners and write evidence
-          codec generate --project <file>                      portable codec C#/TypeScript generation
+          codec generate --project <file> [--content-root <dir> --force]
+                                                               portable codec C#/TypeScript generation
           codec install-additional --project <dir> [--force]   install the additional codec module (Int128, Half, Uri, …) under the content root
           explorer build --registry <file> --allow-execute-build [--output <dir>]
                                                                bundle the Explorer with the registry's trusted modules (runs the package build)
-          watch     --config <file> [--runs <n> --debounce-ms <n>]   rerun generate when the contract/config/evidence files change (never exports or runs npm)
+          watch     --config <file> [--evidence a.json,b.json --trusted-issuer id --force --runs <n> --debounce-ms <n>]
+                                                               rerun generate when the contract/config/evidence files change (never exports or runs npm)
+
+        every command takes --format json|text; an option a command does not take is a usage error (exit 2)
 
         exit codes: 0 ok, 2 config/schema, 3 semantic/unsupported, 4 diff mismatch, 5 conformance, 6 external process, 7 safety policy
         """);
@@ -115,6 +121,7 @@ static int Version()
 
 static int Validate(CommandLine cli, bool json)
 {
+    cli.Accept("validate", "contract");
     var path = cli.Require("contract");
     var bag = new DiagnosticBag { File = path };
     var loaded = ContractLoader.LoadFile(path, bag);
@@ -135,6 +142,7 @@ static int Validate(CommandLine cli, bool json)
 
 static int Hash(CommandLine cli, bool json)
 {
+    cli.Accept("hash", "contract", "write");
     var path = cli.Require("contract");
     var bag = new DiagnosticBag { File = path };
     var node = TisiliaSchemas.ParseStrict(File.ReadAllText(path), bag);
@@ -177,6 +185,7 @@ static int Hash(CommandLine cli, bool json)
 
 static int ClosureCommand(CommandLine cli, bool json)
 {
+    cli.Accept("closure", "contract", "operation");
     var path = cli.Require("contract");
     var bag = new DiagnosticBag { File = path };
     var loaded = ContractLoader.LoadFile(path, bag);
