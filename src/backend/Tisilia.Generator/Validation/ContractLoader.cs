@@ -25,13 +25,14 @@ public static class ContractLoader
             return null;
         }
 
-        // Format/version first so that an old draft is reported as such rather than as a pile of schema errors.
-        var format = root["format"]?.GetValue<string>();
-        var version = root["version"]?.GetValue<string>();
-        if (format != TisiliaJson.Formats.Contract || version != TisiliaJson.ContractVersion)
+        // Format/version first so that an old draft is reported as such rather than as a pile of schema errors. The schema has
+        // not been applied yet, so neither is known to be a string: a number or an object there is another format, not a crash.
+        root.TryGetPropertyValue("format", out var format);
+        root.TryGetPropertyValue("version", out var version);
+        if (Text(format) != TisiliaJson.Formats.Contract || Text(version) != TisiliaJson.ContractVersion)
         {
             diagnostics.Error(TisiliaCodes.FormatOrVersion, "SV01", "/format",
-                $"expected format '{TisiliaJson.Formats.Contract}' version '{TisiliaJson.ContractVersion}' but found '{format}' / '{version}'",
+                $"expected format '{TisiliaJson.Formats.Contract}' version '{TisiliaJson.ContractVersion}' but found {Found(root, "format")} / {Found(root, "version")}",
                 fix: "re-export with matching Tisilia tooling and regenerate using its runtime; other contract versions are not supported. Documents are not silently converted");
             return null;
         }
@@ -60,6 +61,22 @@ public static class ContractLoader
 
         return new LoadedContract(root, document, file);
     }
+
+    /// <summary>The text of a JSON string, and null for a value of any other kind or none.</summary>
+    private static string? Text(JsonNode? node) => node is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    /// <summary>What a member holds, for a message: the string in quotes, the kind of another value, or "nothing".</summary>
+    private static string Found(JsonObject root, string member)
+        => !root.TryGetPropertyValue(member, out var node) ? "nothing"
+            : Text(node) is { } text ? $"'{text}'"
+            : node is null ? "null"
+            : node.GetValueKind() switch
+            {
+                JsonValueKind.Number => "a number",
+                JsonValueKind.True or JsonValueKind.False => "a boolean",
+                JsonValueKind.Array => "an array",
+                _ => "an object",
+            };
 
     public static LoadedContract? LoadFile(string path, DiagnosticBag diagnostics)
     {

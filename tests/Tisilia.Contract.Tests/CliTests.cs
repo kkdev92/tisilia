@@ -222,6 +222,25 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public void Export_does_not_point_at_the_diagnostics_of_an_earlier_run()
+    {
+        // a project that was never built: `dotnet run --no-build` ends before the application starts, so this run writes no
+        // diagnostics, and the file of an earlier run lies under the name this run would use
+        var app = Path.Combine(_dir, "app");
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(app, "app.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework></PropertyGroup></Project>");
+        var earlier = Path.Combine(app, "tisilia.contract.json.diagnostics.json");
+        File.WriteAllText(earlier, """[{"code":"TIS1001","severity":"error","message":"an error of an earlier run","path":"/format"}]""");
+
+        var result = Run("export", "--project", "app", "--allow-execute-project", "--no-build");
+        Assert.Equal(ExitCodes.ExternalProcessFailed, result.ExitCode);
+        Assert.False(File.Exists(earlier), "the diagnostics of an earlier run are still there, under the name of this run's");
+        Assert.DoesNotContain(earlier, result.Stderr, StringComparison.Ordinal);
+        Assert.Contains("before it wrote diagnostics", result.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_file_the_command_cannot_write_is_a_diagnostic_not_a_crash()
     {
         InitFixtureProject();

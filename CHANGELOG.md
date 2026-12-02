@@ -18,6 +18,14 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ### Fixed
 
+- A contract whose `format` or `version` is not a string (`"version": 1`, `"format": []`) ended `validate`, `closure`,
+  `diff`, `generate` and `check` with an unhandled exception and a stack trace. It is now the format-or-version error
+  (TIS1001) with exit code 2, and the message names what it found ("but found a number / '0.1'", and "nothing" for a
+  member that is absent).
+- `tisilia export` pointed at the diagnostics of an earlier run. When the application ended before it wrote its own (a
+  project that was not built, under `--no-build`), the message said "see …diagnostics.json", and the file there described
+  another run. `export` now removes that file before it starts, and says so when the application ended before it wrote
+  diagnostics.
 - `tisilia watch` kept watching the files its first run named. Started with a config it could not read, it watched the
   config alone and missed every change to the contract after the config was repaired; with a config changed to name a
   contract in another directory, it kept watching the old one. It now watches what the latest run read, and says so
