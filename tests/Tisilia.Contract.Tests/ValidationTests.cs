@@ -2,7 +2,6 @@ using System.Text.Json.Nodes;
 using Tisilia.Generator.Diagnostics;
 using Tisilia.Generator.Validation;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Tisilia.Contract.Tests;
 

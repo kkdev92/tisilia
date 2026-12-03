@@ -3,7 +3,6 @@ using Tisilia.Generator.Canonical;
 using Tisilia.Generator.Diagnostics;
 using Tisilia.Generator.Diff;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Tisilia.Contract.Tests;
 
