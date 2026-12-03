@@ -92,7 +92,8 @@ public static partial class Commands
         // the config stores paths relative to its own directory and never leaves it (common.schema.json safePath)
         string? RelativeToConfig(string name, string value)
         {
-            var relative = Path.GetRelativePath(configDirectory, Path.GetFullPath(value)).Replace('\\', '/');
+            // "--output generated/" names the directory "generated": the config stores it without the separator
+            var relative = Path.GetRelativePath(configDirectory, Path.TrimEndingDirectorySeparator(Path.GetFullPath(value))).Replace('\\', '/');
             if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith("../", StringComparison.Ordinal))
             {
                 return Invalid<string>("/" + name, $"--{name} '{value}' is outside {configDirectory}; config paths may not leave the config's directory",

@@ -8,6 +8,22 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Fixed
+
+- `tisilia generate` refused every file with "escapes the output root" (TIS1501) when the config's `output` ended with a
+  separator (`"output": "src/api/"`): a path the config schema accepts, and the one `tisilia init --output src/api/`
+  wrote. The output directory is the same with or without the separator, and `init` stores it without. A module `root`
+  of an Explorer registry that ended with a separator was refused the same way, and is accepted as well.
+
+### Security
+
+- Generation followed links inside the output directory. With a directory under it replaced by a symbolic link or a
+  junction (`generated/models` pointing elsewhere), `tisilia generate` wrote that directory's files to wherever the link
+  pointed; with a symbolic or hard link left under the name of a staging file (`client.ts.tisilia-tmp`), it wrote into
+  the file the link named. Generation now refuses to write when a directory on the way to a file is a link (SV38), does
+  not remove a previously generated file behind one, and replaces whatever lies under a staging name instead of writing
+  into it. Placing such a link takes write access to the output directory.
+
 ## [0.6.1-alpha] - 2026-12-01
 
 The Explorer's note under a multipart form now says what a multipart request sends, and the Explorer and the Nuxt

@@ -15,8 +15,8 @@ public sealed record OutputPlan(IReadOnlyList<GeneratedFile> Files, GenerationMa
 
 /// <summary>
 /// Ownership: generation writes only files recorded in the manifest, refuses to touch edited or foreign
-/// files, rejects paths outside the output root (including symlinks/reparse points) and replaces files atomically per file
-/// after every file was generated and checked.
+/// files, rejects paths outside the output root (including symlinks/reparse points, at the root, at a directory on the way
+/// to a file and at the file) and replaces files atomically per file after every file was generated and checked.
 /// </summary>
 public static partial class OwnedOutput
 {
@@ -103,7 +103,7 @@ public static partial class OwnedOutput
     /// <summary>Writes the plan. Fails closed on foreign files, edited owned files (unless <paramref name="force"/>), traversal and reparse points.</summary>
     public static bool Write(string outputRoot, OutputPlan plan, GenerationManifest? previous, bool force, DiagnosticBag bag)
     {
-        var root = Path.GetFullPath(outputRoot);
+        var root = PathContainment.NormalizeRoot(outputRoot);
         Directory.CreateDirectory(root);
         if (new DirectoryInfo(root).Attributes.HasFlag(FileAttributes.ReparsePoint))
         {
@@ -113,12 +113,25 @@ public static partial class OwnedOutput
 
         var owned = previous?.Files.ToDictionary(f => f.Path, f => f.Digest, StringComparer.Ordinal) ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var ok = true;
+        var links = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in plan.Files)
         {
-            var full = Path.GetFullPath(Path.Combine(root, file.Path.Replace('/', Path.DirectorySeparatorChar)));
-            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            var full = PathContainment.Resolve(root, file.Path);
+            if (full is null)
             {
                 bag.Error(TisiliaCodes.OutputPath, "SV38", "", $"generated path '{file.Path}' escapes the output root");
+                ok = false;
+                continue;
+            }
+
+            // a directory on the way that is a link takes the write to wherever it points; one diagnostic per link, not per file
+            if (PathContainment.LinkOnTheWay(root, full) is { } link)
+            {
+                if (links.Add(link))
+                {
+                    bag.Error(TisiliaCodes.OutputPath, "SV38", "", $"'{link}' in the output root is a symlink or reparse point; refusing to write through it", fix: "replace the link with a directory, or generate into another directory");
+                }
+
                 ok = false;
                 continue;
             }
@@ -173,7 +186,7 @@ public static partial class OwnedOutput
 
                 Directory.CreateDirectory(Path.GetDirectoryName(full)!);
                 var temp = full + ".tisilia-tmp";
-                File.WriteAllBytes(temp, file.Bytes);
+                WriteNew(temp, file.Bytes);
                 staged.Add((temp, full));
                 changed.Add(file.Path);
             }
@@ -183,7 +196,7 @@ public static partial class OwnedOutput
             if (!File.Exists(manifestFull) || File.ReadAllText(manifestFull).Replace("\r\n", "\n", StringComparison.Ordinal) != manifestText)
             {
                 var manifestTemp = manifestFull + ".tisilia-tmp";
-                File.WriteAllText(manifestTemp, manifestText);
+                WriteNew(manifestTemp, System.Text.Encoding.UTF8.GetBytes(manifestText));
                 staged.Add((manifestTemp, manifestFull));
             }
             foreach (var (temp, final) in staged)
@@ -219,8 +232,9 @@ public static partial class OwnedOutput
                     continue;
                 }
 
-                var full = Path.GetFullPath(Path.Combine(root, old.Path.Replace('/', Path.DirectorySeparatorChar)));
-                if (full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal) && File.Exists(full) && LineEndings.StillWritten(File.ReadAllBytes(full), old.Digest))
+                // a path that leaves the output root, by its text or through a link, is not one generation wrote
+                var full = PathContainment.Resolve(root, old.Path);
+                if (full is not null && PathContainment.LinkOnTheWay(root, full) is null && File.Exists(full) && LineEndings.StillWritten(File.ReadAllBytes(full), old.Digest))
                 {
                     File.Delete(full);
                     changed.Add(old.Path);
@@ -230,6 +244,18 @@ public static partial class OwnedOutput
 
         ReportStaleCompiledFiles(root, plan, changed, bag);
         return true;
+    }
+
+    /// <summary>
+    /// Writes a staging file that did not exist before. Whatever a previous, interrupted generation or anyone else left under
+    /// that name is removed first and never written into: a link there (symbolic or hard) names a file outside the output root,
+    /// and writing into it would change that file.
+    /// </summary>
+    private static void WriteNew(string path, byte[] bytes)
+    {
+        File.Delete(path);
+        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        stream.Write(bytes);
     }
 
     /// <summary>

@@ -4,6 +4,7 @@ using Tisilia.Contract;
 using Tisilia.Documents;
 using Tisilia.Generator.Canonical;
 using Tisilia.Generator.Diagnostics;
+using Tisilia.Generator.Ownership;
 using Tisilia.Generator.Validation;
 
 namespace Tisilia.Tool;
@@ -66,7 +67,7 @@ public static partial class Commands
         {
             var pointer = "/modules/" + index++;
             var manifestPath = Path.GetFullPath(Path.Combine(registryDir, entry!["manifest"]!.GetValue<string>()));
-            var moduleRoot = Path.GetFullPath(Path.Combine(registryDir, entry["root"]!.GetValue<string>()));
+            var moduleRoot = PathContainment.NormalizeRoot(Path.Combine(registryDir, entry["root"]!.GetValue<string>()));
             var trustedDigest = entry["digest"]!.GetValue<string>();
             if (!File.Exists(manifestPath))
             {
@@ -94,8 +95,8 @@ public static partial class Commands
             var artifacts = new List<(string Path, string File, string Digest)>();
             foreach (var artifact in manifest.Module.Artifacts.Where(a => a.Target == ArtifactTarget.Browser))
             {
-                var file = Path.GetFullPath(Path.Combine(moduleRoot, artifact.Path.Replace('/', Path.DirectorySeparatorChar)));
-                if (!file.StartsWith(moduleRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                var file = PathContainment.Resolve(moduleRoot, artifact.Path);
+                if (file is null)
                 {
                     bag.Error(TisiliaCodes.OutputPath, "SV38", pointer, $"module '{manifest.Module.Id}' artifact '{artifact.Path}' escapes its root '{moduleRoot}'");
                     continue;

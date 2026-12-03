@@ -50,7 +50,8 @@ public static class Pipeline
         }
 
         var dir = Path.GetDirectoryName(full)!;
-        return new LoadedConfig(config, dir, Path.GetFullPath(Path.Combine(dir, config.Contract)), Path.GetFullPath(Path.Combine(dir, config.Output)));
+        // "output": "generated/" names the same directory as "generated": every later path is built from the one without the separator
+        return new LoadedConfig(config, dir, Path.GetFullPath(Path.Combine(dir, config.Contract)), Ownership.PathContainment.NormalizeRoot(Path.Combine(dir, config.Output)));
     }
 
     private static void ValidateLimits(Limits limits, DiagnosticBag bag)
