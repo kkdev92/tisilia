@@ -166,6 +166,9 @@ public static partial class Commands
         }
 
         var timeout = TimeSpan.FromSeconds(timeoutSeconds);
+        // the diagnostics file is this run's: the export host writes it once the application has started. A run that ends before
+        // that (a failed build, a startup exception, the deadline) must not leave an earlier run's file under the same name
+        if (!doctor) { DeleteIfPresent(diagnosticsPath); }
         if (!cli.Flag("no-build"))
         {
             Console.Error.WriteLine($"tisilia export: dotnet build {project}");
@@ -230,7 +233,8 @@ public static partial class Commands
             DeleteIfPresent(staging);
             Console.Error.WriteLine(exit == 0
                 ? "the application exited without writing the contract: does it call AddTisilia (Tisilia.AspNetCore)?"
-                : $"export host exited with {exit}; see {diagnosticsPath}");
+                : File.Exists(diagnosticsPath) ? $"export host exited with {exit}; see {diagnosticsPath}"
+                : $"export host exited with {exit} before it wrote diagnostics; the application's output above says why");
             return exit == 3 ? ExitCodes.SemanticOrUnsupported : ExitCodes.ExternalProcessFailed;
         }
 
