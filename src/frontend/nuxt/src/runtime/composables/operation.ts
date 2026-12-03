@@ -1,4 +1,4 @@
-import { useAsyncData, useNuxtApp } from "nuxt/app";
+import { useAsyncData } from "nuxt/app";
 import type { AsyncData } from "nuxt/app";
 import type { ClientOptions, HydrationEnvelope, OperationDescriptor, OperationResult, PreparedRequest } from "@kkdev92/tisilia-runtime";
 import { CodecError, createHydrationEnvelope, executeWithRaw, failureEnvelopeOf, prepareRequest } from "@kkdev92/tisilia-runtime";
@@ -64,7 +64,6 @@ export function useTisiliaOperation<TArgs, TResult extends OperationResult = Ope
   args: MaybeRefOrGetter<TArgs>,
   options: UseTisiliaOperationOptions = {},
 ): TisiliaOperationData<TResult> & Promise<TisiliaOperationData<TResult>> {
-  const nuxtApp = useNuxtApp();
   const scope = useTisiliaScope();
   const requestScope = useTisiliaRequestScope();
   const clientOptions = clientOptionsFor(requestScope, operation, {
@@ -163,6 +162,5 @@ export function useTisiliaOperation<TArgs, TResult extends OperationResult = Ope
     clear: asyncData.clear,
   };
   const promise = asyncData.then(() => data) as Promise<TisiliaOperationData<TResult>>;
-  void nuxtApp;
   return Object.assign(promise, data);
 }

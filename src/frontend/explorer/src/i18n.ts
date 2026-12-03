@@ -519,7 +519,7 @@ const ja: Messages = {
   authorizeSubmit: "設定",
   close: "閉じる",
   credentialsMemoryOnly: "認証情報はこのページのメモリーにだけ保持され、保存も、URL・履歴・コード例への記載もしません。ページを再読み込みすると消えます。",
-  protectedOperations: (n) => ["認証が必要な操作: ", ` 件`],
+  protectedOperations: () => ["認証が必要な操作: ", ` 件`],
   authenticatesWith: "この API の認証方式",
   cookieAuth: "Cookie 認証",
   cookieAuthText: "このブラウザーでアプリケーションにサインインしてください。Explorer の呼び出しにはその Cookie が付きます。ページから Cookie ヘッダーは設定できません。",
