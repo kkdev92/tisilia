@@ -3,6 +3,11 @@
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- an xUnit.net v3 test project is an executable; `dotnet test` still runs it through the Visual Studio adapter -->
+    <OutputType>Exe</OutputType>
+    <!-- xUnit1051 wants the test's cancellation token passed to every call that takes one. The suite runs in under a minute and
+         no test is written to be stopped halfway, so the argument would be noise at some two hundred call sites -->
+    <NoWarn>$(NoWarn);xUnit1051</NoWarn>
     <RootNamespace>Tisilia.Contract.Tests</RootNamespace>
     <!-- DocumentationTests read the ids the compiler writes into this file -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -13,7 +18,7 @@
     <PackageReference Include="Microsoft.AspNetCore.TestHost" />
     <!-- drives Tisilia's source generator over sources the tests write (ResponseInferenceGeneratorTests) -->
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
-    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.v3.mtp-off" />
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
 

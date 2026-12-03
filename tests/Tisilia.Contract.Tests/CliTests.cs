@@ -11,7 +11,23 @@ public sealed class CliTests : IDisposable
 
     public CliTests() => Directory.CreateDirectory(_dir);
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose()
+    {
+        // on the Windows runners, the directory was still in use for a moment after a watch process the test had killed
+        // had exited: removing it is retried for up to ten seconds before that fails the test
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(_dir, recursive: true);
+                return;
+            }
+            catch (IOException) when (attempt < 100)
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
 
     private (int ExitCode, string Stdout, string Stderr) Run(params string[] args)
     {

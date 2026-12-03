@@ -17,7 +17,6 @@ using Tisilia.AspNetCore;
 using Tisilia.AspNetCore.Export;
 using Tisilia.Contract;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Tisilia.Contract.Tests;
 
