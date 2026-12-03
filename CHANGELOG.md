@@ -8,6 +8,13 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.7.0-alpha] - 2026-12-03
+
+The CLI refuses an option a command does not take, generation no longer follows links inside the output directory,
+and the runtime's `int64()` and `uint64()` take integers only: Compatibility says what a script or an application
+has to change. `tisilia watch` follows the files its latest run read, and a contract whose format or version is not a
+string is reported instead of ending the CLI with an exception. The format versions are unchanged.
+
 ### Changed
 
 - The CLI refuses an option a command does not take, with exit code 2 and a message that names the option, the option it
@@ -594,7 +601,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.6.1-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.7.0-alpha...HEAD
+[0.7.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.7.0-alpha
 [0.6.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.6.1-alpha
 [0.6.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.6.0-alpha
 [0.5.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.5.0-alpha
