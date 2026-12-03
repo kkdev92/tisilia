@@ -319,6 +319,22 @@ export function createContractRegistry(document: ContractDocument, options: Cont
   if (document.format !== "tisilia.contract" || document.version !== "0.1") {
     throw new Error("expected tisilia.contract 0.1: re-export with matching Tisilia tooling; other contract versions are not supported");
   }
+  const lookup = lookupOf(document, options);
+  const { registry } = lookup;
+  for (const codec of document.codecs) {
+    registry.registerLazy(codec.id, () => build(lookup, codec));
+  }
+
+  const operations = new Map<string, OperationDescriptor>();
+  for (const op of document.operations) {
+    operations.set(op.id, operationDescriptor(lookup, op));
+  }
+
+  return { apiId: document.apiId, semanticHash: document.semanticHash, registry, operations, document };
+}
+
+/** What the builders below look things up in: the contract's entries by id, the installed modules, and the registry the codecs resolve each other through. */
+function lookupOf(document: ContractDocument, options: ContractRegistryOptions) {
   const types = new Map(document.types.map((t) => [t.id, t] as const));
   const wires = new Map(document.wires.map((w) => [w.id, w] as const));
   const codecs = new Map(document.codecs.map((c) => [c.id, c] as const));
@@ -327,374 +343,391 @@ export function createContractRegistry(document: ContractDocument, options: Cont
   const binders = new Map(document.binders.map((b) => [b.id, b] as const));
   const modules = options.modules ?? new Map<string, Readonly<Record<string, unknown>>>();
   const registry = new CodecRegistry();
+  return { document, types, wires, codecs, bindings, comparers, binders, modules, registry };
+}
 
-  const moduleExport = (impl: ContractImpl, role: string): unknown => {
-    if (impl.kind !== "module" || impl.moduleId === undefined || impl.exportName === undefined) {
-      throw new CodecError("unsupported", "", `a ${role} capability of a module codec must name a module export`);
-    }
-    const exports = modules.get(impl.moduleId);
-    if (exports === undefined) {
-      throw new CodecError("unsupported", "", `Tisilia module '${impl.moduleId}' is not installed`, impl.moduleId);
-    }
-    const value = exports[impl.exportName];
-    if (value === undefined) {
-      throw new CodecError("unsupported", "", `Tisilia module '${impl.moduleId}' has no export '${impl.exportName}'`, impl.moduleId);
-    }
-    return value;
-  };
+type ContractLookup = ReturnType<typeof lookupOf>;
 
-  const nameMatchingOf = (id: string | undefined): NameMatching => {
-    if (id === undefined) {
-      return "ordinal";
-    }
-    const direct = builtinName(id);
-    const viaBinding = direct ?? (bindings.get(id)?.implementation.kind === "builtin" ? builtinName(bindings.get(id)!.implementation.id ?? "") : undefined);
-    return viaBinding === "ordinal-ignore-case" ? "ordinal-ignore-case" : "ordinal";
-  };
-  const duplicatesOf = (id: string | undefined): DuplicatePolicy => {
-    if (id === undefined) {
-      return "reject";
-    }
-    const direct = builtinName(id);
-    const viaBinding = direct ?? (bindings.get(id)?.implementation.kind === "builtin" ? builtinName(bindings.get(id)!.implementation.id ?? "") : undefined);
-    return viaBinding === "last-wins" ? "last-wins" : "reject";
-  };
-  const comparerOf = (comparerId: string): KeyComparer => {
-    const comparer = comparers.get(comparerId);
-    if (comparer?.bindingId === "tisilia.comparer.ordinal-ignore-case@0.1") {
-      return "ordinal-ignore-case";
-    }
-    if (comparer?.bindingId === "tisilia.comparer.structural@0.1") {
-      return "structural";
-    }
+function moduleExport({ modules }: ContractLookup, impl: ContractImpl, role: string): unknown {
+  if (impl.kind !== "module" || impl.moduleId === undefined || impl.exportName === undefined) {
+    throw new CodecError("unsupported", "", `a ${role} capability of a module codec must name a module export`);
+  }
+  const exports = modules.get(impl.moduleId);
+  if (exports === undefined) {
+    throw new CodecError("unsupported", "", `Tisilia module '${impl.moduleId}' is not installed`, impl.moduleId);
+  }
+  const value = exports[impl.exportName];
+  if (value === undefined) {
+    throw new CodecError("unsupported", "", `Tisilia module '${impl.moduleId}' has no export '${impl.exportName}'`, impl.moduleId);
+  }
+  return value;
+}
+
+function nameMatchingOf({ bindings }: ContractLookup, id: string | undefined): NameMatching {
+  if (id === undefined) {
     return "ordinal";
-  };
-  const wireShape = (ref: ContractWireRef | undefined): ContractWireShape | undefined => (ref === undefined ? undefined : wires.get(ref.wireId)?.shape);
+  }
+  const direct = builtinName(id);
+  const viaBinding = direct ?? (bindings.get(id)?.implementation.kind === "builtin" ? builtinName(bindings.get(id)!.implementation.id ?? "") : undefined);
+  return viaBinding === "ordinal-ignore-case" ? "ordinal-ignore-case" : "ordinal";
+}
 
-  // the binding's declared non-secret context (the converter instance's settings) reaches the module through
-  // the codec context, exactly as the generated client and the conformance runner pass it
-  const boundContext = (codec: ContractCodec): ((context: CodecContext) => CodecContext) => {
-    const entries = (bindings.get(codec.bindingId)?.context ?? []).filter((e) => !e.confidential);
-    if (entries.length === 0) {
-      return (context) => context;
-    }
-    const record: Record<string, string> = {};
-    for (const entry of entries) {
-      record[entry.name] = entry.value;
-    }
-    return (context) => withContext(context, record);
-  };
+function duplicatesOf({ bindings }: ContractLookup, id: string | undefined): DuplicatePolicy {
+  if (id === undefined) {
+    return "reject";
+  }
+  const direct = builtinName(id);
+  const viaBinding = direct ?? (bindings.get(id)?.implementation.kind === "builtin" ? builtinName(bindings.get(id)!.implementation.id ?? "") : undefined);
+  return viaBinding === "last-wins" ? "last-wins" : "reject";
+}
 
-  const buildPaired = (codec: ContractCodec): Codec<unknown> => {
-    const caps = codec.capabilities;
-    const bound = boundContext(codec);
-    const validator = moduleExport(codec.validateDomain, "validator") as { validateDomain(value: unknown, context: CodecContext): unknown };
-    const built: { -readonly [K in keyof Codec<unknown>]: Codec<unknown>[K] } = {
+function comparerOf({ comparers }: ContractLookup, comparerId: string): KeyComparer {
+  const comparer = comparers.get(comparerId);
+  if (comparer?.bindingId === "tisilia.comparer.ordinal-ignore-case@0.1") {
+    return "ordinal-ignore-case";
+  }
+  if (comparer?.bindingId === "tisilia.comparer.structural@0.1") {
+    return "structural";
+  }
+  return "ordinal";
+}
+
+function wireShape({ wires }: ContractLookup, ref: ContractWireRef | undefined): ContractWireShape | undefined {
+  return ref === undefined ? undefined : wires.get(ref.wireId)?.shape;
+}
+
+// the binding's declared non-secret context (the converter instance's settings) reaches the module through
+// the codec context, exactly as the generated client and the conformance runner pass it
+function boundContext({ bindings }: ContractLookup, codec: ContractCodec): (context: CodecContext) => CodecContext {
+  const entries = (bindings.get(codec.bindingId)?.context ?? []).filter((e) => !e.confidential);
+  if (entries.length === 0) {
+    return (context) => context;
+  }
+  const record: Record<string, string> = {};
+  for (const entry of entries) {
+    record[entry.name] = entry.value;
+  }
+  return (context) => withContext(context, record);
+}
+
+function buildPaired(lookup: ContractLookup, codec: ContractCodec): Codec<unknown> {
+  const caps = codec.capabilities;
+  const bound = boundContext(lookup, codec);
+  const validator = moduleExport(lookup, codec.validateDomain, "validator") as { validateDomain(value: unknown, context: CodecContext): unknown };
+  const built: { -readonly [K in keyof Codec<unknown>]: Codec<unknown>[K] } = {
+    id: codec.id,
+    typeId: codec.typeId,
+    validateDomain: (value, context) => validator.validateDomain(value, bound(context)),
+  };
+  if (caps.request !== undefined) {
+    const impl = moduleExport(lookup, caps.request.implementation, "codec") as { encodeRequest(value: unknown, context: CodecContext): JsonValue };
+    built.encodeRequest = (value, context) => impl.encodeRequest(value, bound(context));
+  }
+  if (caps.response !== undefined) {
+    const impl = moduleExport(lookup, caps.response.implementation, "codec") as { decodeResponse(wire: JsonValue, context: CodecContext): unknown };
+    built.decodeResponse = (wire, context) => impl.decodeResponse(wire, bound(context));
+  }
+  if (caps.requestKey !== undefined) {
+    const impl = moduleExport(lookup, caps.requestKey.implementation, "key-codec") as { encodeKey(value: unknown, context: CodecContext): string };
+    built.encodeKey = (value, context) => impl.encodeKey(value, bound(context));
+  }
+  if (caps.responseKey !== undefined) {
+    const impl = moduleExport(lookup, caps.responseKey.implementation, "key-codec") as { decodeKey(value: string, context: CodecContext): unknown };
+    built.decodeKey = (value, context) => impl.decodeKey(value, bound(context));
+  }
+  if (caps.requestInput !== undefined) {
+    const impl = moduleExport(lookup, caps.requestInput.implementation, "request-input") as { parseRequestInput(value: string | JsonValue, context: CodecContext): unknown };
+    built.parseRequestInput = (value, context) => impl.parseRequestInput(value, bound(context));
+  }
+  return built;
+}
+
+// an XML codec (MVC's XmlSerializer formatters) is read from its XML wire, as the generated client does
+function buildXml(lookup: ContractLookup, codec: ContractCodec, model: ContractModel): Codec<unknown> {
+  const { types, registry } = lookup;
+  const caps = codec.capabilities;
+  const wire = wireShape(lookup, (caps.response ?? caps.request)?.wire);
+  const directions = { request: caps.request !== undefined, response: caps.response !== undefined };
+  const shape = model.shape;
+  if (wire?.kind === "xml-text" && shape.kind === "primitive") {
+    const grammar = builtinName(wire.grammarId) as XmlScalarGrammar;
+    return xmlTextCodec({ id: codec.id, typeId: codec.typeId, scalar: scalarNameOf(shape.primitiveId), grammar });
+  }
+  if (wire?.kind === "xml-text" && shape.kind === "enum") {
+    return xmlEnumCodec({
       id: codec.id,
       typeId: codec.typeId,
-      validateDomain: (value, context) => validator.validateDomain(value, bound(context)),
-    };
-    if (caps.request !== undefined) {
-      const impl = moduleExport(caps.request.implementation, "codec") as { encodeRequest(value: unknown, context: CodecContext): JsonValue };
-      built.encodeRequest = (value, context) => impl.encodeRequest(value, bound(context));
-    }
-    if (caps.response !== undefined) {
-      const impl = moduleExport(caps.response.implementation, "codec") as { decodeResponse(wire: JsonValue, context: CodecContext): unknown };
-      built.decodeResponse = (wire, context) => impl.decodeResponse(wire, bound(context));
-    }
-    if (caps.requestKey !== undefined) {
-      const impl = moduleExport(caps.requestKey.implementation, "key-codec") as { encodeKey(value: unknown, context: CodecContext): string };
-      built.encodeKey = (value, context) => impl.encodeKey(value, bound(context));
-    }
-    if (caps.responseKey !== undefined) {
-      const impl = moduleExport(caps.responseKey.implementation, "key-codec") as { decodeKey(value: string, context: CodecContext): unknown };
-      built.decodeKey = (value, context) => impl.decodeKey(value, bound(context));
-    }
-    if (caps.requestInput !== undefined) {
-      const impl = moduleExport(caps.requestInput.implementation, "request-input") as { parseRequestInput(value: string | JsonValue, context: CodecContext): unknown };
-      built.parseRequestInput = (value, context) => impl.parseRequestInput(value, bound(context));
-    }
-    return built;
-  };
-
-  // an XML codec (MVC's XmlSerializer formatters) is read from its XML wire, as the generated client does
-  const buildXml = (codec: ContractCodec, model: ContractModel): Codec<unknown> => {
-    const caps = codec.capabilities;
-    const wire = wireShape((caps.response ?? caps.request)?.wire);
-    const directions = { request: caps.request !== undefined, response: caps.response !== undefined };
-    const shape = model.shape;
-    if (wire?.kind === "xml-text" && shape.kind === "primitive") {
-      const grammar = builtinName(wire.grammarId) as XmlScalarGrammar;
-      return xmlTextCodec({ id: codec.id, typeId: codec.typeId, scalar: scalarNameOf(shape.primitiveId), grammar });
-    }
-    if (wire?.kind === "xml-text" && shape.kind === "enum") {
-      return xmlEnumCodec({
-        id: codec.id,
-        typeId: codec.typeId,
-        underlying: scalarNameOf(shape.underlyingPrimitiveId) as "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" | "int64" | "uint64",
-        flags: shape.flags,
-        members: shape.members.map((m) => ({ name: m.name, value: BigInt(m.value) })),
-        names: (wire.names ?? []).map((n) => ({ value: BigInt(n.value), name: n.name })),
-      }) as Codec<unknown>;
-    }
-    if (wire?.kind === "xml-element" && shape.kind === "object") {
-      const member = (m: ContractXmlMember): XmlMemberDescriptor => {
-        const property = shape.properties.find((p) => p.name === m.property);
-        if (property === undefined) {
-          throw new CodecError("unsupported", "", `XML codec '${codec.id}' has no domain property '${m.property}'`, codec.id);
-        }
-        const collection = m.repeated === true ? types.get(property.use.typeId)?.shape : undefined;
-        if (m.repeated === true && collection?.kind !== "array") {
-          throw new CodecError("unsupported", "", `XML codec '${codec.id}': repeated member '${m.property}' is not a collection`, codec.id);
-        }
-        const value = collection?.kind === "array" ? collection.element : property.use;
-        return {
-          property: m.property,
-          ...(m.name !== undefined ? { name: m.name } : {}),
-          ...(m.namespace !== undefined ? { ns: m.namespace } : {}),
-          codec: () => registry.get(value.codecId),
-          presence: property.presence,
-          wirePresence: m.presence,
-          nullable: value.semanticNullable,
-          ...(m.nillable === true ? { nillable: true } : {}),
-          ...(m.repeated === true ? { repeated: true } : {}),
-          ...(m.default !== undefined ? { default: m.default } : {}),
-        };
+      underlying: scalarNameOf(shape.underlyingPrimitiveId) as "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" | "int64" | "uint64",
+      flags: shape.flags,
+      members: shape.members.map((m) => ({ name: m.name, value: BigInt(m.value) })),
+      names: (wire.names ?? []).map((n) => ({ value: BigInt(n.value), name: n.name })),
+    }) as Codec<unknown>;
+  }
+  if (wire?.kind === "xml-element" && shape.kind === "object") {
+    const member = (m: ContractXmlMember): XmlMemberDescriptor => {
+      const property = shape.properties.find((p) => p.name === m.property);
+      if (property === undefined) {
+        throw new CodecError("unsupported", "", `XML codec '${codec.id}' has no domain property '${m.property}'`, codec.id);
+      }
+      const collection = m.repeated === true ? types.get(property.use.typeId)?.shape : undefined;
+      if (m.repeated === true && collection?.kind !== "array") {
+        throw new CodecError("unsupported", "", `XML codec '${codec.id}': repeated member '${m.property}' is not a collection`, codec.id);
+      }
+      const value = collection?.kind === "array" ? collection.element : property.use;
+      return {
+        property: m.property,
+        ...(m.name !== undefined ? { name: m.name } : {}),
+        ...(m.namespace !== undefined ? { ns: m.namespace } : {}),
+        codec: () => registry.get(value.codecId),
+        presence: property.presence,
+        wirePresence: m.presence,
+        nullable: value.semanticNullable,
+        ...(m.nillable === true ? { nillable: true } : {}),
+        ...(m.repeated === true ? { repeated: true } : {}),
+        ...(m.default !== undefined ? { default: m.default } : {}),
       };
-      return xmlElementCodec({ id: codec.id, typeId: codec.typeId, attributes: wire.attributes.map(member), elements: wire.elements.map(member), ...(wire.text !== undefined ? { text: member(wire.text) } : {}), ...directions }) as Codec<unknown>;
-    }
-    if (wire?.kind === "xml-items" && shape.kind === "array") {
-      return xmlItemsCodec({
-        id: codec.id,
-        typeId: codec.typeId,
-        item: { name: wire.item.name, ...(wire.item.namespace !== undefined ? { ns: wire.item.namespace } : {}), ...(wire.item.nillable === true ? { nillable: true } : {}) },
-        element: () => registry.get(shape.element.codecId),
-        elementNullable: shape.element.semanticNullable,
-        ...directions,
-      }) as Codec<unknown>;
-    }
-    throw new CodecError("unsupported", "", `XML codec '${codec.id}' does not convert a ${shape.kind} model through a ${wire?.kind ?? "missing"} wire`, codec.id);
-  };
+    };
+    return xmlElementCodec({ id: codec.id, typeId: codec.typeId, attributes: wire.attributes.map(member), elements: wire.elements.map(member), ...(wire.text !== undefined ? { text: member(wire.text) } : {}), ...directions }) as Codec<unknown>;
+  }
+  if (wire?.kind === "xml-items" && shape.kind === "array") {
+    return xmlItemsCodec({
+      id: codec.id,
+      typeId: codec.typeId,
+      item: { name: wire.item.name, ...(wire.item.namespace !== undefined ? { ns: wire.item.namespace } : {}), ...(wire.item.nillable === true ? { nillable: true } : {}) },
+      element: () => registry.get(shape.element.codecId),
+      elementNullable: shape.element.semanticNullable,
+      ...directions,
+    }) as Codec<unknown>;
+  }
+  throw new CodecError("unsupported", "", `XML codec '${codec.id}' does not convert a ${shape.kind} model through a ${wire?.kind ?? "missing"} wire`, codec.id);
+}
 
-  const build = (codec: ContractCodec): Codec<unknown> => {
-    if (codec.bindingId === "tisilia.binding.xml-serializer@0.1") {
-      const model = types.get(codec.typeId);
-      if (model === undefined) {
-        throw new CodecError("unsupported", "", `codec '${codec.id}' references unknown type '${codec.typeId}'`, codec.id);
-      }
-      return buildXml(codec, model);
-    }
-    // the nullable wrapper of any codec — a module codec's too, which keeps the module's origin — passes null by itself (null behavior
-    // bypass) and hands every other value to the codec it wraps, as the generated client does
-    if (codec.id.endsWith(".nullable")) {
-      const inner = codec.id.slice(0, -".nullable".length);
-      if (codecs.has(inner)) {
-        return nullableCodec(() => registry.get(inner), codec.id) as Codec<unknown>;
-      }
-    }
-    if (codec.origin !== "builtin") {
-      return buildPaired(codec);
-    }
+/** The codec of one entry of the contract: an XML codec, the nullable wrapper of another codec, a module's codec, or a builtin one. */
+function build(lookup: ContractLookup, codec: ContractCodec): Codec<unknown> {
+  const { types, codecs, registry } = lookup;
+  if (codec.bindingId === "tisilia.binding.xml-serializer@0.1") {
     const model = types.get(codec.typeId);
     if (model === undefined) {
       throw new CodecError("unsupported", "", `codec '${codec.id}' references unknown type '${codec.typeId}'`, codec.id);
     }
-    const caps = codec.capabilities;
-    const shape = model.shape;
-    switch (shape.kind) {
-      case "primitive": {
-        const wire = wireShape((caps.response ?? caps.request)?.wire);
-        const lengths = wire?.kind === "string" ? { ...(wire.minUtf16Length !== undefined ? { minUtf16Length: wire.minUtf16Length } : {}), ...(wire.maxUtf16Length !== undefined ? { maxUtf16Length: wire.maxUtf16Length } : {}) } : {};
-        // a builtin codec bound to a contract binding (the DateTime codecs to the server's time zone) reads the binding's context
-        const entries = (bindings.get(codec.bindingId)?.context ?? []).filter((e) => !e.confidential);
-        const context = entries.length === 0 ? {} : { context: Object.fromEntries(entries.map((e) => [e.name, e.value])) };
-        return scalarCodec(scalarNameOf(shape.primitiveId), { id: codec.id, typeId: codec.typeId, numbers: numbersOf(codec.id), ...lengths, ...context });
-      }
-      case "object": {
-        const readWire = wireShape(caps.request?.wire);
-        const writeWire = wireShape(caps.response?.wire);
-        const readObject = readWire?.kind === "object" ? readWire : undefined;
-        const writeObject = writeWire?.kind === "object" ? writeWire : undefined;
-        const properties: PropertyDescriptor[] = shape.properties.map((p) => ({
-          name: p.name,
-          codec: () => registry.get(p.use.codecId),
-          presence: p.presence,
-          readPresence: readObject?.properties.find((x) => x.name === p.name)?.presence ?? p.presence,
-          writePresence: writeObject?.properties.find((x) => x.name === p.name)?.presence ?? p.presence,
-          nullable: p.use.semanticNullable,
-        }));
-        const any = readObject ?? writeObject;
-        const extension = shape.extension.kind === "capture" ? shape.extension.value.codecId : undefined;
-        return objectCodec({
-          id: codec.id,
-          typeId: codec.typeId,
-          properties,
-          nameMatching: nameMatchingOf(any?.nameMatchingId),
-          duplicates: duplicatesOf(any?.duplicatePolicyId),
-          readAdditional: readObject?.additional.kind ?? "ignore",
-          writeAdditional: writeObject?.additional.kind ?? "ignore",
-          ...(extension !== undefined ? { extension: () => registry.get(extension), extensionProperty: "extensions" } : {}),
-          request: caps.request !== undefined,
-          response: caps.response !== undefined,
-          ...(writeObject?.referenceMetadata === true ? { referenceMetadata: true } : {}),
-          ...(readObject?.referenceMetadata === true ? { requestReferenceMetadata: true } : {}),
-        });
-      }
-      case "array": {
-        const written = wireShape(caps.response?.wire);
-        const read = wireShape(caps.request?.wire);
-        return arrayCodec({ id: codec.id, typeId: codec.typeId, element: () => registry.get(shape.element.codecId), elementNullable: shape.element.semanticNullable,
-          ...(written?.kind === "array" && written.referenceMetadata === true ? { referenceMetadata: true } : {}),
-          ...(read?.kind === "array" && read.referenceMetadata === true ? { requestReferenceMetadata: true } : {}) }) as Codec<unknown>;
-      }
-      case "map": {
-        const written = wireShape(caps.response?.wire);
-        const read = wireShape(caps.request?.wire);
-        return mapCodec({ id: codec.id, typeId: codec.typeId, key: () => registry.get(shape.key.codecId), value: () => registry.get(shape.value.codecId), valueNullable: shape.value.semanticNullable, comparer: comparerOf(shape.comparerId),
-          ...(written?.kind === "object" && written.referenceMetadata === true ? { referenceMetadata: true } : {}),
-          ...(read?.kind === "object" && read.referenceMetadata === true ? { requestReferenceMetadata: true } : {}) }) as Codec<unknown>;
-      }
-      case "enum": {
-        if (shape.nameDomain === true) {
-          // the client holds the names the server writes
-          return enumNameCodec({ id: codec.id, typeId: codec.typeId, names: [...new Set(shape.members.map((m) => m.serializedName ?? m.name))] }) as Codec<unknown>;
-        }
-        const stringForm = wireShape(caps.response?.wire)?.kind === "token-union";
-        const members: EnumMember[] = shape.members.map((m) => ({ name: m.name, value: BigInt(m.value), ...(m.serializedName !== undefined ? { serializedName: m.serializedName } : {}) }));
-        return enumCodec({
-          id: codec.id,
-          typeId: codec.typeId,
-          underlying: scalarNameOf(shape.underlyingPrimitiveId) as EnumMember extends never ? never : "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" | "int64" | "uint64",
-          flags: shape.flags,
-          allowUndefinedInteger: shape.allowUndefinedInteger,
-          stringForm,
-          members,
-        }) as Codec<unknown>;
-      }
-      case "union": {
-        const wire = wireShape((caps.response ?? caps.request)?.wire);
-        if (wire?.kind !== "tagged-union") {
-          throw new CodecError("unsupported", "", `union codec '${codec.id}' has no tagged-union wire`, codec.id);
-        }
-        return taggedUnionCodec({
-          id: codec.id,
-          typeId: codec.typeId,
-          discriminator: wire.discriminator,
-          tagProperty: wire.discriminator,
-          variants: shape.variants.map((v, i) => {
-            const wireTag = wire.variants[i]?.tag;
-            const tag: string | bigint = wireTag?.kind === "number" ? BigInt(wireTag.text) : wireTag?.kind === "string" ? wireTag.value : v.tag;
-            return { tag, codec: () => registry.get(v.use.codecId) };
-          }),
-          ...(wireShape(caps.response?.wire)?.kind === "tagged-union" && wire.referenceMetadata === true ? { referenceMetadata: true } : {}),
-        }) as Codec<unknown>;
-      }
-      case "brand":
-        return brandCodec(codec.id, codec.typeId, () => registry.get(shape.base.codecId));
-    }
-  };
-
-  for (const codec of document.codecs) {
-    registry.registerLazy(codec.id, () => build(codec));
+    return buildXml(lookup, codec, model);
   }
-
-  const profileOf = (op: ContractOperation): string => {
-    if (op.requestBody.kind === "json") {
-      return op.requestBody.profileId;
+  // the nullable wrapper of any codec — a module codec's too, which keeps the module's origin — passes null by itself (null behavior
+  // bypass) and hands every other value to the codec it wraps, as the generated client does
+  if (codec.id.endsWith(".nullable")) {
+    const inner = codec.id.slice(0, -".nullable".length);
+    if (codecs.has(inner)) {
+      return nullableCodec(() => registry.get(inner), codec.id) as Codec<unknown>;
     }
-    for (const r of op.responses) {
-      if (r.body.kind === "sse" && r.body.profileId !== undefined) { return r.body.profileId; }
-      if (r.body.kind === "json") {
-        return r.body.profileId;
-      }
-    }
-    return "";
-  };
+  }
+  if (codec.origin !== "builtin") {
+    return buildPaired(lookup, codec);
+  }
+  return buildBuiltin(lookup, codec);
+}
 
-  const operations = new Map<string, OperationDescriptor>();
-  for (const op of document.operations) {
-    validateRoutePlan(op.routePlan, op.route, op.parameters);
-    const parameters: ParameterDescriptor[] = op.parameters.map((p) => {
-      const binder = binders.get(p.binderId);
-      if (binder === undefined) {
-        throw new Error(`operation '${op.id}': unknown binder '${p.binderId}'`);
-      }
-      const model = types.get(binder.typeId);
-      const binderOptions = { id: binder.id, cardinality: binder.cardinality, nullPolicy: binder.nullPolicy, emptyPolicy: binder.emptyPolicy, ...(binder.nullLiteral !== undefined ? { nullLiteral: binder.nullLiteral } : {}) };
-      // a module type's parameter is written with its request codec's canonical text
-      const valueCodec = p.use.codecId.endsWith(".nullable") ? p.use.codecId.slice(0, -".nullable".length) : p.use.codecId;
-      return {
-        id: p.id,
+/** A builtin codec, by the shape of its type. */
+function buildBuiltin(lookup: ContractLookup, codec: ContractCodec): Codec<unknown> {
+  const { types, bindings, registry } = lookup;
+  const model = types.get(codec.typeId);
+  if (model === undefined) {
+    throw new CodecError("unsupported", "", `codec '${codec.id}' references unknown type '${codec.typeId}'`, codec.id);
+  }
+  const caps = codec.capabilities;
+  const shape = model.shape;
+  switch (shape.kind) {
+    case "primitive": {
+      const wire = wireShape(lookup, (caps.response ?? caps.request)?.wire);
+      const lengths = wire?.kind === "string" ? { ...(wire.minUtf16Length !== undefined ? { minUtf16Length: wire.minUtf16Length } : {}), ...(wire.maxUtf16Length !== undefined ? { maxUtf16Length: wire.maxUtf16Length } : {}) } : {};
+      // a builtin codec bound to a contract binding (the DateTime codecs to the server's time zone) reads the binding's context
+      const entries = (bindings.get(codec.bindingId)?.context ?? []).filter((e) => !e.confidential);
+      const context = entries.length === 0 ? {} : { context: Object.fromEntries(entries.map((e) => [e.name, e.value])) };
+      return scalarCodec(scalarNameOf(shape.primitiveId), { id: codec.id, typeId: codec.typeId, numbers: numbersOf(codec.id), ...lengths, ...context });
+    }
+    case "object": {
+      const readWire = wireShape(lookup, caps.request?.wire);
+      const writeWire = wireShape(lookup, caps.response?.wire);
+      const readObject = readWire?.kind === "object" ? readWire : undefined;
+      const writeObject = writeWire?.kind === "object" ? writeWire : undefined;
+      const properties: PropertyDescriptor[] = shape.properties.map((p) => ({
         name: p.name,
-        location: p.location,
-        binder:
-          model?.shape.kind === "primitive"
-            ? standardBinder(scalarNameOf(model.shape.primitiveId), p.location, binderOptions)
-            : model?.shape.kind === "enum"
-              ? enumBinder(() => registry.get(valueCodec), binderMembers(model.shape), p.location, { ...binderOptions, flags: model.shape.flags, definedOnly: binder.grammarId === "tisilia.grammar.enum-name@0.1" })
-              : codecBinder(() => registry.get(valueCodec), p.location, binderOptions),
+        codec: () => registry.get(p.use.codecId),
         presence: p.presence,
+        readPresence: readObject?.properties.find((x) => x.name === p.name)?.presence ?? p.presence,
+        writePresence: writeObject?.properties.find((x) => x.name === p.name)?.presence ?? p.presence,
         nullable: p.use.semanticNullable,
-        get: (args) => (args as Readonly<Record<string, unknown>>)[p.name],
-      };
-    });
-    const responses: ResponseCaseDescriptor[] = op.responses.map((r) => {
-      let body: ResponseBodyDescriptor;
-      if (r.body.kind === "none") {
-        body = { kind: "none" };
-      } else if (r.body.kind === "text") {
-        body = { kind: "text", mediaType: r.body.mediaType };
-      } else if (r.body.kind === "binary") {
-        body = { kind: "binary", mediaType: r.body.mediaType };
-      } else if (r.body.kind === "sse") {
-        const codecId = r.body.use.codecId;
-        body = { kind: "sse", mediaType: r.body.mediaType, dataFormat: r.body.dataFormat, codec: () => registry.get(codecId), nullable: r.body.use.semanticNullable, ...(r.body.profileId === undefined ? {} : { profileId: r.body.profileId }),
-          ...(r.body.resume === "last-event-id" ? { resume: "last-event-id" as const } : {}) };
-      } else if (r.body.kind === "json") {
-        const codecId = r.body.use.codecId;
-        body = { kind: "json", profileId: r.body.profileId, mediaType: r.body.mediaType, codec: () => registry.get(codecId), nullable: r.body.use.semanticNullable };
-      } else if (r.body.kind === "xml") {
-        const codecId = r.body.use.codecId;
-        body = { kind: "xml", mediaType: r.body.mediaType, codec: () => registry.get(codecId), root: { name: r.body.root.name, ...(r.body.root.namespace !== undefined ? { ns: r.body.root.namespace } : {}) }, nullable: r.body.use.semanticNullable };
-      } else {
-        throw new Error("unknown response body kind; re-export with matching Tisilia tooling");
+      }));
+      const any = readObject ?? writeObject;
+      const extension = shape.extension.kind === "capture" ? shape.extension.value.codecId : undefined;
+      return objectCodec({
+        id: codec.id,
+        typeId: codec.typeId,
+        properties,
+        nameMatching: nameMatchingOf(lookup, any?.nameMatchingId),
+        duplicates: duplicatesOf(lookup, any?.duplicatePolicyId),
+        readAdditional: readObject?.additional.kind ?? "ignore",
+        writeAdditional: writeObject?.additional.kind ?? "ignore",
+        ...(extension !== undefined ? { extension: () => registry.get(extension), extensionProperty: "extensions" } : {}),
+        request: caps.request !== undefined,
+        response: caps.response !== undefined,
+        ...(writeObject?.referenceMetadata === true ? { referenceMetadata: true } : {}),
+        ...(readObject?.referenceMetadata === true ? { requestReferenceMetadata: true } : {}),
+      });
+    }
+    case "array": {
+      const written = wireShape(lookup, caps.response?.wire);
+      const read = wireShape(lookup, caps.request?.wire);
+      return arrayCodec({ id: codec.id, typeId: codec.typeId, element: () => registry.get(shape.element.codecId), elementNullable: shape.element.semanticNullable,
+        ...(written?.kind === "array" && written.referenceMetadata === true ? { referenceMetadata: true } : {}),
+        ...(read?.kind === "array" && read.referenceMetadata === true ? { requestReferenceMetadata: true } : {}) }) as Codec<unknown>;
+    }
+    case "map": {
+      const written = wireShape(lookup, caps.response?.wire);
+      const read = wireShape(lookup, caps.request?.wire);
+      return mapCodec({ id: codec.id, typeId: codec.typeId, key: () => registry.get(shape.key.codecId), value: () => registry.get(shape.value.codecId), valueNullable: shape.value.semanticNullable, comparer: comparerOf(lookup, shape.comparerId),
+        ...(written?.kind === "object" && written.referenceMetadata === true ? { referenceMetadata: true } : {}),
+        ...(read?.kind === "object" && read.referenceMetadata === true ? { requestReferenceMetadata: true } : {}) }) as Codec<unknown>;
+    }
+    case "enum": {
+      if (shape.nameDomain === true) {
+        // the client holds the names the server writes
+        return enumNameCodec({ id: codec.id, typeId: codec.typeId, names: [...new Set(shape.members.map((m) => m.serializedName ?? m.name))] }) as Codec<unknown>;
       }
-      return { caseId: r.id, status: r.status, body, hydration: r.hydration, exposedHeaders: r.exposedHeaders };
-    });
-    const formDescriptor = (f: ContractFormField): FormFieldDescriptor => {
-      const shape = f.use === undefined ? undefined : types.get(f.use.typeId)?.shape;
-      if ((f.kind === "value" || f.kind === "map") && f.grammarId === undefined && shape?.kind !== "primitive" && shape?.kind !== "enum") { throw new Error("form field requires a builtin scalar, an enum or a module type with a parameter grammar"); }
-      const keyShape = f.keyUse === undefined ? undefined : types.get(f.keyUse.typeId)?.shape;
-      if ((f.kind === "map") !== (keyShape?.kind === "primitive")) { throw new Error("only map form fields have a key, and it is a builtin scalar"); }
-      // a module type's value is its request codec's canonical text, as its parameter binder writes it
-      const value = f.kind !== "value" && f.kind !== "map" ? {} : f.grammarId !== undefined ? { format: codecBinder(() => registry.get(f.use!.codecId), "query").format }
-        : shape?.kind === "primitive" ? { scalar: scalarNameOf(shape.primitiveId) }
-        : shape?.kind === "enum" ? { format: enumBinder(() => registry.get(f.use!.codecId), binderMembers(shape), "query", { flags: shape.flags, definedOnly: f.enumDefinedOnly === true }).format } : {};
-      return { name: f.name, kind: f.kind, repeated: f.repeated, ...(f.rejectBlank === true ? { rejectBlank: true } : {}), ...(f.requestCulture === true ? { requestCulture: true } : {}), presence: f.presence, ...(f.indexed === true ? { indexed: true } : {}), ...(f.wireName === undefined ? {} : { wireName: f.wireName }), ...(f.fields === undefined ? {} : { fields: f.fields.map(formDescriptor) }), ...(keyShape?.kind === "primitive" ? { key: scalarNameOf(keyShape.primitiveId) } : {}), ...value };
-    };
-    const requestBody = op.requestBody;
-    operations.set(op.id, {
-      id: op.id,
-      method: op.method,
-      route: op.route,
-      routePlan: op.routePlan,
-      ...(profileOf(op) === "" ? {} : { profileId: profileOf(op) }),
-      parameters,
-      ...(requestBody.kind === "form" ? { requestBody: { kind: "form" as const, mediaType: requestBody.mediaType, presence: requestBody.presence, fields: requestBody.fields.map(formDescriptor), get: (args: unknown) => (args as { body?: unknown }).body } } : {}),
-      ...(requestBody.kind === "binary" ? { requestBody: { kind: "binary" as const, mediaType: requestBody.mediaType, presence: requestBody.presence, get: (args: unknown) => (args as { body?: unknown }).body } } : {}),
-      ...(requestBody.kind === "xml"
-        ? { requestBody: { kind: "xml" as const, mediaType: requestBody.mediaType, codec: () => registry.get(requestBody.use.codecId), root: { name: requestBody.root.name, ...(requestBody.root.namespace !== undefined ? { ns: requestBody.root.namespace } : {}) }, presence: requestBody.presence, maxDepth: requestBody.maxDepth, get: (args: unknown) => (args as { body?: unknown }).body } }
-        : {}),
-      ...(requestBody.kind === "json"
-        ? { requestBody: { mediaType: requestBody.mediaType, codec: () => registry.get(requestBody.use.codecId), presence: requestBody.presence, nullable: requestBody.use.semanticNullable, get: (args: unknown) => (args as { body?: unknown }).body, ...maxDepthOf(document, requestBody.profileId) } }
-        : {}),
-      responses,
-      requestExecution: op.security.requestExecution,
-      requestHeaderAllowlist: op.security.requestHeaderAllowlist,
-    });
+      const stringForm = wireShape(lookup, caps.response?.wire)?.kind === "token-union";
+      const members: EnumMember[] = shape.members.map((m) => ({ name: m.name, value: BigInt(m.value), ...(m.serializedName !== undefined ? { serializedName: m.serializedName } : {}) }));
+      return enumCodec({
+        id: codec.id,
+        typeId: codec.typeId,
+        underlying: scalarNameOf(shape.underlyingPrimitiveId) as EnumMember extends never ? never : "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" | "int64" | "uint64",
+        flags: shape.flags,
+        allowUndefinedInteger: shape.allowUndefinedInteger,
+        stringForm,
+        members,
+      }) as Codec<unknown>;
+    }
+    case "union": {
+      const wire = wireShape(lookup, (caps.response ?? caps.request)?.wire);
+      if (wire?.kind !== "tagged-union") {
+        throw new CodecError("unsupported", "", `union codec '${codec.id}' has no tagged-union wire`, codec.id);
+      }
+      return taggedUnionCodec({
+        id: codec.id,
+        typeId: codec.typeId,
+        discriminator: wire.discriminator,
+        tagProperty: wire.discriminator,
+        variants: shape.variants.map((v, i) => {
+          const wireTag = wire.variants[i]?.tag;
+          const tag: string | bigint = wireTag?.kind === "number" ? BigInt(wireTag.text) : wireTag?.kind === "string" ? wireTag.value : v.tag;
+          return { tag, codec: () => registry.get(v.use.codecId) };
+        }),
+        ...(wireShape(lookup, caps.response?.wire)?.kind === "tagged-union" && wire.referenceMetadata === true ? { referenceMetadata: true } : {}),
+      }) as Codec<unknown>;
+    }
+    case "brand":
+      return brandCodec(codec.id, codec.typeId, () => registry.get(shape.base.codecId));
   }
+}
 
-  return { apiId: document.apiId, semanticHash: document.semanticHash, registry, operations, document };
+function profileOf(op: ContractOperation): string {
+  if (op.requestBody.kind === "json") {
+    return op.requestBody.profileId;
+  }
+  for (const r of op.responses) {
+    if (r.body.kind === "sse" && r.body.profileId !== undefined) { return r.body.profileId; }
+    if (r.body.kind === "json") {
+      return r.body.profileId;
+    }
+  }
+  return "";
+}
+
+function parameterDescriptor({ types, binders, registry }: ContractLookup, op: ContractOperation, p: ContractParameter): ParameterDescriptor {
+  const binder = binders.get(p.binderId);
+  if (binder === undefined) {
+    throw new Error(`operation '${op.id}': unknown binder '${p.binderId}'`);
+  }
+  const model = types.get(binder.typeId);
+  const binderOptions = { id: binder.id, cardinality: binder.cardinality, nullPolicy: binder.nullPolicy, emptyPolicy: binder.emptyPolicy, ...(binder.nullLiteral !== undefined ? { nullLiteral: binder.nullLiteral } : {}) };
+  // a module type's parameter is written with its request codec's canonical text
+  const valueCodec = p.use.codecId.endsWith(".nullable") ? p.use.codecId.slice(0, -".nullable".length) : p.use.codecId;
+  return {
+    id: p.id,
+    name: p.name,
+    location: p.location,
+    binder:
+      model?.shape.kind === "primitive"
+        ? standardBinder(scalarNameOf(model.shape.primitiveId), p.location, binderOptions)
+        : model?.shape.kind === "enum"
+          ? enumBinder(() => registry.get(valueCodec), binderMembers(model.shape), p.location, { ...binderOptions, flags: model.shape.flags, definedOnly: binder.grammarId === "tisilia.grammar.enum-name@0.1" })
+          : codecBinder(() => registry.get(valueCodec), p.location, binderOptions),
+    presence: p.presence,
+    nullable: p.use.semanticNullable,
+    get: (args) => (args as Readonly<Record<string, unknown>>)[p.name],
+  };
+}
+
+function responseDescriptor({ registry }: ContractLookup, r: ContractResponse): ResponseCaseDescriptor {
+  let body: ResponseBodyDescriptor;
+  if (r.body.kind === "none") {
+    body = { kind: "none" };
+  } else if (r.body.kind === "text") {
+    body = { kind: "text", mediaType: r.body.mediaType };
+  } else if (r.body.kind === "binary") {
+    body = { kind: "binary", mediaType: r.body.mediaType };
+  } else if (r.body.kind === "sse") {
+    const codecId = r.body.use.codecId;
+    body = { kind: "sse", mediaType: r.body.mediaType, dataFormat: r.body.dataFormat, codec: () => registry.get(codecId), nullable: r.body.use.semanticNullable, ...(r.body.profileId === undefined ? {} : { profileId: r.body.profileId }),
+      ...(r.body.resume === "last-event-id" ? { resume: "last-event-id" as const } : {}) };
+  } else if (r.body.kind === "json") {
+    const codecId = r.body.use.codecId;
+    body = { kind: "json", profileId: r.body.profileId, mediaType: r.body.mediaType, codec: () => registry.get(codecId), nullable: r.body.use.semanticNullable };
+  } else if (r.body.kind === "xml") {
+    const codecId = r.body.use.codecId;
+    body = { kind: "xml", mediaType: r.body.mediaType, codec: () => registry.get(codecId), root: { name: r.body.root.name, ...(r.body.root.namespace !== undefined ? { ns: r.body.root.namespace } : {}) }, nullable: r.body.use.semanticNullable };
+  } else {
+    throw new Error("unknown response body kind; re-export with matching Tisilia tooling");
+  }
+  return { caseId: r.id, status: r.status, body, hydration: r.hydration, exposedHeaders: r.exposedHeaders };
+}
+
+function formDescriptor(lookup: ContractLookup, f: ContractFormField): FormFieldDescriptor {
+  const { types, registry } = lookup;
+  const shape = f.use === undefined ? undefined : types.get(f.use.typeId)?.shape;
+  if ((f.kind === "value" || f.kind === "map") && f.grammarId === undefined && shape?.kind !== "primitive" && shape?.kind !== "enum") { throw new Error("form field requires a builtin scalar, an enum or a module type with a parameter grammar"); }
+  const keyShape = f.keyUse === undefined ? undefined : types.get(f.keyUse.typeId)?.shape;
+  if ((f.kind === "map") !== (keyShape?.kind === "primitive")) { throw new Error("only map form fields have a key, and it is a builtin scalar"); }
+  // a module type's value is its request codec's canonical text, as its parameter binder writes it
+  const value = f.kind !== "value" && f.kind !== "map" ? {} : f.grammarId !== undefined ? { format: codecBinder(() => registry.get(f.use!.codecId), "query").format }
+    : shape?.kind === "primitive" ? { scalar: scalarNameOf(shape.primitiveId) }
+    : shape?.kind === "enum" ? { format: enumBinder(() => registry.get(f.use!.codecId), binderMembers(shape), "query", { flags: shape.flags, definedOnly: f.enumDefinedOnly === true }).format } : {};
+  return { name: f.name, kind: f.kind, repeated: f.repeated, ...(f.rejectBlank === true ? { rejectBlank: true } : {}), ...(f.requestCulture === true ? { requestCulture: true } : {}), presence: f.presence, ...(f.indexed === true ? { indexed: true } : {}), ...(f.wireName === undefined ? {} : { wireName: f.wireName }), ...(f.fields === undefined ? {} : { fields: f.fields.map((field) => formDescriptor(lookup, field)) }), ...(keyShape?.kind === "primitive" ? { key: scalarNameOf(keyShape.primitiveId) } : {}), ...value };
+}
+
+function operationDescriptor(lookup: ContractLookup, op: ContractOperation): OperationDescriptor {
+  const { document, registry } = lookup;
+  validateRoutePlan(op.routePlan, op.route, op.parameters);
+  const parameters: ParameterDescriptor[] = op.parameters.map((p) => parameterDescriptor(lookup, op, p));
+  const responses: ResponseCaseDescriptor[] = op.responses.map((r) => responseDescriptor(lookup, r));
+  const requestBody = op.requestBody;
+  return {
+    id: op.id,
+    method: op.method,
+    route: op.route,
+    routePlan: op.routePlan,
+    ...(profileOf(op) === "" ? {} : { profileId: profileOf(op) }),
+    parameters,
+    ...(requestBody.kind === "form" ? { requestBody: { kind: "form" as const, mediaType: requestBody.mediaType, presence: requestBody.presence, fields: requestBody.fields.map((field) => formDescriptor(lookup, field)), get: (args: unknown) => (args as { body?: unknown }).body } } : {}),
+    ...(requestBody.kind === "binary" ? { requestBody: { kind: "binary" as const, mediaType: requestBody.mediaType, presence: requestBody.presence, get: (args: unknown) => (args as { body?: unknown }).body } } : {}),
+    ...(requestBody.kind === "xml"
+      ? { requestBody: { kind: "xml" as const, mediaType: requestBody.mediaType, codec: () => registry.get(requestBody.use.codecId), root: { name: requestBody.root.name, ...(requestBody.root.namespace !== undefined ? { ns: requestBody.root.namespace } : {}) }, presence: requestBody.presence, maxDepth: requestBody.maxDepth, get: (args: unknown) => (args as { body?: unknown }).body } }
+      : {}),
+    ...(requestBody.kind === "json"
+      ? { requestBody: { mediaType: requestBody.mediaType, codec: () => registry.get(requestBody.use.codecId), presence: requestBody.presence, nullable: requestBody.use.semanticNullable, get: (args: unknown) => (args as { body?: unknown }).body, ...maxDepthOf(document, requestBody.profileId) } }
+      : {}),
+    responses,
+    requestExecution: op.security.requestExecution,
+    requestHeaderAllowlist: op.security.requestHeaderAllowlist,
+  };
 }
 
 /** A codec context for interpreter callers (Explorer, runner) that carries the operation's profile id. */
