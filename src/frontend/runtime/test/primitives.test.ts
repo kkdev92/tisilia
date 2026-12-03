@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compareDecimal, decimalFromString, formatDecimal, parseDecimalLexeme } from "../src/primitives/decimal.js";
 import { formatDotnetShortest, formatFloat32, formatFloat64, parseFloat32Lexeme, parseFloat64Lexeme } from "../src/primitives/float.js";
-import { parseIntegerLexeme, parseIntegerString } from "../src/primitives/integers.js";
+import { int64, parseIntegerLexeme, parseIntegerString, uint64 } from "../src/primitives/integers.js";
 import { decodeBase64, encodeBase64, parseGuid } from "../src/primitives/text.js";
 import {
   dateTimeOffsetFromDate,
@@ -188,6 +188,56 @@ describe("integers", () => {
     expect(() => parseIntegerString("int32", " 1", "")).toThrow(CodecError);
     expect(() => parseIntegerString("int32", "1e1", "")).toThrow(CodecError);
     expect(() => parseIntegerString("int32", "", "")).toThrow(CodecError);
+  });
+
+  const codeOf = (make: () => unknown): string => {
+    try {
+      make();
+    } catch (error) {
+      return error instanceof CodecError ? error.code : `not a CodecError: ${String(error)}`;
+    }
+    return "no error";
+  };
+
+  it("int64() and uint64() take a bigint, a safe integer or a string of digits", () => {
+    expect(int64(9007199254740993n)).toBe(9007199254740993n);
+    expect(int64("9007199254740993")).toBe(9007199254740993n);
+    expect(int64("-9223372036854775808")).toBe(-9223372036854775808n);
+    expect(int64("+12")).toBe(12n);
+    expect(int64("012")).toBe(12n);
+    expect(int64(-0)).toBe(0n);
+    expect(int64(Number.MAX_SAFE_INTEGER)).toBe(9007199254740991n);
+    expect(int64(Number.MIN_SAFE_INTEGER)).toBe(-9007199254740991n);
+    expect(uint64("18446744073709551615")).toBe(18446744073709551615n);
+    expect(uint64(7)).toBe(7n);
+    expect(codeOf(() => int64("9223372036854775808"))).toBe("range");
+    expect(codeOf(() => uint64("-1"))).toBe("range");
+    expect(codeOf(() => uint64(-1))).toBe("range");
+    expect(codeOf(() => uint64(-1n))).toBe("range");
+  });
+
+  it("int64() and uint64() refuse what they would have to guess or round", () => {
+    // BigInt() reads the first six as 0, 0, 12, 16, 3 and 8, and fails the rest with a SyntaxError
+    for (const text of ["", "  ", " 12 ", "0x10", "0b11", "0o10", "1e3", "12abc", "1.0", "1_000", "１２"]) {
+      expect(codeOf(() => int64(text)), JSON.stringify(text)).toBe("grammar");
+      expect(codeOf(() => uint64(text)), JSON.stringify(text)).toBe("grammar");
+    }
+
+    // a number beyond 2^53 - 1 names its nearest double: the literal 9007199254740993 is the number 9007199254740992
+    for (const lossy of [9007199254740993, -9007199254740993, 2 ** 63, 1e21]) {
+      expect(codeOf(() => int64(lossy)), String(lossy)).toBe("precision");
+      expect(codeOf(() => uint64(lossy)), String(lossy)).toBe("precision");
+    }
+
+    for (const notAnInteger of [1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(codeOf(() => int64(notAnInteger)), String(notAnInteger)).toBe("type-mismatch");
+    }
+
+    // what JavaScript callers can pass although the types exclude it: BigInt() reads true as 1 and [5] as 5
+    for (const value of [true, false, null, undefined, {}, [], [5]]) {
+      expect(codeOf(() => int64(value as never)), JSON.stringify(value)).toBe("type-mismatch");
+      expect(codeOf(() => uint64(value as never)), JSON.stringify(value)).toBe("type-mismatch");
+    }
   });
 });
 
