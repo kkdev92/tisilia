@@ -24,6 +24,7 @@ public static partial class Commands
             return ExitCodes.ConfigOrSchema;
         }
 
+        cli.Accept("codec generate", "project", "content-root", "force");
         var projectPath = cli.Require("project");
         var bag = new DiagnosticBag { File = projectPath };
         var plan = PortableCodegen.Plan(projectPath, cli.Option("content-root"), bag);
@@ -57,6 +58,7 @@ public static partial class Commands
     /// </summary>
     private static int InstallAdditional(CommandLine cli, bool json)
     {
+        cli.Accept("codec install-additional", "project", "force");
         var project = cli.Require("project");
         var bag = new DiagnosticBag { File = project };
         if (!Directory.Exists(project))

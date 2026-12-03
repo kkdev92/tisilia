@@ -8,8 +8,22 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Changed
+
+- The CLI refuses an option a command does not take, with exit code 2 and a message that names the option, the option it
+  resembles and the options the command has. Such an option used to be ignored: with `--evidence` mistyped, `generate`
+  wrote an unqualified client, and with `--timeout` mistyped, `export` ran with the default timeout, and neither said so.
+- `--help` and `--version` are answered wherever they stand on the command line. `tisilia generate --help` used to
+  generate, and `tisilia --version` printed the help.
+
 ### Fixed
 
+- `tisilia watch` kept watching the files its first run named. Started with a config it could not read, it watched the
+  config alone and missed every change to the contract after the config was repaired; with a config changed to name a
+  contract in another directory, it kept watching the old one. It now watches what the latest run read, and says so
+  when that changes. It also names an input whose directory does not exist yet, which it cannot watch until a later
+  run finds it.
+- `--no-build` followed by an argument that is not an option took that argument as its value, and the build ran.
 - `tisilia generate` refused every file with "escapes the output root" (TIS1501) when the config's `output` ended with a
   separator (`"output": "src/api/"`): a path the config schema accepts, and the one `tisilia init --output src/api/`
   wrote. The output directory is the same with or without the separator, and `init` stores it without. A module `root`
@@ -23,6 +37,11 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   the file the link named. Generation now refuses to write when a directory on the way to a file is a link (SV38), does
   not remove a previously generated file behind one, and replaces whatever lies under a staging name instead of writing
   into it. Placing such a link takes write access to the output directory.
+
+### Compatibility
+
+- A script that passes a command an option it does not take now fails with exit code 2 where the option used to be
+  ignored: `--allow-execute-binders` on `export` (it is `doctor`'s), `--verbose` on any command. Remove the option.
 
 ## [0.6.1-alpha] - 2026-12-01
 
