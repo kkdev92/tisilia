@@ -211,21 +211,32 @@ connections, `nosniff`, `no-referrer` and `no-store`.
 
 ## Nuxt dependency advisories
 
-As of 2026-11-16, Nuxt 4.5 and 4.6 bring one upstream advisory into a consumer installation, and no release that the
-dependency ranges admit fixes it:
+As of 2026-12-07, Nuxt 4.5 through 4.7 bring two packages with upstream advisories into a consumer installation, and
+no release that the dependency ranges admit fixes them:
 
-- [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249): `minimatch` before 11.0.1 can spend
-  excessive CPU time and memory preprocessing a pattern crafted to multiply its parts. 11.0.1 fixes it.
+- `minimatch` 10.x. Before 11.0.1 it can spend excessive CPU time and memory preprocessing a pattern crafted to
+  multiply its parts ([GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249)), and before 11.0.8
+  `minimatch.escape()` can return a pattern that matches more or less than the text it was given
+  ([GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4)).
+- `tar` 7.x. Twenty advisories published from 2026-12-01 to 2026-12-05 apply to 7.5.24, the newest 7.x release: a
+  crafted archive can make it create links that leave the extraction directory, forge or misread entries, hang, crash
+  or exhaust memory ([GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm) was the first, and
+  `npm audit` lists each). 8.0.0 fixes nineteen of them and 8.0.2 the last.
 
 Nitro uses `minimatch` only while it builds the server, through `glob` when `@vercel/nft` traces the server's
 dependencies and through an archive package that zips the output for the Azure Functions preset. The patterns come from
-Nitro and from the code it traces. `@vercel/nft` 1.11.2 and later depend on a `glob` that brings the fixed major
-version, but the current release of the archive package does not accept it yet. Do not use these dependencies with
-patterns from untrusted input.
+Nitro and from the code it traces, and the archive package builds its matchers without `minimatch.escape()`.
+`@vercel/nft` 1.11.2 and later depend on a `glob` that brings the fixed major version, but the current release of the
+archive package does not accept it yet. Do not use these dependencies with patterns from untrusted input.
 
-In this repository `minimatch` comes only through the Nuxt module's development dependency on Nuxt and is not in
-Tisilia's packages, so its Dependabot alert is dismissed. `minimatch` has not been patched or ignored, and a Nuxt
-consumer's own installation still contains an affected release. A workspace audit with `--omit=dev` excludes the
+`tar` comes through the package that `@vercel/nft` uses to locate the prebuilt native binaries of the server's
+dependencies. That package reads and writes archives only in its own `install`, `package` and `testpackage` commands,
+which `@vercel/nft` does not call, and none of its 2.x releases accepts `tar` 8. Do not use this dependency to read an
+archive from an untrusted source.
+
+In this repository `minimatch` 10.x and `tar` come only through the Nuxt module's development dependency on Nuxt and
+are not in Tisilia's packages, so their Dependabot alerts are dismissed. Neither has been patched, and a Nuxt
+consumer's own installation still contains the affected releases. A workspace audit with `--omit=dev` excludes the
 workspace's Nuxt development dependency and does not describe a Nuxt consumer's full installation. Run `npm audit` in
 the consuming application too.
 
@@ -253,6 +264,15 @@ a `forge.tls` client in two ways ([GHSA-6889-vf6x-f3g5](https://github.com/advis
 [GHSA-w4xr-hqv8-ch44](https://github.com/advisories/GHSA-w4xr-hqv8-ch44), published on 2026-11-10); 1.4.3 fixes them.
 It comes through `listhen`, which uses it for local certificate handling and which Nitro depends on (Nuxt 4.5's CLI
 does too), and every `listhen` 1.x release admits 1.4.3.
+`terser` 5.51.3 is another. Before it, minifying with an input source map copies that map's embedded sources into the
+output map even when sources are excluded ([GHSA-6jpm-p5cq-9q44](https://github.com/advisories/GHSA-6jpm-p5cq-9q44)).
+It comes through the minifier plugin of Nitro's server build, whose releases admit 5.51.3.
+`tar` 7.5.24 is another, for [GHSA-ph3c-p786-j4rp](https://github.com/advisories/GHSA-ph3c-p786-j4rp) alone: a PAX
+size that is not finite passes validation in earlier 7.x releases. The advisories listed at the top remain.
+`minimatch` 11.0.10 is another. In 11.0.6 through 11.0.9, a `__proto__` key in the options of one call can change the
+matcher that later calls with the same pattern get from a shared cache
+([GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w), published on 2026-12-04). It comes through
+the `glob` 14 that `@vercel/nft` depends on, and every `glob` 14 release admits 11.0.10.
 Nuxt DevTools 3.4.3 and later are another: every Nuxt 4.5 and 4.6 release admits them, and they no longer depend on
 `simple-git`, which carried [GHSA-858h-whjf-mvg5](https://github.com/advisories/GHSA-858h-whjf-mvg5),
 [GHSA-g4wm-2vf7-vfgr](https://github.com/advisories/GHSA-g4wm-2vf7-vfgr),
