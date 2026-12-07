@@ -235,8 +235,9 @@ which `@vercel/nft` does not call, and none of its 2.x releases accepts `tar` 8.
 archive from an untrusted source.
 
 In this repository `minimatch` 10.x and `tar` come only through the Nuxt module's development dependency on Nuxt and
-are not in Tisilia's packages, so their Dependabot alerts are dismissed. Neither has been patched, and a Nuxt
-consumer's own installation still contains the affected releases. A workspace audit with `--omit=dev` excludes the
+are not in Tisilia's packages, so their Dependabot alerts are dismissed, and `osv-scanner.toml` sets their advisories
+aside for OSV-Scanner until a review date. Neither has been patched, and a Nuxt consumer's own installation still
+contains the affected releases. A workspace audit with `--omit=dev` excludes the
 workspace's Nuxt development dependency and does not describe a Nuxt consumer's full installation. Run `npm audit` in
 the consuming application too.
 

@@ -1,0 +1,149 @@
+# OSV-Scanner reads this file for the lockfile next to it, and so does the
+# OpenSSF Scorecard Vulnerabilities check, which runs OSV-Scanner.
+#
+# Each entry sets aside one advisory, with the reason: it does not reach
+# Tisilia's packages, or OSV's record of it matches a version the advisory
+# does not cover. ignoreUntil makes the scanners report it again on that date,
+# so the entry is looked at again instead of staying by default. Remove an
+# entry once the lockfile can take the fixed version, or once the record no
+# longer matches the version in the lockfile.
+#
+# The key is ignoreUntil rather than the newer effectiveUntil: OSV-Scanner
+# reads effectiveUntil only from 2.7.1, and earlier versions ignore the whole
+# file over a key they do not know.
+
+# minimatch 10.2.6
+
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-02-05
+reason = "minimatch 10.2.6 comes in only through readdir-glob 3.0.0, which archiver 8.0.0 uses when Nitro zips a server build for the Azure Functions preset, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. readdir-glob constructs Minimatch objects and never calls escape(), the function the advisory is about. archiver 8.0.0 accepts only readdir-glob ^3.0.0, which accepts only minimatch ^10.2.2, and the fix is in 11.0.8."
+
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2027-02-05
+reason = "minimatch 10.2.6 comes in only through readdir-glob 3.0.0, which archiver 8.0.0 uses when Nitro zips a server build for the Azure Functions preset, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. The patterns it expands come from Nitro, not from input. archiver 8.0.0 accepts only readdir-glob ^3.0.0, which accepts only minimatch ^10.2.2, and the fix is in 11.0.1."
+
+# tar 7.5.24
+
+[[IgnoredVulns]]
+id = "GHSA-25mm-r35j-6hgm"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-3wwj-8j6r-q339"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-4pf9-5fpx-xmr6"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-6wwr-g865-f46r"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-72fp-85cc-g945"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-7c32-79xj-j3jp"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.2."
+
+[[IgnoredVulns]]
+id = "GHSA-9239-v992-p74f"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-98v3-7xjr-fg83"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-9hmx-4f52-v64x"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-ffhw-4r4q-5cwv"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-gvrf-jx37-rjv5"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-hqgx-p3r3-2cfg"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-jmj2-9c5q-vw73"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-mhqm-9wj8-w7r4"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-mpg7-vg3p-wc3m"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-p96f-8xj2-g85p"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-qv2w-fc3h-pm27"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-rgjp-p5j7-w36x"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-wpwg-r92p-fjjh"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+[[IgnoredVulns]]
+id = "GHSA-xm6h-2993-3ch9"
+ignoreUntil = 2027-02-05
+reason = "tar 7.5.24 comes in only through @mapbox/node-pre-gyp 2.0.3, which @vercel/nft uses to locate prebuilt binaries while Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. node-pre-gyp loads tar only in its install, package and testpackage commands, which @vercel/nft does not call. Every node-pre-gyp 2.x release accepts only ^7.4.0, and the fix is in 8.0.0."
+
+# nuxt and @nuxt/nitro-server 4.7.1
+
+[[IgnoredVulns]]
+id = "GHSA-96x6-fvhx-49hg"
+ignoreUntil = 2027-02-05
+reason = "OSV's record carries the advisory's 3.x range without its upper bound (the advisory gives < 4.0.0), so it matches every later release of nuxt. The advisory fixes 4.x in 4.6.4, and the lockfile has 4.7.1, which the Nuxt module develops against and Tisilia's packages do not ship."
+
+[[IgnoredVulns]]
+id = "GHSA-f3x9-2chm-73c8"
+ignoreUntil = 2027-02-05
+reason = "OSV's record carries the advisory's 3.x range without its upper bound (the advisory gives < 4.0.0), so it matches every later release of nuxt and @nuxt/nitro-server. The advisory fixes 4.x in 4.6.4, and the lockfile has 4.7.1, which the Nuxt module develops against and Tisilia's packages do not ship."
+
+[[IgnoredVulns]]
+id = "GHSA-hf59-9xwc-2g4p"
+ignoreUntil = 2027-02-05
+reason = "OSV's record carries the advisory's 3.x range without its upper bound (the advisory gives < 4.0.0), so it matches every later release of nuxt and @nuxt/nitro-server. The advisory fixes 4.x in 4.6.4, and the lockfile has 4.7.1, which the Nuxt module develops against and Tisilia's packages do not ship."
+
+[[IgnoredVulns]]
+id = "GHSA-vjh5-4x84-xrqp"
+ignoreUntil = 2027-02-05
+reason = "OSV's record carries the advisory's 3.x range without its upper bound (the advisory gives < 4.0.0), so it matches every later release of nuxt and @nuxt/nitro-server. The advisory fixes 4.x in 4.6.2, and the lockfile has 4.7.1, which the Nuxt module develops against and Tisilia's packages do not ship."
