@@ -34,6 +34,16 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 - The last line of `tisilia diff` said `OK` after a breaking difference. It is now `BREAKING:` with the number of
   breaking changes and of changes to review, `REVIEW REQUIRED:` when nothing breaks and something is left to review,
   and `OK` otherwise.
+- A dropped event stream was not resumed after an event id outside ASCII. The client put the id in `Last-Event-ID` as
+  it was: an id within Latin-1 went out as one byte for each character, not as UTF-8, and Kestrel refuses such a
+  request; an id beyond Latin-1 is not a header value at all, so each reconnection failed before it was sent and the
+  subscription ended as a `network` failure when `maxAttempts` ran out. In Node the id now travels as its UTF-8 bytes
+  (HTML Standard), and the server reads the id it wrote. A browser does not reconnect after such an id, because
+  browsers do not send a header value outside ASCII alike: some send its bytes as they are and some encode them once
+  more. Nor does any environment reconnect after an id with a control character, or with a space or a tab at either
+  end: a header does not carry them, and the reconnection named another id, the one without the space or the tab. In
+  each of these cases the failure of the dropped stream is returned, and its message says why the stream was not
+  resumed.
 
 ### Compatibility
 
@@ -48,6 +58,9 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   `comparer-changed`, `binder-changed` and `result-adapter-changed`. The exit code means what it meant:
   `reviewRequired` entries alone still end with 0, so a script that takes 0 for nothing to look at should read that
   list.
+- In a browser, a dropped event stream is not resumed after an event id outside ASCII. A browser that encodes a header
+  value itself did resume after an id within Latin-1. An application whose streams resume in a browser keeps its event
+  ids to visible ASCII, with spaces and tabs only inside them.
 - The text output of `tisilia diff` is no longer the JSON document followed by a line. A script reads `--format json`:
   its lists and the `kind`, `id` and `message` of an entry are what they were, and an entry gains `place` and `cause`.
 

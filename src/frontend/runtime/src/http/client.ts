@@ -8,12 +8,12 @@ import { resolveLimits, type Limits } from "../json/limits.js";
 import type { Binder } from "./binders.js";
 import { isUtf8OrUnspecified, parseMediaType } from "./mediaType.js";
 import type { BodylessCaseResult, ResponseCaseResult, ResponseMetadata, RuntimeFailure } from "./result.js";
-import { send, supportsRequestStreams, type TransportOptions } from "./transport.js";
+import { send, sendsHeaderBytes, supportsRequestStreams, type TransportOptions } from "./transport.js";
 import { buildUrl, encodePathSegment, encodeQueryComponent, isCredentialHeader, validateHeaderName, validateHeaderToken, validateHeaderValue, type QueryEntry } from "./url.js";
 import { buildPlannedUrl, type RoutePlan } from "./routes.js";
 import { suggestedFileName } from "./filename.js";
 import { BudgetEnded, discard, ExecutionBudget } from "./budget.js";
-import { SseParser, type ServerSentEvent } from "./sse.js";
+import { lastEventIdHeader, SseParser, type ServerSentEvent } from "./sse.js";
 import { encodeForm, FormLimitError, type FormFieldDescriptor } from "./forms.js";
 import { readXmlBody, writeXmlBody, type XmlRoot } from "../codec/xml.js";
 import { parseXmlBytes, XmlParseError } from "../xml/parser.js";
@@ -149,7 +149,9 @@ export interface ClientOptions {
 /**
  * Reconnection of a dropped event stream (a transport failure while connecting or reading — never at EOF), for an operation whose
  * server declares that it resumes after `Last-Event-ID`. The stream reconnects only where no event would arrive twice: before any
- * event, or after an event that named its own id.
+ * event, or after an event that named its own id, where the header carries that id as it is: an id of visible ASCII, with spaces
+ * and tabs only inside it, everywhere, and an id outside ASCII in Node, as its UTF-8 bytes. Otherwise the failure of the dropped
+ * stream is returned, and after an id the header does not carry its message says so.
  */
 export interface ReconnectOptions {
   /** Attempts in a row without a delivered event before the failure is returned (at least 1). */
@@ -722,6 +724,8 @@ export async function subscribe<T = unknown>(operation: OperationDescriptor, arg
   let lastEventId = "";
   // a reconnection resumes after Last-Event-ID: exact only when the last delivered event named that id itself
   let resumesExactly = true;
+  let resumeHeaders: readonly (readonly [string, string])[] = [];
+  const headerBytes = sendsHeaderBytes();
   let delayMs = reconnect?.delayMs ?? 3000;
   try {
     for (;;) {
@@ -761,7 +765,7 @@ export async function subscribe<T = unknown>(operation: OperationDescriptor, arg
             if (event.retryMilliseconds !== undefined) { delayMs = Math.min(Number(event.retryMilliseconds), 2_147_483_647); }
           }
         };
-      }, lastEventId === "" ? [] : [["last-event-id", lastEventId]]);
+      }, resumeHeaders);
       if (failure !== undefined) { return failure; }
       if (raw.kind === "raw" && raw.bodyKind === "sse" && raw.streamed === true) {
         try { parser.finish(); } catch (error) { parseFailure(error); if (failure !== undefined) { return failure; } throw error; }
@@ -771,6 +775,12 @@ export async function subscribe<T = unknown>(operation: OperationDescriptor, arg
       // only a dropped connection reconnects, never a handler error, an HTTP answer or a limit, and only where nothing arrives twice
       if (resumable && raw.kind === "transport-failure" && (raw.reason === "network" || raw.reason === "read") && !handlerFailed
         && attempts < reconnect!.maxAttempts && (eventsReceived === 0 || lastEventId !== "" && resumesExactly)) {
+        // the header names the id by its UTF-8 bytes; an id it cannot carry as it is would resume after another one, so the drop stands
+        const header = lastEventIdHeader(lastEventId, headerBytes);
+        if ("unsendable" in header) {
+          return { ...raw, message: `${raw.message}; not resumed: the id of the last event ${header.unsendable}` };
+        }
+        resumeHeaders = header.value === "" ? [] : [["last-event-id", header.value]];
         attempts++;
         reconnections++;
         const wait = delayMs;

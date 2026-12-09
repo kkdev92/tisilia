@@ -126,6 +126,60 @@ describe("reconnecting a dropped event stream", () => {
     expect(lastEventIds).toEqual([null, "2"]);
   });
 
+  // the bytes fetch sends for a header value: one for each character
+  const sent = (value: string | null) => value === null ? null : Array.from(value, c => c.charCodeAt(0).toString(16).padStart(2, "0")).join(" ");
+
+  it.each([
+    ["in Latin-1", 0xe9, "c3 a9"],
+    ["beyond Latin-1", 0x3042, "e3 81 82"],
+    ["beyond the Basic Multilingual Plane", 0x1f600, "f0 9f 98 80"],
+  ])("sends an event id %s as its UTF-8 bytes", async (_where, codePoint, utf8) => {
+    const { fetch, lastEventIds } = connections(dropping(`id: ${String.fromCodePoint(codePoint)}2\ndata: 2\n\n`), "id: 3\ndata: 3\n\n");
+    const { data, sink } = collect();
+    const result = await subscribe(resumable, {}, { baseUrl: "http://api.test", transport: { fetch }, reconnect: { maxAttempts: 2, delayMs: 1 } }, sink);
+    expect(result).toMatchObject({ kind: "subscription", eventsReceived: 2, reconnections: 1 });
+    expect(data).toEqual([2n, 3n]);
+    expect(lastEventIds.map(sent)).toEqual([null, utf8 + " 32"]);
+  });
+
+  it("does not reconnect after an id that no header carries as it is, and says so", async () => {
+    // a control character or DEL, which is not sent, and a space or a tab at either end, which is sent without it: another id
+    const control = String.fromCharCode(0x01);
+    const del = String.fromCharCode(0x7f);
+    for (const id of [`a${control}b`, `a${del}`, " a", "a ", "\ta", "a\t"]) {
+      const { fetch } = connections(dropping(`id: ${id}\ndata: 1\n\n`), "id: 9\ndata: 9\n\n");
+      const { data, sink } = collect();
+      const result = await subscribe(resumable, {}, { baseUrl: "http://api.test", transport: { fetch }, reconnect: { maxAttempts: 2, delayMs: 1 } }, sink);
+      expect(result).toMatchObject({ kind: "transport-failure", reason: "read", message: "the response body could not be read; not resumed: the id of the last event has a control character, or a space or a tab at either end, which Last-Event-ID does not carry" });
+      expect(data).toEqual([1n]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+    // a tab or a space inside the id is sent as it is
+    const inside = connections(dropping("id: a\tb c\ndata: 1\n\n"), "id: 2\ndata: 2\n\n");
+    expect(await subscribe(resumable, {}, { baseUrl: "http://api.test", transport: { fetch: inside.fetch }, reconnect: { maxAttempts: 2, delayMs: 1 } }, collect().sink)).toMatchObject({ kind: "subscription", reconnections: 1 });
+    expect(inside.lastEventIds.map(sent)).toEqual([null, "61 09 62 20 63"]);
+  });
+
+  it("in a browser, reconnects after an ASCII id and not after one outside ASCII, which browsers do not send alike", async () => {
+    // a browser for the subscription: where it runs is read once, as the subscription starts
+    const inBrowser = (start: () => ReturnType<typeof subscribe>) => {
+      const node = Object.getOwnPropertyDescriptor(globalThis, "process")!;
+      Object.defineProperty(globalThis, "process", { value: undefined, configurable: true, writable: true });
+      try { return start(); } finally { Object.defineProperty(globalThis, "process", node); }
+    };
+    const ascii = connections(dropping("id: a-1\ndata: 1\n\n"), "id: a-2\ndata: 2\n\n");
+    expect(await inBrowser(() => subscribe(resumable, {}, { baseUrl: "http://api.test", transport: { fetch: ascii.fetch }, reconnect: { maxAttempts: 2, delayMs: 1 } }, collect().sink))).toMatchObject({ kind: "subscription", eventsReceived: 2, reconnections: 1 });
+    expect(ascii.lastEventIds).toEqual([null, "a-1"]);
+    for (const codePoint of [0xe9, 0x3042, 0x1f600]) {
+      const { fetch } = connections(dropping(`id: ${String.fromCodePoint(codePoint)}1\ndata: 1\n\n`), "id: 9\ndata: 9\n\n");
+      const { data, sink } = collect();
+      const result = await inBrowser(() => subscribe(resumable, {}, { baseUrl: "http://api.test", transport: { fetch }, reconnect: { maxAttempts: 2, delayMs: 1 } }, sink));
+      expect(result).toMatchObject({ kind: "transport-failure", reason: "read", message: "the response body could not be read; not resumed: the id of the last event is outside ASCII, which browsers do not send alike in Last-Event-ID" });
+      expect(data).toEqual([1n]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("reconnects before any event without Last-Event-ID, and gives up after maxAttempts in a row", async () => {
     const { fetch, lastEventIds } = connections(new TypeError("connect refused"), "id: 1\ndata: 1\n\n");
     const { data, sink } = collect();

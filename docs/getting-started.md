@@ -941,6 +941,11 @@ The client reconnects after a transport failure while connecting or reading — 
 limit or a handler error — waiting the server's latest `retry:` (else `delayMs`), and sends `Last-Event-ID` with the id of the
 last event it delivered. It reconnects only where no event can arrive twice: before the first event, or after an event that
 named its own id; otherwise the failure is returned. `maxAttempts` counts attempts in a row without a delivered event.
+Keep event ids to visible ASCII, with spaces and tabs only inside them: `Last-Event-ID` carries such an id as it is in every
+environment. After an id outside ASCII, Node sends its UTF-8 bytes (HTML Standard), which Kestrel reads back as the id, and a
+browser does not reconnect, because browsers do not send a header value outside ASCII alike. No environment reconnects after
+an id with a control character, or with a space or a tab at either end, which a header does not carry. The failure of the
+dropped stream is returned then, and its message says why the stream was not resumed.
 `Last-Event-ID` is not a CORS-safelisted header: a cross-origin server's CORS policy must allow it. Declaring the resume on an
 operation that writes no events is diagnosed (SV29). Whether the handler really continues after the given id is the
 application's to keep; the contract records the declaration.
