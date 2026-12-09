@@ -56,6 +56,9 @@ public class ContractDiffTests(ITestOutputHelper output)
                 foreach (var e in entries)
                 {
                     output.WriteLine($"{kind}: {e.Kind} {e.Id} — {e.Message}");
+                    // every entry says what changed apart from where: the message is the cause alone, or begins with the place
+                    Assert.NotEqual("", e.Cause);
+                    Assert.True(e.Place.Length == 0 ? e.Message == e.Cause : e.Message.StartsWith(e.Place, StringComparison.Ordinal), $"place '{e.Place}', cause '{e.Cause}'");
                 }
             }
 
@@ -544,6 +547,8 @@ public class ContractDiffTests(ITestOutputHelper output)
         ReadIntegersAsNumbersOnly(after);
         var result = Diff(before, after);
         AssertOnly(result.Breaking, "body-changed", ["users.put"], "form field 'Rows' field 'Revision': no longer read as string");
+        // a single value has no type of its own to say the change of: its cause names where it is, and the place is left empty
+        Assert.Equal(("", "form field 'Rows' field 'Revision': no longer read as string"), (result.Breaking[0].Place, result.Breaking[0].Cause));
         Assert.Empty(result.Compatible);
         // the JSON body the operation had is still in the contract, and its wire reads the same field: no operation uses it any more
         Assert.EndsWith("that no operation uses were added, removed or changed: wires 'demo.UserPutRequest.read'", Assert.Single(result.ReviewRequired).Message, StringComparison.Ordinal);
@@ -743,6 +748,51 @@ public class ContractDiffTests(ITestOutputHelper output)
         Record(changed, "codecs", "std.string.codec")["capabilities"]!["responseKey"]!["grammarId"] = "tisilia.grammar.guid@0.1";
         var result = Diff(Exported(), changed);
         AssertOnly(result.Breaking, "response-changed", ["users.tags"], $"type {Counts}: key: written as tisilia.grammar.guid@0.1, was ");
+        Assert.Empty(result.Compatible);
+    }
+
+    [Fact]
+    public void One_change_found_in_two_operations_is_two_entries_with_one_cause()
+    {
+        // two operations answer with the user: the property it loses is one change, found in two places
+        var changed = SampleContracts.UsersApiJson();
+        foreach (var properties in new[] { Properties(changed, "types", "demo.UserResponse"), Properties(changed, "wires", "demo.UserResponse.write") })
+        {
+            properties.Remove(Named(properties, "createdAt"));
+        }
+
+        var dependencies = Record(changed, "codecs", "demo.UserResponse.codec")["dependencies"]!.AsArray();
+        dependencies.Remove(dependencies.First(d => d!.GetValue<string>() == "std.datetime-offset.codec"));
+        var result = Diff(SampleContracts.UsersApiJson(), changed);
+        Assert.Equal(
+            [
+                ("users.get", "response case 'users.get.ok'", "type demo.UserResponse: property 'createdAt' removed", "response case 'users.get.ok': type demo.UserResponse: property 'createdAt' removed"),
+                ("users.put", "response case 'users.put.ok'", "type demo.UserResponse: property 'createdAt' removed", "response case 'users.put.ok': type demo.UserResponse: property 'createdAt' removed"),
+            ],
+            result.Breaking.Select(e => (e.Id, e.Place, e.Cause, e.Message)));
+        Assert.Empty(result.Compatible);
+        Assert.Empty(result.ReviewRequired);
+    }
+
+    [Fact]
+    public void The_entries_whose_sentences_were_there_before_keep_them_and_say_the_cause_apart()
+    {
+        var changed = SampleContracts.UsersApiJson();
+        var responses = Operation(changed, "users.get")["responses"]!.AsArray();
+        responses[0]!["exposedHeaders"] = new JsonArray("retry-after");
+        var gone = responses.First(r => r!["id"]!.GetValue<string>() == "users.get.not-found")!;
+        responses.Remove(gone);
+        var result = Diff(SampleContracts.UsersApiJson(), changed);
+        Assert.Equal(
+            [
+                ("response-header-removed", "response case 'users.get.ok'", "no longer exposes header 'etag'", "response case 'users.get.ok' no longer exposes header 'etag'"),
+                ("response-removed", "response case 'users.get.not-found'", "response case removed", "response case 'users.get.not-found' removed"),
+            ],
+            result.Breaking.Select(e => (e.Kind, e.Place, e.Cause, e.Message)));
+        var added = Assert.Single(result.ReviewRequired);
+        Assert.Equal(
+            ("response-header-added", "response case 'users.get.ok'", "exposes header 'retry-after'; review its data and browser-safe hydration policy", "response case 'users.get.ok' exposes header 'retry-after'; review its data and browser-safe hydration policy"),
+            (added.Kind, added.Place, added.Cause, added.Message));
         Assert.Empty(result.Compatible);
     }
 

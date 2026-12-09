@@ -128,11 +128,12 @@ public static partial class Commands
         var newPath = cli.Require("new");
         var bag = new DiagnosticBag();
         var result = Generator.Diff.ContractDiff.Compare(oldPath, newPath, bag);
-        // the last line says what the exit code says: a breaking change is not OK, and one to review is not nothing
-        Output.Report(bag, json, result, status: result switch
+        // the last line says what the exit code says: a breaking change is not OK, and one to review is not nothing.
+        // A change is counted once, however many operations it was found in
+        Output.Report(bag, json, result, result is null ? null : DiffText(result), result switch
         {
-            { Breaking.Count: > 0 } => $"BREAKING: {result.Breaking.Count} breaking change(s)" + (result.ReviewRequired.Count > 0 ? $", {result.ReviewRequired.Count} to review" : ""),
-            { ReviewRequired.Count: > 0 } => $"REVIEW REQUIRED: {result.ReviewRequired.Count} change(s) to review",
+            { Breaking.Count: > 0 } => $"BREAKING: {Changes(result.Breaking)} breaking change(s)" + (result.ReviewRequired.Count > 0 ? $", {Changes(result.ReviewRequired)} to review" : ""),
+            { ReviewRequired.Count: > 0 } => $"REVIEW REQUIRED: {Changes(result.ReviewRequired)} change(s) to review",
             _ => null,
         });
         if (bag.HasErrors)
@@ -141,6 +142,47 @@ public static partial class Commands
         }
 
         return result is { Breaking.Count: > 0 } ? ExitCodes.DiffMismatch : ExitCodes.Success;
+
+        static int Changes(IReadOnlyList<Generator.Diff.DiffEntry> entries) => entries.Select(e => e.Cause).Distinct(StringComparer.Ordinal).Count();
+    }
+
+    /// <summary>How many of the places a change was found in the text names; the others are counted.</summary>
+    private const int DiffPlacesShown = 5;
+
+    /// <summary>
+    /// A comparison as text. One change to a type is an entry for every operation that reads or writes the type: each list
+    /// says a change once, then the places it was found in, and counts the places beyond the first few.
+    /// </summary>
+    private static string DiffText(Generator.Diff.DiffResult result)
+    {
+        var text = new System.Text.StringBuilder();
+        text.Append("old: ").AppendLine(result.OldHash);
+        text.Append("new: ").Append(result.NewHash);
+        foreach (var (title, entries) in new[] { ("breaking", result.Breaking), ("review required", result.ReviewRequired), ("compatible", result.Compatible) })
+        {
+            if (entries.Count == 0)
+            {
+                continue;
+            }
+
+            text.AppendLine().Append(title).Append(':');
+            foreach (var change in entries.GroupBy(e => e.Cause, StringComparer.Ordinal))
+            {
+                text.AppendLine().Append("  ").Append(change.Key);
+                var places = change.Select(e => e.Place.Length == 0 ? e.Id : $"{e.Id}: {e.Place}").Distinct(StringComparer.Ordinal).ToList();
+                foreach (var place in places.Take(DiffPlacesShown))
+                {
+                    text.AppendLine().Append("    ").Append(place);
+                }
+
+                if (places.Count > DiffPlacesShown)
+                {
+                    text.AppendLine().Append("    and ").Append(places.Count - DiffPlacesShown).Append(" more (--format json lists every one)");
+                }
+            }
+        }
+
+        return text.ToString();
     }
 
     /// <summary>
