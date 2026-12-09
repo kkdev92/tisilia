@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text.Json.Nodes;
+using Tisilia.Generator.Canonical;
 using Tisilia.Tool;
 using Xunit;
 
@@ -235,6 +237,46 @@ public sealed class CliTests : IDisposable
         Assert.Equal(ExitCodes.Success, version.ExitCode);
         Assert.Equal(Run("version").Stdout, version.Stdout);
         Assert.DoesNotContain("commands:", version.Stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_ends_with_what_the_comparison_found_and_exits_by_it()
+    {
+        var contract = Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures", "sample-api.contract.json");
+        string Changed(string name, Action<JsonObject> change)
+        {
+            var root = JsonNode.Parse(File.ReadAllText(contract))!.AsObject();
+            change(root);
+            root["semanticHash"] = TisiliaHash.SemanticHash(root);
+            File.WriteAllText(Path.Combine(_dir, name), root.ToJsonString());
+            return name;
+        }
+
+        var same = Run("diff", "--old", contract, "--new", contract);
+        Assert.Equal(ExitCodes.Success, same.ExitCode);
+        Assert.EndsWith("OK", same.Stdout.TrimEnd(), StringComparison.Ordinal);
+
+        // a change no rule classifies is for a reader to judge: the command succeeds, and does not call it OK
+        var review = Run("diff", "--old", contract, "--new", Changed("review.json", root => root["operations"]![0]!["tags"] = new JsonArray("accounts")));
+        Assert.Equal(ExitCodes.Success, review.ExitCode);
+        Assert.EndsWith("REVIEW REQUIRED: 1 change(s) to review", review.Stdout.TrimEnd(), StringComparison.Ordinal);
+
+        var breaking = Changed("breaking.json", root =>
+        {
+            root["operations"]![0]!["tags"] = new JsonArray("accounts");
+            root["operations"]![0]!["responses"]![0]!["exposedHeaders"] = new JsonArray();
+        });
+        var text = Run("diff", "--old", contract, "--new", breaking);
+        Assert.Equal(ExitCodes.DiffMismatch, text.ExitCode);
+        Assert.EndsWith("BREAKING: 1 breaking change(s), 1 to review", text.Stdout.TrimEnd(), StringComparison.Ordinal);
+
+        // as JSON the output is the one document, with the same three lists
+        var json = Run("diff", "--old", contract, "--new", breaking, "--format", "json");
+        Assert.Equal(ExitCodes.DiffMismatch, json.ExitCode);
+        var result = JsonNode.Parse(json.Stdout)!["result"]!;
+        Assert.Equal("response-header-removed", Assert.Single(result["breaking"]!.AsArray())!["kind"]!.GetValue<string>());
+        Assert.Equal("operation-changed", Assert.Single(result["reviewRequired"]!.AsArray())!["kind"]!.GetValue<string>());
+        Assert.Empty(result["compatible"]!.AsArray());
     }
 
     [Fact]

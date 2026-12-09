@@ -120,6 +120,7 @@ public static partial class Commands
         return true;
     }
 
+    /// <summary><c>diff --old file --new file</c>: what differs between two contracts, per direction; never writes. Exit 4 on a breaking difference.</summary>
     public static int Diff(CommandLine cli, bool json)
     {
         cli.Accept("diff", "old", "new");
@@ -127,7 +128,13 @@ public static partial class Commands
         var newPath = cli.Require("new");
         var bag = new DiagnosticBag();
         var result = Generator.Diff.ContractDiff.Compare(oldPath, newPath, bag);
-        Output.Report(bag, json, result);
+        // the last line says what the exit code says: a breaking change is not OK, and one to review is not nothing
+        Output.Report(bag, json, result, status: result switch
+        {
+            { Breaking.Count: > 0 } => $"BREAKING: {result.Breaking.Count} breaking change(s)" + (result.ReviewRequired.Count > 0 ? $", {result.ReviewRequired.Count} to review" : ""),
+            { ReviewRequired.Count: > 0 } => $"REVIEW REQUIRED: {result.ReviewRequired.Count} change(s) to review",
+            _ => null,
+        });
         if (bag.HasErrors)
         {
             return ExitCodes.ConfigOrSchema;
