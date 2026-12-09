@@ -1,5 +1,5 @@
 import { type JsonEntry, type JsonObject, type JsonValue, jsonNull } from "../json/ast.js";
-import { graphOf, type Codec, type CodecContext } from "./abi.js";
+import { graphOf, numberText, type Codec, type CodecContext } from "./abi.js";
 import { CodecError } from "./errors.js";
 import { carrier, inGraph, registerDecoded, resolveDecoded, validatedCopy, withoutUnusedIds, writeReference } from "./graph.js";
 import { TisiliaMap, type KeyComparer } from "./map.js";
@@ -690,6 +690,9 @@ const enumRanges: Record<EnumCodecDescriptor["underlying"], readonly [bigint, bi
   uint64: [0n, 18446744073709551615n],
 };
 
+/** An enum's number in a string: a sign and digits, as System.Text.Json's enum converter reads one. */
+const integerText = /^[+-]?[0-9]+$/;
+
 /**
  * Enum codec. Public value is the underlying integer (number, or bigint for 64-bit bases);
  * undefined integers are preserved when allowed. String form follows JsonStringEnumConverter as observed on .NET 11:
@@ -761,7 +764,7 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     return rest === 0n ? names.join(", ") : undefined;
   };
   const parseName = (text: string, ctx: CodecContext): bigint => {
-    if (/^[+-]?[0-9]+$/.test(text)) {
+    if (integerText.test(text)) {
       return validate(BigInt(text), ctx);
     }
     let total = 0n;
@@ -775,6 +778,8 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     }
     return validate(total, ctx);
   };
+  // what the server wrote in a string or as a key: its number is held to the limit of a number token, and a name is not a number
+  const written = (text: string, ctx: CodecContext): string => (integerText.test(text) ? numberText(text, ctx) : text);
   return {
     id: d.id,
     typeId: d.typeId,
@@ -797,7 +802,7 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
         return toDomain(validate(BigInt(w.text), ctx));
       }
       if (w.kind === "string" && d.stringForm) {
-        return toDomain(parseName(w.value, ctx));
+        return toDomain(parseName(written(w.value, ctx), ctx));
       }
       throw new CodecError("type-mismatch", ctx.path, `enum requires a JSON ${d.stringForm ? "string or number" : "number"} but found ${w.kind}`, d.id);
     },
@@ -806,7 +811,7 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
       const value = validate(v, ctx);
       return formatName(value) ?? value.toString();
     },
-    decodeKey: (s, ctx) => toDomain(parseName(s, ctx)),
+    decodeKey: (s, ctx) => toDomain(parseName(written(s, ctx), ctx)),
     parseRequestInput: (input, ctx) => {
       if (typeof input === "string") {
         return toDomain(parseName(input.trim(), ctx));

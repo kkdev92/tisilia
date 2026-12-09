@@ -17,6 +17,7 @@ export type CodecErrorCode =
   | "key-collision"
   | "unsupported"
   | "limit"
+  | "number-length-limit"
   | "cancelled";
 
 export class CodecError extends Error {

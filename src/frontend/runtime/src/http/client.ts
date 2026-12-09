@@ -619,6 +619,10 @@ export function decodeResponse(operation: OperationDescriptor, raw: RawOutcome, 
       if (codecError.code === "cancelled") {
         return options.signal?.aborted === true ? { kind: "cancelled", operationId: operation.id } : { kind: "timeout", operationId: operation.id, timeoutMs: limits.timeoutMs };
       }
+      if (codecError.code === "number-length-limit") {
+        // a number written as text (a dictionary key, a number in a string, XML text) past the limit of a number token: the parser's failure for a token
+        return { kind: "limit-failure", operationId: operation.id, limit: "maxNumberCharacters", metadata: raw.metadata };
+      }
       return { kind: "codec-failure", operationId: operation.id, caseId: selected.caseId, metadata: raw.metadata, code: codecError.code, path: codecError.path, message: codecError.message, ...retained };
     }
     throw error;

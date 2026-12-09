@@ -301,6 +301,7 @@ const codecErrorsJa: Readonly<Record<string, string>> = {
   "key-collision": "キーが重複しています",
   unsupported: "サポートされていない値です",
   limit: "上限を超えています",
+  "number-length-limit": "数値の文字数が上限を超えています",
   cancelled: "キャンセルされました",
 };
 

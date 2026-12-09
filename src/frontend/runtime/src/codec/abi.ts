@@ -136,6 +136,18 @@ export function withContext(context: CodecContext, entries: Readonly<Record<stri
   return new Context(context.path, context.profileId, context.limits, merged, context.checkpoint, graphOf(context));
 }
 
+/**
+ * The text of a number the server wrote outside a number token: a dictionary key, a number in a string, the text of an XML element or
+ * attribute. It may be as long as a number token (limits.maxNumberCharacters) and no longer. A codec passes the text through here before
+ * it reads it; the failure ends a call as a limit failure, as the parser's does for a token.
+ */
+export function numberText(text: string, context: CodecContext): string {
+  if (text.length > context.limits.maxNumberCharacters) {
+    throw new CodecError("number-length-limit", context.path, "a number written as text exceeds maxNumberCharacters");
+  }
+  return text;
+}
+
 export function requireRequest<T>(codec: Codec<T>): RequestCodec<T> {
   if (codec.encodeRequest === undefined) {
     throw new CodecError("unsupported", "", `codec '${codec.id}' has no request capability`, codec.id);

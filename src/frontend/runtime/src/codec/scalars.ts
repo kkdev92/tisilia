@@ -1,6 +1,6 @@
 import type { JsonValue } from "../json/ast.js";
 import { parseJson } from "../json/parser.js";
-import type { Codec, CodecContext } from "./abi.js";
+import { numberText, type Codec, type CodecContext } from "./abi.js";
 import { CodecError } from "./errors.js";
 import { formatDecimal, parseDecimalLexeme, validateDecimal, type Decimal } from "../primitives/decimal.js";
 import { formatFloat32, formatFloat64, parseFloat32Lexeme, parseFloat64Lexeme } from "../primitives/float.js";
@@ -353,7 +353,7 @@ function integerCodec(name: IntegerScalarName, base: { id: string; typeId: strin
         return toDomain(parseIntegerLexeme(name, w.text, ctx.path));
       }
       if (w.kind === "string" && numbers.writeAsString) {
-        return toDomain(parseIntegerLexeme(name, w.value, ctx.path));
+        return toDomain(parseIntegerLexeme(name, numberText(w.value, ctx), ctx.path));
       }
       throw new CodecError("type-mismatch", ctx.path, `${name} requires a JSON ${numbers.writeAsString ? "string" : "number"} but found ${w.kind}`);
     },
@@ -362,7 +362,7 @@ function integerCodec(name: IntegerScalarName, base: { id: string; typeId: strin
       const value = validate(v, ctx.path);
       return typeof value === "bigint" ? formatInteger(value) : String(value);
     },
-    decodeKey: (s, ctx) => toDomain(parseIntegerString(name, s, ctx.path)),
+    decodeKey: (s, ctx) => toDomain(parseIntegerString(name, numberText(s, ctx), ctx.path)),
     parseRequestInput: (input, ctx) => {
       if (typeof input === "string") {
         return toDomain(parseIntegerString(name, input.trim(), ctx.path));
@@ -388,12 +388,12 @@ function decimalCodec(base: { id: string; typeId: string }, numbers: NumberProfi
         return parseDecimalLexeme(w.text, ctx.path);
       }
       if (w.kind === "string" && numbers.writeAsString) {
-        return parseDecimalLexeme(w.value, ctx.path);
+        return parseDecimalLexeme(numberText(w.value, ctx), ctx.path);
       }
       throw new CodecError("type-mismatch", ctx.path, `decimal requires a JSON ${numbers.writeAsString ? "string" : "number"} but found ${w.kind}`);
     },
     encodeKey: (v, ctx) => formatDecimal(validateDecimal(v, ctx.path)),
-    decodeKey: (s, ctx) => parseDecimalLexeme(s.startsWith("+") ? s.slice(1) : s, ctx.path),
+    decodeKey: (s, ctx) => parseDecimalLexeme(numberText(s, ctx).replace(/^\+/, ""), ctx.path),
     parseRequestInput: (input, ctx) => {
       if (typeof input === "string") {
         const t = input.trim();
@@ -457,7 +457,7 @@ function floatCodec(name: "float32" | "float64", base: { id: string; typeId: str
           return named(w.value, ctx.path);
         }
         if (numbers.writeAsString) {
-          return parse(w.value, ctx.path);
+          return parse(numberText(w.value, ctx), ctx.path);
         }
       }
       throw new CodecError("type-mismatch", ctx.path, `${name} requires a JSON number but found ${w.kind}`);
@@ -469,7 +469,7 @@ function floatCodec(name: "float32" | "float64", base: { id: string; typeId: str
       }
       return format(value, ctx.path);
     },
-    decodeKey: (s, ctx) => parse(s.startsWith("+") ? s.slice(1) : s, ctx.path),
+    decodeKey: (s, ctx) => parse(numberText(s, ctx).replace(/^\+/, ""), ctx.path),
     parseRequestInput: (input, ctx) => {
       if (typeof input === "string") {
         const t = input.trim();

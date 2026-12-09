@@ -54,6 +54,7 @@ describe("the Explorer's words in Japanese and English", () => {
     prefs.locale = "ja";
     expect(t().fieldError({ message: "required", code: "required" })).toBe("必須です — 値を入力してください");
     expect(t().fieldError({ message: "range at /body/count: value is outside the int32 range", code: "range" })).toBe("範囲外の値です（value is outside the int32 range）");
+    expect(t().fieldError({ message: "number-length-limit at /body/1: a number written as text exceeds maxNumberCharacters", code: "number-length-limit" })).toBe("数値の文字数が上限を超えています（a number written as text exceeds maxNumberCharacters）");
     expect(t().fieldError({ message: "invalid JSON: unexpected end of input", code: "invalid-json" })).toBe("JSON として読めません（unexpected end of input）");
     expect(t().fieldError({ message: "something the page does not know" })).toBe("something the page does not know");
     expect(t().fieldError({ message: "form collection requires 1–1024 items", code: "form-items" })).toBe("項目を 1〜1,024 件追加してください");

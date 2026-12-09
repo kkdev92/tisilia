@@ -76,20 +76,31 @@ export function parseDecimalLexeme(text: string, path: string, options: DecimalP
     scale = 0;
   }
   if (scale > decimalMaxScale) {
-    // drop trailing zeros first: they carry no value beyond the representable scale
-    while (scale > decimalMaxScale && coefficient % 10n === 0n) {
-      coefficient /= 10n;
-      scale--;
+    // drop trailing zeros first: they carry no value beyond the representable scale. As many as the scale has to lose, in one division;
+    // zero has nothing but zeros, whatever its exponent
+    if (coefficient === 0n) {
+      scale = decimalMaxScale;
+    } else {
+      const zeros = Math.min(scale - decimalMaxScale, parts.trailingZeros);
+      if (zeros > 0) {
+        coefficient /= pow10(zeros);
+        scale -= zeros;
+      }
     }
     if (scale > decimalMaxScale) {
       if (!options.roundOverPrecision) {
         throw new CodecError("precision", path, "decimal lexeme has more than 28 fractional digits");
       }
       const drop = scale - decimalMaxScale;
-      const divisor = pow10(drop);
-      const quotient = coefficient / divisor;
-      const remainder = coefficient % divisor;
-      coefficient = remainder * 2n >= divisor ? quotient + 1n : quotient;
+      if (drop > parts.digitCount) {
+        // every digit lies below half of the last representable one: the power of ten that says so need not be worked out
+        coefficient = 0n;
+      } else {
+        const divisor = pow10(drop);
+        const quotient = coefficient / divisor;
+        const remainder = coefficient % divisor;
+        coefficient = remainder * 2n >= divisor ? quotient + 1n : quotient;
+      }
       scale = decimalMaxScale;
     }
   }
