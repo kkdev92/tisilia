@@ -76,6 +76,12 @@ const predefined: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">
 class Parser {
   private pos = 0;
   private tokens = 0;
+  /**
+   * The namespace of each prefix where the parser stands. An element's declarations go in when its start tag is read and are taken
+   * back when the element ends, so a declaration costs the same however many prefixes are in scope. A prefix that is out of scope
+   * keeps its entry, without a namespace: a large Map is slow at removing and adding the same key over and over.
+   */
+  private readonly prefixes = new Map<string, string | undefined>([["xml", xmlNamespace]]);
 
   constructor(
     private readonly text: string,
@@ -97,7 +103,7 @@ class Parser {
     if (this.text.charCodeAt(this.pos) !== LT) {
       throw new XmlParseError("malformed", this.pos, "text before the root element");
     }
-    const root = this.element(new Map([["xml", xmlNamespace]]), "", 1);
+    const root = this.element("", 1);
     this.misc();
     if (this.pos !== this.text.length) {
       throw new XmlParseError("trailing-content", this.pos, "content after the root element");
@@ -185,7 +191,7 @@ class Parser {
     return name;
   }
 
-  private element(scope: ReadonlyMap<string, string>, defaultNs: string, depth: number): XmlElement {
+  private element(defaultNs: string, depth: number): XmlElement {
     if (depth > this.limits.maxDepth) {
       throw new XmlParseError("depth-limit", this.pos, `elements nest deeper than ${this.limits.maxDepth} levels`);
     }
@@ -223,10 +229,12 @@ class Parser {
       this.pos++;
       this.skipSpace();
       raw.push({ name, value: this.attributeValue(), offset });
+      // every attribute is a token, a namespace declaration too: the limits hold inside one start tag as well
+      this.count();
     }
 
     // namespace declarations first, then the element's and the attributes' names
-    let ownScope: Map<string, string> | undefined;
+    let declared: { readonly prefix: string; readonly outer: string | undefined }[] | undefined;
     let ownDefault = defaultNs;
     const seenNames = new Set<string>();
     for (const attribute of raw) {
@@ -244,13 +252,12 @@ class Parser {
         if (prefix === "xmlns" || attribute.value === "" || attribute.value === xmlnsNamespace || (prefix === "xml") !== (attribute.value === xmlNamespace)) {
           throw new XmlParseError("namespace", attribute.offset, "invalid namespace declaration");
         }
-        ownScope ??= new Map(scope);
-        ownScope.set(prefix, attribute.value);
+        (declared ??= []).push({ prefix, outer: this.prefixes.get(prefix) });
+        this.prefixes.set(prefix, attribute.value);
       }
     }
-    const inScope = ownScope ?? scope;
     const resolve = (prefix: string, offset: number): string => {
-      const ns = inScope.get(prefix);
+      const ns = this.prefixes.get(prefix);
       if (ns === undefined) {
         throw new XmlParseError("namespace", offset, "a prefix has no namespace declaration");
       }
@@ -265,7 +272,6 @@ class Parser {
       if (attribute.name === "xmlns" || attribute.name.startsWith("xmlns:")) {
         continue;
       }
-      this.count();
       const split = attribute.name.indexOf(":");
       const attributeLocal = split < 0 ? attribute.name : attribute.name.slice(split + 1);
       const attributeNs = split < 0 ? "" : resolve(attribute.name.slice(0, split), attribute.offset);
@@ -329,7 +335,7 @@ class Parser {
             throw new XmlParseError("malformed", this.pos, "unexpected markup declaration in content");
           }
           flush();
-          children.push(this.element(inScope, ownDefault, depth + 1));
+          children.push(this.element(ownDefault, depth + 1));
           continue;
         }
         if (code === AMP) {
@@ -353,6 +359,12 @@ class Parser {
         hasText = true;
       }
       flush();
+    }
+    // the element's declarations end with it: each prefix is again what it was outside
+    if (declared !== undefined) {
+      for (let i = declared.length - 1; i >= 0; i--) {
+        this.prefixes.set(declared[i]!.prefix, declared[i]!.outer);
+      }
     }
     return { kind: "element", local, ns, attributes, children };
   }
