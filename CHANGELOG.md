@@ -44,6 +44,19 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   end: a header does not carry them, and the reconnection named another id, the one without the space or the tab. In
   each of these cases the failure of the dropped stream is returned, and its message says why the stream was not
   resumed.
+- On Windows, `tisilia conformance` did not find an application in a folder whose name is outside ASCII and stopped at
+  `could not resolve the application's TargetPath`. `tisilia export` and `tisilia conformance` also garbled what they
+  pass on from the build and from the application wherever it was outside ASCII, and in a double-byte code page a part
+  of it could not be read back, the path separator after such a name with it. The .NET CLI writes UTF-8 whatever the
+  console's code page is, and the commands read a child process in that code page. They now read each line as UTF-8
+  where the line is UTF-8 and in the console's code page elsewhere. An application started without the .NET CLI writes
+  in that code page, and the .NET conformance runner is one: its stderr was read as UTF-8 and garbled the other way.
+  `ChildOutput` in Kkdev92.Tisilia.Generator does the reading.
+- On a Windows console the CLI wrote in the code page the console had when the command started. A character that code
+  page does not have came out as another one or as `?`, like the dash in the first line of `tisilia help` on a Japanese
+  console, and a child `dotnet` sets the console's code page to UTF-8 until it ends, so what the CLI wrote meanwhile
+  was shown in the wrong code page. The CLI now writes to a console as UTF-16, which a console shows whatever its code
+  page is, and leaves that code page as it is. Pipes and files receive UTF-8, as before.
 
 ### Compatibility
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json.Nodes;
 using Tisilia.Generator.Canonical;
 using Tisilia.Tool;
@@ -33,8 +34,19 @@ public sealed class CliTests : IDisposable
 
     private (int ExitCode, string Stdout, string Stderr) Run(params string[] args)
     {
-        // the tool's assembly is copied next to the tests (project reference)
-        var psi = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, WorkingDirectory = _dir };
+        // the tool's assembly is copied next to the tests (project reference); what it writes to a pipe is UTF-8.
+        // On Windows it gets a console of its own, which starts in the system's code page as a user's shell does:
+        // the console `dotnet test` runs in is UTF-8 for as long as the tests run
+        var psi = new ProcessStartInfo("dotnet")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = _dir,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
         psi.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Tisilia.Tool.dll"));
         foreach (var a in args)
         {
@@ -362,6 +374,63 @@ public sealed class CliTests : IDisposable
         Assert.False(File.Exists(earlier), "the diagnostics of an earlier run are still there, under the name of this run's");
         Assert.DoesNotContain(earlier, result.Stderr, StringComparison.Ordinal);
         Assert.Contains("before it wrote diagnostics", result.Stderr, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0xF8)]
+    [InlineData(0x8A2D, 0x5B9A)]
+    public void Export_forwards_what_the_build_says_outside_ASCII_as_it_is(params int[] codePoints)
+    {
+        // a build that fails with a message outside ASCII, in a folder named likewise. The .NET CLI writes both as UTF-8 whatever
+        // the console's code page is, and on Windows .NET reads a child's output in that code page unless it is told otherwise
+        var word = string.Concat(codePoints.Select(char.ConvertFromUtf32));
+        var app = Path.Combine(_dir, word);
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(app, "app.proj"),
+            $"<Project DefaultTargets=\"Build\"><Target Name=\"Restore\" /><Target Name=\"Build\"><Error Text=\"no {word} here\" /></Target></Project>");
+
+        var result = Run("export", "--project", word, "--allow-execute-project");
+        Assert.Equal(ExitCodes.ExternalProcessFailed, result.ExitCode);
+        Assert.Contains($"error : no {word} here", result.Stderr, StringComparison.Ordinal);
+        // the separator after the name as well: read in a double-byte code page, the name's last byte and the separator are one character
+        Assert.Contains(Path.DirectorySeparatorChar + word + Path.DirectorySeparatorChar + "app.proj", result.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Conformance_finds_an_application_under_a_folder_named_outside_ASCII()
+    {
+        InitFixtureProject();
+        // the assemblies the contract's modules name are not here: a file stands at each one's path, with its digest in the contract
+        var contractPath = Path.Combine(_dir, "api", "tisilia.contract.json");
+        var contract = JsonNode.Parse(File.ReadAllText(contractPath))!;
+        var placeholder = "not an assembly"u8.ToArray();
+        foreach (var artifact in contract["modules"]!.AsArray().SelectMany(module => module!["artifacts"]!.AsArray()).Where(artifact => artifact!["target"]!.GetValue<string>() == "dotnet"))
+        {
+            var file = Path.Combine(_dir, "api", artifact!["path"]!.GetValue<string>());
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllBytes(file, placeholder);
+            artifact["digest"] = TisiliaHash.Sha256OfBytes(placeholder);
+        }
+
+        File.WriteAllText(contractPath, contract.ToJsonString(TisiliaJson.IndentedOptions) + "\n");
+        Assert.Equal(ExitCodes.Success, Run("hash", "--contract", contractPath, "--write").ExitCode);
+        // the files of a compiled client, and an application as far as this goes: a project whose TargetPath is a file that exists
+        Directory.CreateDirectory(Path.Combine(_dir, "web", "generated"));
+        File.WriteAllText(Path.Combine(_dir, "web", "generated", "index.js"), "");
+        File.WriteAllText(Path.Combine(_dir, "web", "generated", "registry.js"), "");
+        var word = string.Concat(new[] { 0x8A2D, 0x5B9A }.Select(char.ConvertFromUtf32));
+        var app = Path.Combine(_dir, word);
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(app, "app.proj"),
+            "<Project><PropertyGroup><TargetPath>$([System.IO.Path]::Combine($(MSBuildProjectDirectory), 'app.dll'))</TargetPath></PropertyGroup></Project>");
+        File.WriteAllBytes(Path.Combine(app, "app.dll"), placeholder);
+
+        // `dotnet msbuild -getProperty:TargetPath` answers in UTF-8 as well. Neither runner starts, as nothing here is an
+        // application: the command gets that far only once it has found the file the path names
+        var result = Run("conformance", "--config", "tisilia.json", "--project", word, "--allow-execute-adapters", "--no-build", "--operation", "users.get");
+        Assert.Equal(ExitCodes.ExternalProcessFailed, result.ExitCode);
+        Assert.DoesNotContain("could not resolve the application's TargetPath", result.Stderr, StringComparison.Ordinal);
+        Assert.Contains("tisilia conformance: session ", result.Stderr, StringComparison.Ordinal);
     }
 
     [Fact]

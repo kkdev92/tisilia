@@ -42,7 +42,8 @@ and `dotnet-project` take two inputs and every other action one, every response 
 (`invalid-input`, `contract`, `codec`, `limit`, `timeout`, `cancelled`, `internal`) with an id-shaped `safeMessageId`
 and a path. The orchestrator treats a wrong session/request id, an extra or duplicate record, a malformed record,
 an exit or a timeout as a runner failure that fails every remaining case. Logs go to stderr only (the console logger
-is redirected in runner mode).
+is redirected in runner mode). The command shows them line by line, each read as UTF-8 where it is UTF-8 and in the
+console's code page elsewhere: on Windows a .NET application writes its own text in that code page.
 
 Before serving, each runner writes an environment report (`TISILIA_RUNNER_ENV`): its own digest (`runnerDigest`),
 the runtime matrix (.NET / ASP.NET Core / STJ / OS / architecture, Node / TypeScript), non-secret context (culture,
