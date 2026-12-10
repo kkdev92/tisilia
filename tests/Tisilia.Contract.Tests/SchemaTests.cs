@@ -79,4 +79,38 @@ public class SchemaTests
             Assert.False(TisiliaSchemas.Instance.ValidateStructure(DocumentKind.Config, config, bag), bad);
         }
     }
+
+    [Theory]
+    // what an export writes: no patch, so that a patch of the runtime changes neither the contract nor its hash
+    [InlineData("11.0", true, false)]
+    // what an export wrote before: a contract that names a patch is read as it was
+    [InlineData("11.0.1", true, true)]
+    [InlineData("11.0.0-rc.2", true, true)]
+    [InlineData("11", false, false)]
+    [InlineData("11.0.1.2", false, false)]
+    [InlineData("11.x", false, false)]
+    [InlineData("11.0-rc.2", false, false)]
+    public void A_profile_names_the_dotnet_version_by_major_and_minor(string version, bool asDotnetVersion, bool asStjVersion)
+    {
+        DiagnosticBag Check(string member)
+        {
+            var contract = SampleContracts.UsersApiJson();
+            contract["profiles"]![0]![member] = version;
+            var bag = new DiagnosticBag();
+            TisiliaSchemas.Instance.ValidateStructure(DocumentKind.Contract, contract, bag);
+            return bag;
+        }
+
+        var dotnet = Check("dotnetVersion");
+        Assert.Equal(asDotnetVersion, !dotnet.HasErrors);
+        if (!asDotnetVersion)
+        {
+            var violation = Assert.Single(dotnet.Items);
+            Assert.Equal(TisiliaCodes.SchemaViolation, violation.Code);
+            Assert.Equal("/profiles/0/dotnetVersion", violation.Path);
+        }
+
+        // the System.Text.Json version is the assembly's, which a patch does not change: three parts, as it was
+        Assert.Equal(asStjVersion, !Check("stjVersion").HasErrors);
+    }
 }

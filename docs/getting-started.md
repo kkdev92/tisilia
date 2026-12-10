@@ -122,7 +122,9 @@ default), or keep those handlers out of that assembly; `export` warns when the n
 also records the path it was built in, so export where the contract is maintained, or with `ContinuousIntegrationBuild=true`
 (which normalizes the paths). It is compiled anew whenever a library it references changes (a package update included), so
 export and generate again after such an update: a client from the previous contract answers `contract-mismatch` under the
-contract guard. In CI, `generate` and `check` against the committed contract need no export at all.
+contract guard. In CI, `generate` and `check` against the committed contract need no export at all. A patch of the .NET
+runtime does not change the contract: a serializer profile names the runtime by major and minor (`11.0`), so a server keeps
+its hash when its runtime is patched, and a machine with another patch exports the same contract.
 
 **Line endings.** Git for Windows checks text files out with CRLF unless `.gitattributes` says otherwise (its installer sets
 `core.autocrlf=true`, GitHub's Windows runners included). `generate` and `check` read CRLF as LF in the contract and in the

@@ -162,7 +162,14 @@ public sealed record PresenceWrapper
 public sealed record Profile
 {
     public required string Id { get; init; }
+
+    /// <summary>
+    /// The .NET version the profile was read on, major and minor (<c>11.0</c>): an export names no patch, so that a patch of the
+    /// runtime changes neither the profile's fingerprint nor the contract's hash. Exports of earlier versions named one.
+    /// </summary>
     public required string DotnetVersion { get; init; }
+
+    /// <summary>The version of the System.Text.Json assembly, which a patch of the runtime does not change.</summary>
     public required string StjVersion { get; init; }
     public required ProfileMode Mode { get; init; }
     public required StjOptions Options { get; init; }
