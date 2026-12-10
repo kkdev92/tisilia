@@ -296,7 +296,9 @@ jobs:
       - name: Check npm publish accepts the tarballs
         run: |
           version=$(tar -xzOf artifacts/kkdev92-tisilia-runtime-*.tgz package/package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")
+          # The tag publish-npm passes for this version; the reasons are there.
           case "$version" in
+            0.*) tag=latest ;;
             *-*) tag=next ;;
             *)   tag=latest ;;
           esac
@@ -431,9 +433,12 @@ jobs:
           fi
 
           version="${GITHUB_REF_NAME#v}"
-          # A pre-release goes to `next`, never to `latest`: npm refuses to publish a pre-release without a tag, and an
-          # install without a version should not pick one up.
+          # Before 1.0.0 every version goes to `latest`, though each is a pre-release: there is no release for an install
+          # without a version to prefer, and `latest` otherwise stays at the first version ever published. From 1.0.0 on a
+          # pre-release goes to `next`, so that such an install does not pick one up. npm refuses to publish a pre-release
+          # without a tag, so the tag is always passed.
           case "$version" in
+            0.*) tag=latest ;;
             *-*) tag=next ;;
             *)   tag=latest ;;
           esac
