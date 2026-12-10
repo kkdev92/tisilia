@@ -188,7 +188,8 @@ dotnet tisilia generate --config tisilia.json --evidence src/Api/tisilia.evidenc
 `conformance` runs the client as it was compiled — `index.js` and `registry.js` must be in the output directory, so run
 `tsc` after `generate` — under Node as the TypeScript runner, builds and starts the application as the .NET runner (its
 startup code runs, as it does for `export`), runs the suite and writes the evidence. `generate --evidence` then marks the
-operations the evidence covers as qualified.
+operations the evidence covers as qualified. `TisiliaRunnerHostedService.IsRunnerMode` is true in the application the command
+started, for [startup work it leaves out of such a run](getting-started.md#3-export-the-contract).
 
 Exit codes: 0 verdict passed, 5 verdict failed, 6 a runner could not be started, 7 without `--allow-execute-adapters`.
 

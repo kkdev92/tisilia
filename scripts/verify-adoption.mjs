@@ -30,8 +30,8 @@ async function command(args, expected = 0, env = {}) {
   const result = await processRun("dotnet", [cli, ...args], env);
   assert.equal(result.code, expected, `CLI ${args[0]}: ${result.stderr}\n${result.stdout}`); return result;
 }
-async function start(mode, port) {
-  const child = spawn("dotnet", [fixture], { cwd: project, windowsHide: true, env: { ...process.env, ADOPTION_MODE: mode, ASPNETCORE_ENVIRONMENT: "Development", ASPNETCORE_URLS: `http://127.0.0.1:${port}`, TISILIA_EXPORT_OUTPUT: "", TISILIA_DOCTOR_OUTPUT: "" }, stdio: ["ignore", "pipe", "pipe"] });
+async function start(mode, port, env = {}) {
+  const child = spawn("dotnet", [fixture], { cwd: project, windowsHide: true, env: { ...process.env, ADOPTION_MODE: mode, ASPNETCORE_ENVIRONMENT: "Development", ASPNETCORE_URLS: `http://127.0.0.1:${port}`, TISILIA_EXPORT_OUTPUT: "", TISILIA_DOCTOR_OUTPUT: "", ...env }, stdio: ["ignore", "pipe", "pipe"] });
   processes.push(child); let logs = ""; child.stdout.on("data", b => { logs += b; }); child.stderr.on("data", b => { logs += b; });
   for (let i = 0; i < 200; i++) {
     if (child.exitCode !== null) throw new Error(`fixture ${mode} exited: ${logs}`);
@@ -40,9 +40,10 @@ async function start(mode, port) {
   }
   throw new Error(`fixture ${mode} did not start: ${logs}`);
 }
-let startupProbes = 0;
+let startupProbes = 0, startupWork = 0;
 const server = createServer(async (req, res) => {
   if (req.url === "/startup") { startupProbes++; res.end("ok"); return; }
+  if (req.url === "/startup-work") { startupWork++; res.end("ok"); return; }
   if (req.url === "/") { res.setHeader("content-type", "text/html"); res.end("<!doctype html><title>Adoption tests</title><button id='save'>Save</button><button id='dispose'>Dispose</button>"); return; }
   try {
     const path = resolve(root, "." + new URL(req.url, "http://fixture.test").pathname);
@@ -148,6 +149,14 @@ try {
   const probe = { ADOPTION_MODE: "valid", ADOPTION_STARTUP_PROBE: "http://127.0.0.1:4179/startup" };
   await command(["doctor", "--project", project], 7, probe); assert.equal(startupProbes, 0);
   await command(["doctor", "--project", project, "--no-build", "--allow-execute-project", "--output", resolve(out, "doctor-probe.json")], 0, probe); assert.equal(startupProbes, 1);
+  // startup work the application leaves out of the runs of the CLI, the way getting started shows: an export, a doctor run and the
+  // .NET runner of a conformance run (started here with the variable the command sets, and nothing to answer) do none, a server start does
+  const work = { ADOPTION_MODE: "valid", ADOPTION_STARTUP_WORK: "http://127.0.0.1:4179/startup-work" };
+  await command(["export", "--project", project, "--no-build", "--allow-execute-project", "--output", resolve(out, "startup-work.contract.json")], 0, work);
+  await command(["doctor", "--project", project, "--no-build", "--allow-execute-project", "--output", resolve(out, "doctor-startup-work.json")], 0, work);
+  const runner = await processRun("dotnet", [fixture], { ...work, TISILIA_RUNNER: "1", ASPNETCORE_ENVIRONMENT: "Development", ASPNETCORE_URLS: "http://127.0.0.1:0" });
+  assert.equal(runner.code, 0, runner.stderr); assert.equal(startupWork, 0);
+  (await start("valid", 4181, work)).kill(); assert.equal(startupWork, 1);
   const preserved = resolve(out, "preserved.contract.json"); await writeFile(preserved, "known-good");
   await command(["export", "--project", project, "--no-build", "--allow-execute-project", "--output", preserved], 3, { ADOPTION_MODE: "diagnostics" }); assert.equal(await readFile(preserved, "utf8"), "known-good");
   for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) {

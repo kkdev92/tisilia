@@ -23,6 +23,10 @@ namespace Tisilia.AspNetCore.Conformance;
 /// </summary>
 public sealed class TisiliaRunnerHostedService(IHostApplicationLifetime lifetime, TisiliaContractExporter exporter, IOptions<TisiliaOptions> options, IHostEnvironment environment, ILogger<TisiliaRunnerHostedService> logger) : IHostedService
 {
+    /// <summary>
+    /// The process was started by <c>tisilia conformance</c> as the .NET runner. Read from the environment, like
+    /// <see cref="Export.TisiliaExportHostedService.IsExportMode"/>, and for the same use.
+    /// </summary>
     public static bool IsRunnerMode => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(RunnerProtocol.ModeVariable));
 
     public Task StartAsync(CancellationToken cancellationToken)

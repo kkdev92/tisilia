@@ -7,11 +7,17 @@ using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Routing;
 using Tisilia;
 using Tisilia.AspNetCore;
+using Tisilia.AspNetCore.Conformance;
+using Tisilia.AspNetCore.Export;
 using Tisilia.Explorer;
 
 var mode = Environment.GetEnvironmentVariable("ADOPTION_MODE") ?? "valid";
 var startupProbe = Environment.GetEnvironmentVariable("ADOPTION_STARTUP_PROBE");
 if (startupProbe is not null) { using var probe = new HttpClient(); await probe.GetAsync(startupProbe); }
+// startup work an application leaves out of the runs of the CLI, the way getting started shows for a migration: a server start reaches
+// this address, and an export, a doctor run and the .NET runner of a conformance run do not
+var startupWork = Environment.GetEnvironmentVariable("ADOPTION_STARTUP_WORK");
+if (startupWork is not null && !TisiliaExportHostedService.IsExportMode && !TisiliaRunnerHostedService.IsRunnerMode) { using var work = new HttpClient(); await work.GetAsync(startupWork); }
 if (mode == "startup-failure") { throw new InvalidOperationException("Password=TEST_SECRET; /private/connection.json"); }
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddControllers();

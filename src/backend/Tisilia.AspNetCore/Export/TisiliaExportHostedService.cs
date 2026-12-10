@@ -17,7 +17,11 @@ public sealed class TisiliaExportHostedService(IHostApplicationLifetime lifetime
     /// <summary>Set to 1 by <c>tisilia doctor --allow-execute-binders</c>: the declared custom bindings are called with a recording request.</summary>
     public const string ProbeBindersVariable = "TISILIA_DOCTOR_PROBE_BINDERS";
 
-    /// <summary>The process was started by <c>tisilia export</c>.</summary>
+    /// <summary>
+    /// The process was started by <c>tisilia export</c> or <c>tisilia doctor</c>: the application starts, is read and stops, and serves
+    /// no request. Read from the environment, so it answers before the host is built: an application can leave startup work the
+    /// contract does not depend on (a migration, a hosted service that connects) out of such a run.
+    /// </summary>
     public static bool IsExportMode => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(OutputVariable)) || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(DoctorVariable));
 
     public Task StartAsync(CancellationToken cancellationToken)
