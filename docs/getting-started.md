@@ -69,6 +69,28 @@ The application gets 120 seconds after the build (`--timeout <seconds>`) and is 
 replaced only when the export succeeds. Problems are reported per operation with a code, a JSON pointer and a fix, and kept
 in `src/Api/tisilia.contract.json.diagnostics.json`.
 
+Startup work that needs what the machine running the command does not have — a database to migrate, a queue to listen to —
+can be left out of the run. `TisiliaExportHostedService.IsExportMode` is true in an application that `export` or `doctor`
+started, `TisiliaRunnerHostedService.IsRunnerMode` in one that `conformance` started. Both read the environment those
+commands set, so they answer from the first line of `Program.cs`:
+
+```csharp
+using Tisilia.AspNetCore.Conformance;
+using Tisilia.AspNetCore.Export;
+
+var startedByTisilia = TisiliaExportHostedService.IsExportMode || TisiliaRunnerHostedService.IsRunnerMode;
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddTisilia(o => o.ApiId = "weather-api");
+if (!startedByTisilia) { builder.Services.AddHostedService<QueueListener>(); }    // connects when the host starts
+
+var app = builder.Build();
+if (!startedByTisilia) { await MigrateDatabaseAsync(app.Services); }              // needs the database
+```
+
+Leave out only what the contract does not depend on. The endpoints, the JSON options and whatever else the export reads have
+to be what they are when the application serves: with `EmitSemanticHashHeader` a server answers with the hash of its own
+export, and a contract exported from an application that registered less has another.
+
 ## 4. Configure and generate
 
 ```text
@@ -1028,8 +1050,8 @@ would fail when the endpoint is called — add `[JsonSerializable(typeof(T))]`.
 | `artifact '…' digest … does not match the contract; it differs only in line endings` | git converted the script on checkout: put a `.gitattributes` with `* -text` in its folder, delete the files there and restore them with `git checkout -- .` (for `tisilia-additional`, `codec install-additional` does both) |
 | `DateTime parameter … declared Local` | use the default mixed wire, Utc, Unspecified, or DateTimeOffset (section 6) |
 | `… declares no response types` (SV34) | the message names the return path the source generator could not read; declare that response with `.Produces<T>()` / `[ProducesResponseType]`, or return a typed result |
-| `export host exited with <code>` | the application failed to start or the export failed; the application's log is above the message |
-| `doctor: analysis-incomplete; … application did not produce a doctor report; startup or metadata failed` | the application did not start, and doctor withholds its exception text: run `export` with the same settings to see the application's log. Export and doctor run startup only and serve no request, so the configuration startup reads — connection strings, an identity provider's authority — can be placeholders passed as environment variables (`ConnectionStrings__Default=…`) as long as startup does not connect |
+| `export host exited with <code>` | the application failed to start or the export failed; the application's log is above the message. Startup work that cannot run on this machine can be left out of the run (section 3) |
+| `doctor: analysis-incomplete; … application did not produce a doctor report; startup or metadata failed` | the application did not start, and doctor withholds its exception text: run `export` with the same settings to see the application's log. Export and doctor run startup only and serve no request, so the configuration startup reads — connection strings, an identity provider's authority — can be placeholders passed as environment variables (`ConnectionStrings__Default=…`) as long as startup does not connect; startup work that does can be left out of these runs (section 3) |
 | `the application did not finish the export within 120 s` | the application does not call `AddTisilia`, or its startup takes longer: `--timeout <seconds>` |
 | `1 difference(s) … run generate` (`check`, exit 4) | regenerate and commit the output |
 | `… check with that evidence before you generate` (`check`, exit 4, after a TIS1604 warning) | the output was generated with conformance evidence: pass `check` the same `--evidence` and `--trusted-issuer` |
