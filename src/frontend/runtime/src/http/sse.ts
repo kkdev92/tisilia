@@ -9,6 +9,24 @@ export interface ServerSentEvent<T> {
   readonly retryMilliseconds?: string;
 }
 
+/**
+ * The value of Last-Event-ID for an event id: its UTF-8 bytes (HTML Standard, server-sent events), one character for each byte,
+ * which is how fetch takes a header value. Where no header carries the id as it is, why: a control character other than a tab
+ * is not a field value, a field value does not keep a space or a tab at either end, and a byte outside ASCII arrives as it was
+ * sent only where fetch sends header bytes as they are (`bytesAsTheyAre`).
+ */
+export function lastEventIdHeader(id: string, bytesAsTheyAre: boolean): { readonly value: string } | { readonly unsendable: string } {
+  const bytes = new TextEncoder().encode(id);
+  const blank = (byte: number | undefined): boolean => byte === 0x20 || byte === 0x09;
+  if (blank(bytes[0]) || blank(bytes[bytes.length - 1]) || bytes.some(byte => byte < 0x20 && byte !== 0x09 || byte === 0x7f)) {
+    return { unsendable: "has a control character, or a space or a tab at either end, which Last-Event-ID does not carry" };
+  }
+  if (!bytesAsTheyAre && bytes.some(byte => byte > 0x7f)) {
+    return { unsendable: "is outside ASCII, which browsers do not send alike in Last-Event-ID" };
+  }
+  return { value: Array.from(bytes, byte => String.fromCharCode(byte)).join("") };
+}
+
 /** Incremental line parser; completed events are yielded before later input is inspected. */
 export class SseParser {
   private readonly decoder = new TextDecoder("utf-8", { fatal: true });

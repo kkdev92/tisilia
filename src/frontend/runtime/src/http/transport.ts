@@ -56,6 +56,15 @@ export function supportsRequestStreams(): boolean {
   }
 }
 
+/**
+ * Whether fetch here sends a header value outside ASCII byte for byte: Node's fetch does. Browsers are never trusted with one:
+ * Chromium 159 and Firefox 159 send the bytes as they are, while WebKit encodes them as UTF-8 once more: every header where
+ * its network layer is not Apple's (WebKit 27.2), and Last-Event-ID on Apple's platforms until a change of October 2026.
+ */
+export function sendsHeaderBytes(): boolean {
+  return typeof (globalThis as { process?: { versions?: { node?: unknown } } }).process?.versions?.node === "string";
+}
+
 export interface TransportOptions {
   readonly limits?: Partial<Limits>;
   /** Injected fetch for tests and Node adapters; defaults to globalThis.fetch. */

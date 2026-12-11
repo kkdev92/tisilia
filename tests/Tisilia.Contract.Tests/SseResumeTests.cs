@@ -38,12 +38,12 @@ public sealed class SseResumeTests : IDisposable
         catch (IOException) { }
     }
 
-    private static async IAsyncEnumerable<SseItem<int>> Ticks(int after)
+    private static async IAsyncEnumerable<SseItem<int>> Ticks(int after, string idPrefix = "")
     {
         for (var i = after + 1; i <= 5; i++)
         {
             await Task.Yield();
-            yield return new SseItem<int>(i) { EventId = i.ToString(CultureInfo.InvariantCulture), ReconnectionInterval = TimeSpan.FromMilliseconds(10) };
+            yield return new SseItem<int>(i) { EventId = idPrefix + i.ToString(CultureInfo.InvariantCulture), ReconnectionInterval = TimeSpan.FromMilliseconds(10) };
         }
     }
 
@@ -171,6 +171,45 @@ public sealed class SseResumeTests : IDisposable
         Assert.Equal(2, connections);
         Assert.Equal("", resumedFrom[0]);
         Assert.Equal("2", resumedFrom[1]);
+    }
+
+    /// <summary>
+    /// The id travels as its UTF-8 bytes (HTML Standard), which is how Kestrel reads a request header: the application reads the id
+    /// it wrote, whatever its characters. The ids here start with one character of Latin-1, or with one beyond it and one beyond
+    /// the Basic Multilingual Plane.
+    /// </summary>
+    [Theory]
+    [InlineData(0xE9, 0)]
+    [InlineData(0x3042, 0x1F600)]
+    public async Task A_dropped_stream_resumes_after_an_event_id_outside_ASCII(int first, int second)
+    {
+        var prefix = char.ConvertFromUtf32(first) + (second == 0 ? "" : char.ConvertFromUtf32(second));
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
+        builder.Services.AddTisilia(o => o.ApiId = "sse-resume-ids");
+        await using var app = builder.Build();
+        var resumedFrom = new List<string>();
+        app.MapGet("/ticks", (HttpContext context) =>
+        {
+            var lastEventId = context.Request.Headers["Last-Event-ID"].ToString();
+            lock (resumedFrom) { resumedFrom.Add(lastEventId); }
+            var after = lastEventId.StartsWith(prefix, StringComparison.Ordinal) ? int.Parse(lastEventId[prefix.Length..], CultureInfo.InvariantCulture) : 0;
+            return TypedResults.ServerSentEvents(Ticks(after, prefix));
+        }).WithTisiliaEventResume().WithTisiliaOperation("ticks");
+        await app.StartAsync();
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+
+        await using var relay = new DroppingRelay(app.Urls.Single());
+        var results = await InterpreterRequests.SendAsync(_dir, export.Text!, relay.Url, [
+            ("ticks", new { reconnect = new { maxAttempts = 3, delayMs = 5000 } }),
+        ], subscribe: true);
+        using var outcome = JsonDocument.Parse(results[0]);
+        var result = outcome.RootElement.GetProperty("result");
+        Assert.True(result.GetProperty("kind").GetString() == "subscription", results[0]);
+        Assert.Equal((5, 1), (result.GetProperty("eventsReceived").GetInt32(), result.GetProperty("reconnections").GetInt32()));
+        Assert.Equal([1, 2, 3, 4, 5], outcome.RootElement.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("data").GetInt32()));
+        // the second connection named the id of the last event the client received, as the application wrote it
+        Assert.Equal(["", prefix + "2"], resumedFrom);
     }
 
     [Fact]
