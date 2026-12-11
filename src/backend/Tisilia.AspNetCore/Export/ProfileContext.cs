@@ -318,7 +318,10 @@ public sealed class ProfileContext
         }
 
         var version = typeof(JsonSerializer).Assembly.GetName().Version ?? new Version(11, 0, 0);
-        var profile = StandardProfile.Create(id, Environment.Version.ToString(3), version.ToString(3), stjOptions, nameMatching.Id);
+        // the .NET version without its patch, as the assembly version beside it has none: a patch of the runtime changes nothing the
+        // contract says, and a server that gets one goes on answering with the hash its clients were generated from. The evidence
+        // of a conformance run records the version it observed
+        var profile = StandardProfile.Create(id, Environment.Version.ToString(2), version.ToString(3), stjOptions, nameMatching.Id);
         builder.AddProfile(profile);
         var ctx = new ProfileContext(builder, profile, copy)
         {

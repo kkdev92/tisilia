@@ -12,6 +12,11 @@
       "type": "string",
       "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
     },
+    "dotnetVersion": {
+      "$comment": "Major and minor. An export names no patch, so that a patch of the runtime changes neither a profile's fingerprint nor the contract's hash; a version with a patch is what exports of earlier versions wrote.",
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?)?$"
+    },
     "digest": {
       "type": "string",
       "pattern": "^sha256:[a-f0-9]{64}$"
@@ -1380,7 +1385,7 @@
           "$ref": "#/$defs/id"
         },
         "dotnetVersion": {
-          "$ref": "#/$defs/version"
+          "$ref": "#/$defs/dotnetVersion"
         },
         "stjVersion": {
           "$ref": "#/$defs/version"

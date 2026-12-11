@@ -57,6 +57,13 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   console, and a child `dotnet` sets the console's code page to UTF-8 until it ends, so what the CLI wrote meanwhile
   was shown in the wrong code page. The CLI now writes to a console as UTF-16, which a console shows whatever its code
   page is, and leaves that code page as it is. Pipes and files receive UTF-8, as before.
+- A patch of the .NET runtime changed the contract. `export` wrote the runtime's version with its patch into every
+  serializer profile (`dotnetVersion`); a profile's fingerprint and the contract's `semanticHash` cover it, and nothing
+  reads the patch. A server whose runtime was patched, with a base image or by its host for example, answered with
+  another hash than its clients were generated from, and under the contract guard every call was a `contract-mismatch`
+  until the contract was exported and the clients were generated again. A machine with another patch also exported a
+  contract that differs from the committed one. `export` now writes the major and minor (`11.0`). The evidence of a
+  conformance run records the versions it observed, the patch included, as before.
 
 ### Compatibility
 
@@ -76,6 +83,11 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   ids to visible ASCII, with spaces and tabs only inside them.
 - The text output of `tisilia diff` is no longer the JSON document followed by a line. A script reads `--format json`:
   its lists and the `kind`, `id` and `message` of an entry are what they were, and an entry gains `place` and `cause`.
+- The `semanticHash` of a contract and the fingerprint of each of its profiles change with the first export by this
+  version, as `dotnetVersion` loses its patch: generate again, run conformance again where evidence qualifies
+  operations, and where the contract guard is on, deploy the server and its clients together. `tisilia diff` lists each
+  profile of the two exports under `reviewRequired`. A contract that names a patch, as earlier versions exported it, is
+  read as it was, and its hash is what it was. The tools of earlier versions refuse a contract that names none (SV01).
 
 ## [0.7.1-alpha] - 2026-12-11
 

@@ -107,6 +107,18 @@ public sealed class ProfileScopeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_profile_names_the_dotnet_version_without_its_patch()
+    {
+        // a patch of the runtime changes nothing a contract says. With the patch in the profile, its fingerprint and the contract's
+        // hash changed with every patch: a server that got one answered with another hash than its clients were generated from
+        await using var app = await StartAsync(m => m.AddJsonOptions(o => o.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower));
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        Assert.Equal(["scopes.profile.minimal", "scopes.profile.mvc"], export.Index!.Profiles.Keys.Order(StringComparer.Ordinal));
+        Assert.All(export.Index.Profiles.Values, profile => Assert.Equal($"{Environment.Version.Major}.{Environment.Version.Minor}", profile.DotnetVersion));
+    }
+
+    [Fact]
     public async Task One_converter_type_with_other_settings_on_each_side_is_diagnosed()
     {
         // both sides convert enums with JsonStringEnumConverter, which names them otherwise on each side: one model id cannot describe both
