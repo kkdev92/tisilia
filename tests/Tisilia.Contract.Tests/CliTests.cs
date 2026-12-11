@@ -239,18 +239,84 @@ public sealed class CliTests : IDisposable
         Assert.DoesNotContain("commands:", version.Stdout, StringComparison.Ordinal);
     }
 
+    /// <summary>A fixture contract with a change, hashed again, under <paramref name="name"/> in the test's directory.</summary>
+    private string ChangedContract(string contract, string name, Action<JsonObject> change)
+    {
+        var root = JsonNode.Parse(File.ReadAllText(contract))!.AsObject();
+        change(root);
+        root["semanticHash"] = TisiliaHash.SemanticHash(root);
+        File.WriteAllText(Path.Combine(_dir, name), root.ToJsonString());
+        return name;
+    }
+
+    [Fact]
+    public void Diff_says_a_change_once_and_then_the_places_it_was_found_in()
+    {
+        var fixtures = Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures");
+        var sample = Path.Combine(fixtures, "sample-api.contract.json");
+        static string[] Lines(string text) => [.. text.Split('\n').Select(line => line.TrimEnd('\r'))];
+
+        // one response case loses a header and gains another
+        var replaced = ChangedContract(sample, "replaced.json", root => root["operations"]![0]!["responses"]![0]!["exposedHeaders"] = new JsonArray("retry-after"));
+        var text = Run("diff", "--old", sample, "--new", replaced);
+        Assert.Equal(ExitCodes.DiffMismatch, text.ExitCode);
+        var lines = Lines(text.Stdout);
+        Assert.StartsWith("old: sha256:", lines[0], StringComparison.Ordinal);
+        Assert.StartsWith("new: sha256:", lines[1], StringComparison.Ordinal);
+        Assert.NotEqual(lines[0][5..], lines[1][5..]);
+        Assert.Equal(
+            [
+                "breaking:",
+                "  no longer exposes header 'etag'",
+                "    users.get: response case 'users.get.ok'",
+                "review required:",
+                "  exposes header 'retry-after'; review its data and browser-safe hydration policy",
+                "    users.get: response case 'users.get.ok'",
+                "BREAKING: 1 breaking change(s), 1 to review",
+                "",
+            ],
+            lines[2..]);
+
+        // every response case of an exported contract gains a header: one change, and the places beyond the first five are counted
+        var exported = Path.Combine(fixtures, "minimal-api.contract.json");
+        var places = 0;
+        var everywhere = ChangedContract(exported, "everywhere.json", root =>
+        {
+            foreach (var response in root["operations"]!.AsArray().SelectMany(operation => operation!["responses"]!.AsArray()))
+            {
+                var headers = (response!["exposedHeaders"] as JsonArray ?? []).Select(header => header!.GetValue<string>()).Append("x-request-id").Order(StringComparer.Ordinal);
+                response["exposedHeaders"] = new JsonArray([.. headers.Select(header => (JsonNode)header)]);
+                places++;
+            }
+        });
+        Assert.True(places > 5, $"the contract has {places} response cases");
+        var many = Run("diff", "--old", exported, "--new", everywhere);
+        Assert.Equal(ExitCodes.Success, many.ExitCode);
+        lines = Lines(many.Stdout);
+        Assert.Equal("review required:", lines[2]);
+        Assert.Equal("  exposes header 'x-request-id'; review its data and browser-safe hydration policy", lines[3]);
+        Assert.All(lines[4..9], line => Assert.Matches("^    [^ ]+: response case '[^']+'$", line));
+        Assert.Equal([$"    and {places - 5} more (--format json lists every one)", "REVIEW REQUIRED: 1 change(s) to review", ""], lines[9..]);
+
+        // as JSON every place is an entry, and the entries of one change say the same cause
+        var json = Run("diff", "--old", exported, "--new", everywhere, "--format", "json");
+        Assert.Equal(ExitCodes.Success, json.ExitCode);
+        var entries = JsonNode.Parse(json.Stdout)!["result"]!["reviewRequired"]!.AsArray();
+        Assert.Equal(places, entries.Count);
+        Assert.All(entries, entry =>
+        {
+            Assert.Equal("exposes header 'x-request-id'; review its data and browser-safe hydration policy", entry!["cause"]!.GetValue<string>());
+            Assert.Matches("^response case '[^']+'$", entry["place"]!.GetValue<string>());
+            Assert.Equal($"{entry["place"]!.GetValue<string>()} {entry["cause"]!.GetValue<string>()}", entry["message"]!.GetValue<string>());
+        });
+        Assert.Equal(places, entries.Select(entry => (entry!["id"]!.GetValue<string>(), entry["place"]!.GetValue<string>())).Distinct().Count());
+    }
+
     [Fact]
     public void Diff_ends_with_what_the_comparison_found_and_exits_by_it()
     {
         var contract = Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures", "sample-api.contract.json");
-        string Changed(string name, Action<JsonObject> change)
-        {
-            var root = JsonNode.Parse(File.ReadAllText(contract))!.AsObject();
-            change(root);
-            root["semanticHash"] = TisiliaHash.SemanticHash(root);
-            File.WriteAllText(Path.Combine(_dir, name), root.ToJsonString());
-            return name;
-        }
+        string Changed(string name, Action<JsonObject> change) => ChangedContract(contract, name, change);
 
         var same = Run("diff", "--old", contract, "--new", contract);
         Assert.Equal(ExitCodes.Success, same.ExitCode);

@@ -8,6 +8,15 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Changed
+
+- `tisilia diff` says a change once. One change to a type is an entry for every operation that reads or writes the type,
+  and the text output printed every entry: one header exposed on a group of endpoints was listed once for each of their
+  response cases. An entry now has a `cause`, the change itself said the same way wherever it is found, and a `place`,
+  where in the operation it was found; `message` says both, as before. The text output lists each change under
+  `breaking`, `review required` or `compatible` with the places it was found in, the first five by name and the others
+  counted, and the last line counts changes, not places. `--format json` has every entry.
+
 ### Fixed
 
 - `tisilia diff` passed over the differences it had no rule for. A JSON or text response answered with another media
@@ -36,9 +45,11 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   contract refuses a property it does not know; a property a request lost is `breaking` where the server refuses a
   property it does not read, and `reviewRequired` where it ignores one. The kinds of entries are the ones there were
   and `contract-changed`, `operation-changed`, `parameter-changed`, `equivalence-changed`, `projection-changed`,
-  `comparer-changed`, `binder-changed` and `result-adapter-changed`. The members of the JSON output are unchanged, and
-  so is the meaning of the exit code: `reviewRequired` entries alone still end with 0, so a script that takes 0 for
-  nothing to look at should read that list.
+  `comparer-changed`, `binder-changed` and `result-adapter-changed`. The exit code means what it meant:
+  `reviewRequired` entries alone still end with 0, so a script that takes 0 for nothing to look at should read that
+  list.
+- The text output of `tisilia diff` is no longer the JSON document followed by a line. A script reads `--format json`:
+  its lists and the `kind`, `id` and `message` of an entry are what they were, and an entry gains `place` and `cause`.
 
 ## [0.7.1-alpha] - 2026-12-11
 

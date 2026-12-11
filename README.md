@@ -294,7 +294,9 @@ The contract is a reviewable file: commit it next to the generated client, and t
 API is a `tisilia diff` away, per direction (what a client may send, what it may receive). It lists what breaks a client
 of the old contract under `breaking` (exit code 4), what such a client keeps working with under `compatible`, and what
 is for a reader to judge, a change no rule classifies among them, under `reviewRequired`. The last line says which it
-found: `BREAKING`, `REVIEW REQUIRED` or `OK`.
+found: `BREAKING`, `REVIEW REQUIRED` or `OK`. A change to a type is found in every operation that reads or writes it: the
+text says the change once and then the places, and `--format json` has an entry for each place, with the `cause` they
+share.
 
 ---
 

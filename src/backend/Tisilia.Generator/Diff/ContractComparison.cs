@@ -142,16 +142,25 @@ internal sealed partial class ContractComparison(ContractSide old, ContractSide 
         }
     }
 
-    private void Add(DiffSeverity severity, string kind, string id, string place, string cause)
+    /// <summary>
+    /// Lists one difference of the operation or record <paramref name="id"/>. The cause is the change itself, said the same way
+    /// wherever it is found, and the place is where in the operation it was found; the message says both, unless one is given
+    /// (the sentences entries had before they had a cause keep their wording).
+    /// </summary>
+    private void Add(DiffSeverity severity, string kind, string id, string place, string cause, string? message = null)
     {
-        // a cause that already starts with the place (a change to the body itself) is not said twice
-        var message = place.Length == 0 || cause.StartsWith(place, StringComparison.Ordinal) ? cause : place + ": " + cause;
+        // a cause that starts with the place (a change to the body itself) names it: the place is not said twice
+        if (cause.StartsWith(place, StringComparison.Ordinal))
+        {
+            place = "";
+        }
+
         (severity switch
         {
             DiffSeverity.Breaking => _breaking,
             DiffSeverity.Compatible => _compatible,
             _ => _review,
-        }).Add(new DiffEntry(kind, id, message));
+        }).Add(new DiffEntry(kind, id, message ?? (place.Length == 0 ? cause : place + ": " + cause)) { Place = place, Cause = cause });
     }
 
     private void AddFindings(IEnumerable<Finding> findings, string kind, string id, string place)
@@ -203,8 +212,8 @@ internal sealed partial class ContractComparison(ContractSide old, ContractSide 
             var np = b.Parameters.FirstOrDefault(x => x.Name == p.Name && x.Location == p.Location);
             if (np is null)
             {
-                _compatible.Add(new DiffEntry("parameter-removed", id, $"parameter '{p.Name}' removed (clients may still send it only if the server ignores it — review)"));
-                _review.Add(new DiffEntry("parameter-removed", id, $"parameter '{p.Name}' removed"));
+                Add(DiffSeverity.Compatible, "parameter-removed", id, "", $"parameter '{p.Name}' removed (clients may still send it only if the server ignores it — review)");
+                Add(DiffSeverity.Review, "parameter-removed", id, "", $"parameter '{p.Name}' removed");
                 continue;
             }
 
@@ -378,13 +387,13 @@ internal sealed partial class ContractComparison(ContractSide old, ContractSide 
         foreach (var r in a.Responses)
         {
             var nr = b.Responses.FirstOrDefault(x => x.Id == r.Id);
+            var place = $"response case '{r.Id}'";
             if (nr is null)
             {
-                Add(DiffSeverity.Breaking, "response-removed", id, "", $"response case '{r.Id}' removed");
+                Add(DiffSeverity.Breaking, "response-removed", id, place, "response case removed", $"{place} removed");
                 continue;
             }
 
-            var place = $"response case '{r.Id}'";
             var rawR = Child(rawA, "responses", r.Id);
             var rawN = Child(rawB, "responses", nr.Id);
             if (r.Status != nr.Status)
@@ -403,7 +412,7 @@ internal sealed partial class ContractComparison(ContractSide old, ContractSide 
 
             if (r.Hydration != nr.Hydration)
             {
-                Add(DiffSeverity.Review, "hydration-changed", id, "", $"response case '{r.Id}' hydration changed");
+                Add(DiffSeverity.Review, "hydration-changed", id, place, "hydration changed", $"{place} hydration changed");
             }
 
             // Header names are case-insensitive and their order has no meaning. A removed header can break a caller's
@@ -412,12 +421,14 @@ internal sealed partial class ContractComparison(ContractSide old, ContractSide 
             var newHeaders = nr.ExposedHeaders.ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var header in oldHeaders.Except(newHeaders, StringComparer.OrdinalIgnoreCase).Select(h => h.ToLowerInvariant()).Order(StringComparer.Ordinal))
             {
-                Add(DiffSeverity.Breaking, "response-header-removed", id, "", $"response case '{r.Id}' no longer exposes header '{header}'");
+                var cause = $"no longer exposes header '{header}'";
+                Add(DiffSeverity.Breaking, "response-header-removed", id, place, cause, $"{place} {cause}");
             }
 
             foreach (var header in newHeaders.Except(oldHeaders, StringComparer.OrdinalIgnoreCase).Select(h => h.ToLowerInvariant()).Order(StringComparer.Ordinal))
             {
-                Add(DiffSeverity.Review, "response-header-added", id, "", $"response case '{r.Id}' exposes header '{header}'; review its data and browser-safe hydration policy");
+                var cause = $"exposes header '{header}'; review its data and browser-safe hydration policy";
+                Add(DiffSeverity.Review, "response-header-added", id, place, cause, $"{place} {cause}");
             }
 
             // the result adapter that writes it
@@ -426,7 +437,8 @@ internal sealed partial class ContractComparison(ContractSide old, ContractSide 
 
         foreach (var nr in b.Responses.Where(x => !a.Responses.Any(r => r.Id == x.Id)))
         {
-            Add(DiffSeverity.Review, "response-added", id, "", $"response case '{nr.Id}' added; old clients classify it as unexpected-response");
+            const string cause = "response case added; old clients classify it as unexpected-response";
+            Add(DiffSeverity.Review, "response-added", id, $"response case '{nr.Id}'", cause, $"response case '{nr.Id}' added; old clients classify it as unexpected-response");
         }
     }
 
