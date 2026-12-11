@@ -38,8 +38,11 @@ public sealed class RunnerClient : IAsyncDisposable
         _stdout = process.StandardOutput;
         _stderrPump = Task.Run(async () =>
         {
-            while (await process.StandardError.ReadLineAsync() is { } line)
+            while (await process.StandardError.ReadLineAsync() is { } read)
             {
+                // the protocol on stdin and stdout is UTF-8; what a runner says on stderr is its own, and a .NET
+                // application says it in the console's code page
+                var line = ChildOutput.Text(read);
                 lock (_stderr)
                 {
                     _stderr.Add(line);
@@ -77,7 +80,7 @@ public sealed class RunnerClient : IAsyncDisposable
             RedirectStandardError = true,
             WorkingDirectory = launch.WorkingDirectory,
             StandardOutputEncoding = new UTF8Encoding(false),
-            StandardErrorEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = ChildOutput.Bytes,
             StandardInputEncoding = new UTF8Encoding(false),
         };
         foreach (var arg in launch.Arguments)

@@ -7,7 +7,18 @@ using Tisilia.Generator.Validation;
 using Tisilia.Tool;
 
 // Pipes and files receive UTF-8 (RFC 8259 §8.1 for --format json; on Windows the default would be the console's ANSI code page).
-// Console.OutputEncoding is not set: on Windows its setter calls SetConsoleOutputCP and changes the calling console's code page.
+// A Windows console receives UTF-16 through WriteConsole, which shows the text whatever the console's code page is: a child
+// `dotnet` sets that code page to UTF-8 for as long as it runs, and text encoded for the code page this process started with
+// would be garbled meanwhile. UTF-16 is the one encoding the setter of Console.OutputEncoding takes without calling
+// SetConsoleOutputCP, which would change the code page of the calling console.
+// The code page a child may write in is read first, while it is the one this process started with: a child changes the
+// console's, and the setter replaces what Console.OutputEncoding answers.
+_ = Tisilia.Generator.ChildOutput.ConsoleEncoding;
+if (OperatingSystem.IsWindows() && !(Console.IsOutputRedirected && Console.IsErrorRedirected))
+{
+    Console.OutputEncoding = System.Text.Encoding.Unicode;
+}
+
 if (Console.IsOutputRedirected)
 {
     Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true });

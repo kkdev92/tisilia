@@ -401,7 +401,7 @@ public static partial class Commands
 
     private static async Task<int> RunProcessAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory, TextWriter log)
     {
-        var psi = new ProcessStartInfo(fileName) { UseShellExecute = false, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo(fileName) { UseShellExecute = false, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = ChildOutput.Bytes, StandardErrorEncoding = ChildOutput.Bytes };
         // reused MSBuild nodes would inherit the redirected pipes and keep ReadToEnd waiting until their idle timeout
         psi.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         foreach (var a in arguments)
@@ -413,7 +413,7 @@ public static partial class Commands
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync().ConfigureAwait(false);
-        var text = (await stdout.ConfigureAwait(false)) + (await stderr.ConfigureAwait(false));
+        var text = ChildOutput.Text(await stdout.ConfigureAwait(false)) + ChildOutput.Text(await stderr.ConfigureAwait(false));
         if (text.Trim().Length > 0)
         {
             log.WriteLine(text.TrimEnd());
@@ -424,7 +424,7 @@ public static partial class Commands
 
     private static async Task<(int ExitCode, string Output)> CaptureProcessAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory)
     {
-        var psi = new ProcessStartInfo(fileName) { UseShellExecute = false, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo(fileName) { UseShellExecute = false, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = ChildOutput.Bytes, StandardErrorEncoding = ChildOutput.Bytes };
         psi.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         foreach (var a in arguments)
         {
@@ -435,6 +435,6 @@ public static partial class Commands
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync().ConfigureAwait(false);
-        return (process.ExitCode, (await stdout.ConfigureAwait(false)) + (await stderr.ConfigureAwait(false)));
+        return (process.ExitCode, ChildOutput.Text(await stdout.ConfigureAwait(false)) + ChildOutput.Text(await stderr.ConfigureAwait(false)));
     }
 }

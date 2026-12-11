@@ -482,7 +482,7 @@ public static partial class Commands
     /// </summary>
     private static async Task<int?> RunForwardingAsync(IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? environment, TimeSpan? timeout, bool forwardOutput = true)
     {
-        var psi = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = ChildOutput.Bytes, StandardErrorEncoding = ChildOutput.Bytes };
         foreach (var a in args)
         {
             psi.ArgumentList.Add(a);
@@ -504,7 +504,7 @@ public static partial class Commands
             {
                 lock (gate)
                 {
-                    stderr.WriteLine(e.Data);
+                    stderr.WriteLine(ChildOutput.Text(e.Data));
                 }
             }
         }
