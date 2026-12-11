@@ -8,6 +8,16 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.8.0-alpha] - 2026-12-11
+
+`tisilia diff` compares every member of the records an operation reads or writes through, says each change once
+with the places it was found in, and no longer ends with `OK` after a breaking difference. A dropped event stream
+resumes in Node after an event id outside ASCII, the CLI reads its child processes and writes to a Windows console
+without garbling what is outside ASCII, and a patch of the .NET runtime no longer changes the contract.
+Compatibility says what `tisilia diff` reports and prints now, that a browser does not resume a stream after such an
+id, and that the first export by this version changes a contract's `semanticHash`. The format versions are
+unchanged.
+
 ### Changed
 
 - `tisilia diff` says a change once. One change to a type is an entry for every operation that reads or writes the type,
@@ -763,7 +773,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.7.1-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.8.0-alpha...HEAD
+[0.8.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.8.0-alpha
 [0.7.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.7.1-alpha
 [0.7.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.7.0-alpha
 [0.6.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.6.1-alpha
