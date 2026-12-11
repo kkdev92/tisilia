@@ -67,6 +67,113 @@ describe("XML parser", () => {
     expect(parseXml("<a><a/></a>", { limits: { maxDepth: 2 } }).children).toHaveLength(1);
     expect(() => parseXml("<a><b/><b/><b/></a>", { limits: { maxTokens: 3 } })).toThrow(XmlParseError);
   });
+
+  /** An element as `namespace|local`, its attributes the same way, and its child elements. */
+  type Names = { readonly name: string; readonly attributes: readonly string[]; readonly children: readonly Names[] };
+  const namesOf = (element: XmlElement): Names => ({
+    name: `${element.ns}|${element.local}`,
+    attributes: element.attributes.map((a) => `${a.ns}|${a.local}`),
+    children: element.children.filter((child): child is XmlElement => child.kind === "element").map(namesOf),
+  });
+
+  it("keeps a prefix's declaration to the element that declares it", () => {
+    const root = parseXml('<a xmlns:p="urn:1" xmlns:q="urn:q"><b xmlns:p="urn:2" p:x="1"><p:c q:y="2"/></b><p:d/><p:f xmlns:p="urn:4"><p:g xmlns:p="urn:1"/><p:h/></p:f><p:i/></a>');
+    expect(namesOf(root)).toEqual({
+      name: "|a",
+      attributes: [],
+      children: [
+        { name: "|b", attributes: ["urn:2|x"], children: [{ name: "urn:2|c", attributes: ["urn:q|y"], children: [] }] },
+        { name: "urn:1|d", attributes: [], children: [] },
+        { name: "urn:4|f", attributes: [], children: [{ name: "urn:1|g", attributes: [], children: [] }, { name: "urn:4|h", attributes: [], children: [] }] },
+        { name: "urn:1|i", attributes: [], children: [] },
+      ],
+    });
+    // a prefix is gone when the element that declared it ends
+    expect(parseError('<a><b xmlns:p="urn:1"/><p:c/></a>')).toBe("namespace");
+    expect(parseError('<a><b xmlns:p="urn:1"><c/></b><d p:x="1"/></a>')).toBe("namespace");
+    expect(parseError('<a xmlns:p="urn:1"><b xmlns:p="urn:2"/><c xmlns:q="urn:1" p:x="1" q:x="2"/></a>')).toBe("duplicate-attribute");
+  });
+
+  it("resolves prefixes as a scope copied for each element would, on generated documents", () => {
+    // Elements declare, redeclare and use three prefixes at random. The expected names come from the plain model: every element
+    // starts from a copy of its parent's scope.
+    let seed = 0x5c09e;
+    const random = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const below = (n: number): number => Math.floor(random() * n);
+    const build = (scope: ReadonlyMap<string, string>, depth: number): { readonly text: string; readonly names: Names } => {
+      const own = new Map(scope);
+      let start = "";
+      for (const prefix of ["p", "q", "r"]) {
+        if (below(3) === 0) {
+          const uri = `urn:${below(4)}`;
+          own.set(prefix, uri);
+          start += ` xmlns:${prefix}="${uri}"`;
+        }
+      }
+      const inScope = [...own.keys()];
+      const prefix = inScope.length > 0 && below(2) === 0 ? inScope[below(inScope.length)]! : undefined;
+      const attributes: string[] = [];
+      for (const used of inScope) {
+        if (below(3) === 0) {
+          // one local name per prefix: two prefixes may name the same namespace
+          start += ` ${used}:a-${used}="v"`;
+          attributes.push(`${own.get(used)!}|a-${used}`);
+        }
+      }
+      const children = Array.from({ length: depth < 5 ? below(4) : 0 }, () => build(own, depth + 1));
+      const qname = prefix === undefined ? "e" : `${prefix}:e`;
+      return {
+        text: `<${qname}${start}>${children.map((child) => child.text).join("")}</${qname}>`,
+        names: { name: `${prefix === undefined ? "" : own.get(prefix)!}|e`, attributes, children: children.map((child) => child.names) },
+      };
+    };
+    for (let n = 0; n < 500; n++) {
+      const document = build(new Map(), 1);
+      expect(namesOf(parseXml(document.text)), document.text).toEqual(document.names);
+    }
+  });
+
+  it("counts a namespace declaration against the token limit, as any attribute", () => {
+    const document = '<a xmlns="urn:d" xmlns:p="urn:p" p:x="1"/>';
+    expect(parseXml(document, { limits: { maxTokens: 4 } }).attributes).toEqual([{ local: "x", ns: "urn:p", value: "1" }]);
+    expect(() => parseXml(document, { limits: { maxTokens: 3 } })).toThrow(expect.objectContaining({ code: "token-limit" }));
+  });
+
+  it("reaches the checkpoint while it reads the attributes of one start tag", () => {
+    // the time limit is checked at the checkpoint: a start tag is not one step, however many attributes it carries
+    const declarations = Array.from({ length: 5_000 }, (_, i) => ` xmlns:p${i}="urn:p"`).join("");
+    let calls = 0;
+    parseXml(`<a${declarations}/>`, { checkpoint: () => { calls++; } });
+    expect(calls).toBeGreaterThanOrEqual(4);
+    expect(() => parseXml(`<a${declarations}/>`, { checkpoint: () => { throw new Error("stop"); } })).toThrow("stop");
+  });
+
+  it("reads namespace declarations in time linear in the document's length", () => {
+    // The server chooses the document. Every element that declared a prefix copied all the prefixes in scope, so a root with many
+    // declarations and as many children that declare one took time quadratic in the length. The checkpoint gives up as a call's
+    // time limit does, which also keeps this test short when the time is quadratic again.
+    const count = 32_000;
+    const declarations = Array.from({ length: count }, (_, i) => ` xmlns:p${i}="urn:p"`).join("");
+    const children: readonly (readonly [string, string])[] = [
+      ["every child declares the same prefix", '<c xmlns:q="urn:q"/>'.repeat(count)],
+      ["every child declares a prefix of its own", Array.from({ length: count }, (_, i) => `<c xmlns:q${i}="urn:q"/>`).join("")],
+      ["every child uses a prefix of the root", Array.from({ length: count }, (_, i) => `<p${i}:c p${count - 1 - i}:x="1"/>`).join("")],
+    ];
+    for (const [shape, content] of children) {
+      const deadline = performance.now() + 2_000;
+      const checkpoint = (): void => {
+        if (performance.now() > deadline) {
+          throw new Error(`the time limit passed: ${shape}`);
+        }
+      };
+      expect(parseXml(`<r${declarations}>${content}</r>`, { checkpoint }).children, shape).toHaveLength(count);
+    }
+  });
 });
 
 describe("XML writer", () => {

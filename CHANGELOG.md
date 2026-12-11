@@ -8,6 +8,21 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Security
+
+- The runtime read an XML response that declares many namespace prefixes in time quadratic in its length: every element
+  that declared a prefix copied all the prefixes in scope. A declaration was not counted as a token either, so
+  `maxTokens` did not bound them and the call's time limit, which is checked as tokens are read, came too late: a
+  response well inside `maxBodyBytes` kept the call, and on a server the process that renders the page, busy long after
+  `timeoutMs`. A declaration now costs the same however many prefixes are in scope, and every attribute, a namespace
+  declaration too, counts toward `maxTokens` and is a step at which the time limit is checked. Sending such a response
+  takes control of the API the client calls, or of the connection to it.
+
+### Compatibility
+
+- A namespace declaration counts toward `maxTokens`, as an element, an attribute and a text do. An XML response that
+  passes the limit only with its declarations counted is a `limit-failure` now.
+
 ## [0.7.0-alpha] - 2026-12-03
 
 The CLI refuses an option a command does not take, generation no longer follows links inside the output directory,
