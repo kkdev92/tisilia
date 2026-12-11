@@ -8,6 +8,15 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Changed
+
+- The `latest` tag of the npm packages follows the releases. Every version so far is a pre-release, and a pre-release was
+  published under `next` only: `latest` stayed at 0.1.0-alpha, the first version, and an install without a version
+  (`npm install @kkdev92/tisilia-runtime`) got that one. Before 1.0.0 every version is now published under `latest`; from
+  1.0.0 on a pre-release goes to `next`, as it did. The version to install is still the one of the CLI that generated the
+  client (`npm install @kkdev92/tisilia-runtime@<version>`). `next` is no longer moved, and is removed once `latest` has
+  moved.
+
 ### Fixed
 
 - `parseDecimalLexeme` with `roundOverPrecision` built the power of ten between a number and the last digit a decimal
