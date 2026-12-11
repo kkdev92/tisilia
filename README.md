@@ -23,6 +23,9 @@ _Built for teams that need consistent value semantics across .NET and TypeScript
 >
 > The contract format, Codec ABI, portable codec DSL and conformance protocol all use version 0.1. Format versions
 > are separate from the package version and may still change incompatibly before 1.0.0.
+>
+> This README follows the `main` branch, which is ahead of `0.7.1-alpha`: the changes the changelog lists under
+> [Unreleased](CHANGELOG.md#unreleased) are not in the published packages yet.
 
 ---
 
@@ -288,7 +291,10 @@ evidence                        generate --evidence marks the covered operations
 ```
 
 The contract is a reviewable file: commit it next to the generated client, and the difference between two versions of an
-API is a `tisilia diff` away, per direction (what a client may send, what it may receive).
+API is a `tisilia diff` away, per direction (what a client may send, what it may receive). It lists what breaks a client
+of the old contract under `breaking` (exit code 4), what such a client keeps working with under `compatible`, and what
+is for a reader to judge, a change no rule classifies among them, under `reviewRequired`. The last line says which it
+found: `BREAKING`, `REVIEW REQUIRED` or `OK`.
 
 ---
 

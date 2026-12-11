@@ -8,6 +8,38 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Fixed
+
+- `tisilia diff` passed over the differences it had no rule for. A JSON or text response answered with another media
+  type, a JSON request body that became required, a number a response started to write as a string, a converter that
+  writes another JSON form, and a property a request lost where the server refuses a property it does not read were not
+  listed; neither was a change to a member the comparison never read, such as an operation's tags, security policy and
+  pipeline, a parameter's binder, the result adapter of a response, the settings of a codec, the policies of a JSON
+  object or an equivalence. With no other difference the three lists were empty, the last line said `OK` and the exit
+  code was 0, for two contracts with different hashes. A type that two properties use with different converters was
+  compared once, with the first. The comparison now reads every member of every record an operation reads or writes
+  through: a rule classifies the differences it knows, and any other is under `reviewRequired`, with the member and its
+  two values. What no operation uses is compared by id, and a difference there is under `reviewRequired` as well.
+  Another id for a JSON form that is the same, and another order of members whose order means nothing, are still not
+  differences.
+- The last line of `tisilia diff` said `OK` after a breaking difference. It is now `BREAKING:` with the number of
+  breaking changes and of changes to review, `REVIEW REQUIRED:` when nothing breaks and something is left to review,
+  and `OK` otherwise.
+
+### Compatibility
+
+- `tisilia diff` reports more: a comparison that ended with exit code 0 can now end with 4, and one that printed three
+  empty lists can now list entries. An entry names the place and the change (`response case 'users.get.ok': type
+  demo.User: property 'name' removed`), where a changed body had one entry that said its type or meaning changed, and a
+  change the clients of the old contract keep working with (an optional property a request gained, a property a
+  response gained) is listed under `compatible`. A property a response gained is `breaking` where a client of the old
+  contract refuses a property it does not know; a property a request lost is `breaking` where the server refuses a
+  property it does not read, and `reviewRequired` where it ignores one. The kinds of entries are the ones there were
+  and `contract-changed`, `operation-changed`, `parameter-changed`, `equivalence-changed`, `projection-changed`,
+  `comparer-changed`, `binder-changed` and `result-adapter-changed`. The members of the JSON output are unchanged, and
+  so is the meaning of the exit code: `reviewRequired` entries alone still end with 0, so a script that takes 0 for
+  nothing to look at should read that list.
+
 ## [0.7.1-alpha] - 2026-12-11
 
 The runtime reads an XML response that declares many namespace prefixes in linear time and holds a number written as
