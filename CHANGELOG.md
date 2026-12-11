@@ -8,6 +8,15 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.7.1-alpha] - 2026-12-11
+
+The runtime reads an XML response that declares many namespace prefixes in linear time and holds a number written as
+text to `maxNumberCharacters`, and the TypeScript module of a portable project reads a decimal without counting up to
+its exponent. Each of the three could keep a call busy long after its time limit, and Security says how. Compatibility
+says what is a `limit-failure` now, and that a portable project's module has to be generated again to read numbers the
+new way. From this release on, `latest` on npm follows the releases, and the Explorer and the Nuxt module depend on
+newer releases of Vue, Vite and `@nuxt/kit`. The format versions are unchanged.
+
 ### Changed
 
 - The `latest` tag of the npm packages follows the releases. Every version so far is a pre-release, and a pre-release was
@@ -16,6 +25,9 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   1.0.0 on a pre-release goes to `next`, as it did. The version to install is still the one of the CLI that generated the
   client (`npm install @kkdev92/tisilia-runtime@<version>`). `next` is no longer moved, and is removed once `latest` has
   moved.
+- `@kkdev92/tisilia-nuxt` depends on `@nuxt/kit` 4.7.1 instead of 4.7.0, the version Nuxt 4.7.1 itself depends on.
+- `@kkdev92/tisilia-explorer` depends on `vue` 3.5.47 instead of 3.5.46, `vite` 8.4.1 instead of 8.4.0 and
+  `@vitejs/plugin-vue` 6.1.1 instead of 6.0.11.
 
 ### Fixed
 
@@ -670,7 +682,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.7.0-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.7.1-alpha...HEAD
+[0.7.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.7.1-alpha
 [0.7.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.7.0-alpha
 [0.6.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.6.1-alpha
 [0.6.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.6.0-alpha
