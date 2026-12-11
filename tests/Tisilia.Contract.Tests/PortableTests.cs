@@ -93,6 +93,347 @@ public class PortableTests : IDisposable
         Assert.Equal("checked", (await output).Trim());
     }
 
+    /// <summary>The sample project's TypeScript module as this build generates it, written into the test's folder.</summary>
+    private async Task<string> GenerateSampleModuleAsync()
+    {
+        var bag = new DiagnosticBag();
+        var plan = PortableCodegen.Plan(ProjectPath, null, bag);
+        Assert.True(plan is not null, Messages(bag)); Assert.NotNull(plan); Assert.Empty(bag.Items);
+        var module = Path.Combine(_dir, "current.mjs");
+        await File.WriteAllTextAsync(module, plan.TypescriptFiles.Single(f => f.Path.EndsWith(".js", StringComparison.Ordinal)).Content);
+        return module;
+    }
+
+    /// <summary>
+    /// The module an earlier version generated from the same project (tests/fixtures/modules, as the first release wrote it), copied into the
+    /// test's folder: what its readers make of a lexeme is what a lexeme has been read to so far.
+    /// </summary>
+    private string EarlierSampleModule()
+    {
+        var module = Path.Combine(_dir, "earlier.mjs");
+        File.Copy(Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures", "modules", "demo.portable", "demo.portable.portable.js"), module);
+        return module;
+    }
+
+    /// <summary>
+    /// Runs a script with node and returns what it printed. A script that does not end is stopped and fails the test: a reader that does
+    /// not come back is what some of these tests are about, and it must not hold the test run.
+    /// </summary>
+    private async Task<string> RunNodeAsync(string script, TimeSpan limit, string[] arguments, string[]? nodeOptions = null)
+    {
+        // A script file, not `node -e`: a version-manager shim may drop a multi-line -e argument and exit 0 without running it.
+        var file = Path.Combine(_dir, "script-" + Guid.NewGuid().ToString("N") + ".mjs");
+        await File.WriteAllTextAsync(file, script);
+        var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in (nodeOptions ?? []).Append(file).Concat(arguments))
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEndAsync(); var error = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(limit);
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+            Assert.Fail($"the script did not end within {limit.TotalSeconds} s: " + await output + await error);
+        }
+
+        Assert.True(process.ExitCode == 0, await output + await error);
+        return (await output).Trim();
+    }
+
+    /// <summary>
+    /// The start of the scripts below: one reader per number scalar and representation the sample project has (a decimal in a string and as a
+    /// number token, a double in a string, a float, an int and a long as number tokens), each through a codec the module exports, and what a
+    /// reader makes of a lexeme as one line of text.
+    /// </summary>
+    private const string NumberReaders = """
+        import assert from 'node:assert/strict';
+        import { pathToFileURL } from 'node:url';
+        const load = (path) => import(pathToFileURL(path).href);
+        const ctx = { path: '' };
+        const str = (value) => ({ kind: 'string', value });
+        const num = (text) => ({ kind: 'number', text });
+        const obj = (members) => ({ kind: 'object', entries: Object.entries(members).map(([name, value]) => ({ name, value })) });
+        const invoice = {
+          id: '550e8400-e29b-41d4-a716-446655440000',
+          customer: { name: 'Ada', email: null, since: { kind: 'date-only', year: 2026, month: 9, day: 30 } },
+          total: { amount: { kind: 'decimal', sign: 1, coefficient: 125n, scale: 1 }, currency: 'JPY' },
+          issued: { kind: 'datetime-offset', ticks: 639263774451234567n, offsetMinutes: 540 },
+          due: { kind: 'date-only', year: 9999, month: 12, day: 31 },
+          at: { kind: 'time-only', ticks: 863999999999n },
+          stamp: { kind: 'datetime-utc', ticks: 0n },
+          local: { kind: 'datetime-unspecified', ticks: 3155378975999999999n },
+          localWire: { kind: 'datetime-local-wire', ticks: 639263774451234567n, offsetMinutes: 540 },
+          period: { kind: 'duration', ticks: -9223372036854775808n },
+          ratio: 0.1,
+          weight: Math.fround(3.4028235e38),
+          payload: new Uint8Array([0, 1, 2, 255]),
+          initial: 'A',
+          shape: { kind: 'rect', width: -2147483648, height: 2147483647, tags: ['a', 'b'] },
+          payment: { method: 'cash' },
+          lines: [{ sku: 'x', qty: 9223372036854775807n, price: { kind: 'decimal', sign: -1, coefficient: 79228162514264337593543950335n, scale: 28 } }],
+        };
+        const readersOf = (module) => {
+          const wire = module.invoiceRequestEncode.encodeRequest(invoice, ctx);
+          const withMember = (name, value) => ({ kind: 'object', entries: wire.entries.map((e) => (e.name === name ? { name, value } : e)) });
+          return {
+            decimalString: (text) => module.pmoneyResponseDecode.decodeResponse(obj({ amount: str(text), currency: str('JPY') }), ctx).amount,
+            decimalToken: (text) => module.pmoneyRequestInput.parseRequestInput(obj({ amount: num(text), currency: str('JPY') }), ctx).amount,
+            float64String: (text) => module.invoiceResponseDecode.decodeResponse(withMember('ratio', str(text)), ctx).ratio,
+            float32Token: (text) => module.invoiceResponseDecode.decodeResponse(withMember('weight', num(text)), ctx).weight,
+            int32Token: (text) => module.treeResponseDecode.decodeResponse(obj({ value: num(text), left: { kind: 'null' }, children: { kind: 'array', items: [] } }), ctx).value,
+            int64Token: (text) => module.invoiceResponseDecode.decodeResponse(withMember('lines', { kind: 'array', items: [obj({ sku: str('x'), qty: num(text), price: num('1') })] }), ctx).lines[0].qty,
+          };
+        };
+        const outcome = (read, text) => {
+          try {
+            const value = read(text);
+            if (typeof value === 'object') return 'decimal ' + value.sign + ' ' + value.coefficient + ' ' + value.scale;
+            return typeof value + ' ' + (Object.is(value, -0) ? '-0' : String(value));
+          } catch (e) {
+            return 'error ' + e.name + ' ' + e.code + ' ' + e.path + ' ' + e.message;
+          }
+        };
+        // the outcome of one reading, which has to come back within the limit: nothing checks a call's time limit inside the reading of one number
+        const within = (limitMs, read, text) => {
+          const start = performance.now();
+          const result = outcome(read, text);
+          const elapsed = performance.now() - start;
+          assert.ok(elapsed < limitMs, (text.length > 40 ? text.slice(0, 40) + '... (' + text.length + ' characters)' : text) + ' took ' + Math.round(elapsed) + ' ms');
+          return result;
+        };
+
+        """;
+
+    private const string OutOfRange = "error CodecError range /amount decimal out of the System.Decimal range";
+
+    [Fact]
+    public async Task The_exponent_of_a_decimal_does_not_set_how_long_the_generated_module_reads_it()
+    {
+        // counted up to a power of ten at a time, each of these took as many steps as the exponent names: seconds for a dozen characters
+        var script = NumberReaders + $$"""
+            const read = readersOf(await load(process.argv[2]));
+            assert.equal(within(1000, read.decimalString, '0e-999999999'), 'decimal 1 0 28');
+            assert.equal(within(1000, read.decimalToken, '0e-999999999'), 'decimal 1 0 28');
+            assert.equal(within(1000, read.decimalToken, '0e999999999'), 'decimal 1 0 0');
+            assert.equal(within(1000, read.decimalToken, '1e400000'), '{{OutOfRange}}');
+            assert.equal(within(1000, read.decimalString, '-1e-400000'), 'decimal 1 0 28');
+            console.log('checked');
+            """;
+        Assert.Equal("checked", await RunNodeAsync(script, TimeSpan.FromSeconds(120), [await GenerateSampleModuleAsync()]));
+    }
+
+    [Fact]
+    public async Task An_exponent_beyond_any_number_of_digits_is_read_without_counting_up_to_it()
+    {
+        // counted up to, the first of these builds a number of a thousand million digits and the others never end: the script is stopped
+        var script = NumberReaders + $$"""
+            const read = readersOf(await load(process.argv[2]));
+            const nines = '9'.repeat(400);
+            assert.equal(within(1000, read.decimalToken, '1e999999999'), '{{OutOfRange}}');
+            assert.equal(within(1000, read.decimalString, '-7e+' + nines), '{{OutOfRange}}');
+            assert.equal(within(1000, read.decimalToken, '0e' + nines), 'decimal 1 0 0');
+            assert.equal(within(1000, read.decimalString, '-7e-' + nines), 'decimal 1 0 28');
+            assert.equal(within(1000, read.decimalToken, '0.0e-' + nines), 'decimal 1 0 28');
+            // beyond the integers a double counts one at a time
+            assert.equal(within(1000, read.decimalToken, '5e-9007199254740993'), 'decimal 1 0 28');
+            assert.equal(within(1000, read.decimalToken, '5E9007199254740993'), '{{OutOfRange}}');
+            // an exponent written with zeros in front is the exponent without them
+            assert.equal(within(1000, read.decimalToken, '1e00000000000000000001'), 'decimal 1 10 0');
+            assert.equal(within(1000, read.decimalString, '25e-00000000000000000029'), 'decimal 1 3 28');
+            console.log('checked');
+            """;
+        Assert.Equal("checked", await RunNodeAsync(script, TimeSpan.FromSeconds(20), [await GenerateSampleModuleAsync()]));
+    }
+
+    [Fact]
+    public async Task The_generated_module_holds_a_number_written_as_text_to_the_length_of_a_number_token()
+    {
+        // 4,096 characters is the most a number token the runtime reads can have (maxNumberCharacters); a number in a string had no bound
+        var script = NumberReaders + """
+            const read = readersOf(await load(process.argv[2]));
+            const tooLong = (path) => 'error CodecError number-length-limit ' + path + ' a number written as text exceeds 4096 characters';
+            const one = '1.' + '0'.repeat(4094);
+            assert.equal(outcome(read.decimalString, one), 'decimal 1 10000000000000000000000000000 28');
+            assert.equal(outcome(read.decimalString, one + '0'), tooLong('/amount'));
+            const minusOne = '-1.' + '0'.repeat(4093);
+            assert.equal(outcome(read.decimalToken, minusOne), 'decimal -1 10000000000000000000000000000 28');
+            assert.equal(outcome(read.decimalToken, minusOne + '0'), tooLong('/amount'));
+            const ninth = '0.' + '1'.repeat(4094);
+            assert.equal(outcome(read.float64String, ninth), 'number ' + String(1 / 9));
+            assert.equal(outcome(read.float64String, ninth + '1'), tooLong('/ratio'));
+            assert.equal(outcome(read.float32Token, ninth), 'number ' + String(Math.fround(1 / 9)));
+            assert.equal(outcome(read.float32Token, ninth + '1'), tooLong('/weight'));
+            // the length is looked at before the text is: text that long is refused for its length whatever it holds, and shorter text that is no number is the grammar failure it was
+            assert.equal(outcome(read.decimalString, 'x'.repeat(4097)), tooLong('/amount'));
+            assert.equal(outcome(read.decimalString, 'x'.repeat(4096)), 'error CodecError grammar /amount decimal requires a number lexeme');
+
+            // an integer is bound by its type: a lexeme longer than the longest in any range is outside the range without being converted
+            const convert = globalThis.BigInt;
+            let longest = 0;
+            globalThis.BigInt = Object.assign(function (value) { if (typeof value === 'string') longest = Math.max(longest, value.length); return convert(value); }, { asIntN: convert.asIntN, asUintN: convert.asUintN });
+            try {
+              assert.equal(outcome(read.int64Token, '9'.repeat(5000)), 'error CodecError range /lines/0/qty int64 out of range');
+              assert.equal(outcome(read.int32Token, '-' + '9'.repeat(5000)), 'error CodecError range /value int32 out of range');
+              assert.equal(outcome(read.int64Token, '-9223372036854775808'), 'bigint -9223372036854775808');
+              assert.equal(outcome(read.int64Token, '-9223372036854775809'), 'error CodecError range /lines/0/qty int64 out of range');
+              assert.equal(outcome(read.int64Token, '18446744073709551615'), 'error CodecError range /lines/0/qty int64 out of range');
+            } finally {
+              globalThis.BigInt = convert;
+            }
+            assert.ok(longest > 0 && longest <= 20, 'the longest text converted to an integer had ' + longest + ' characters');
+            console.log('checked');
+            """;
+        Assert.Equal("checked", await RunNodeAsync(script, TimeSpan.FromSeconds(120), [await GenerateSampleModuleAsync()]));
+    }
+
+    [Fact]
+    public async Task The_generated_module_keeps_no_power_of_ten_that_only_a_long_number_asks_for()
+    {
+        // every power of ten up to the length of the longest number read so far stayed in the module for the life of the page or the process
+        var script = NumberReaders + """
+            assert.equal(typeof globalThis.gc, 'function', 'run with --expose-gc');
+            const read = readersOf(await load(process.argv[2]));
+            const settled = () => { globalThis.gc(); globalThis.gc(); return process.memoryUsage().heapUsed; };
+            const ninth = '0.' + '1'.repeat(4094);
+            assert.equal(outcome(read.float64String, '0.5'), 'number 0.5');
+            const before = settled();
+            assert.equal(outcome(read.float64String, ninth), 'number ' + String(1 / 9));
+            const kept = settled() - before;
+            assert.ok(kept < 1_000_000, 'reading one number of 4,096 characters left ' + kept + ' bytes behind');
+            console.log('checked');
+            """;
+        Assert.Equal("checked", await RunNodeAsync(script, TimeSpan.FromSeconds(120), [await GenerateSampleModuleAsync()], ["--expose-gc"]));
+    }
+
+    [Fact]
+    public async Task The_generated_module_reads_numbers_to_what_the_module_of_an_earlier_version_reads_them_to()
+    {
+        // not a regression test: it passes before the change too. It holds the readers to the values, and the failures, they had
+        var script = NumberReaders + """
+            const current = readersOf(await load(process.argv[2]));
+            const earlier = readersOf(await load(process.argv[3]));
+            let compared = 0;
+            const same = (reader, text) => { assert.equal(outcome(current[reader], text), outcome(earlier[reader], text), reader + ' ' + text); compared++; };
+
+            let seed = 20261210;
+            const random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+            const below = (n) => Math.floor(random() * n);
+            const pick = (...choices) => choices[below(choices.length)];
+            const digits = (count) => Array.from({ length: count }, () => below(10)).join('');
+            const sign = () => pick('', '', '-');
+            const exponent = (span) => pick('e', 'E') + pick('', '+', '-') + pick('', '', '0', '00') + String(below(span));
+
+            // decimals: up to 36 digits before the point and 50 after it, zeros at the end, a 4, a 5 or a 9 where the 29th digit decides the rounding
+            const decimalLexeme = () => sign() + pick('0', String(1 + below(9)) + digits(below(35)))
+              + pick('', '', '.' + digits(1 + below(40)), '.' + digits(below(30)) + '0'.repeat(1 + below(20)), '.' + '0'.repeat(below(35)) + pick('4', '5', '49', '50', '51', '9', '99'))
+              + pick('', '', exponent(71));
+            const decimals = [
+              '0', '-0', '0.0', '-0.0', '0e5', '-0e5', '0e-30', '0.0e3', '0.000e-40', '1', '-1', '1.0e2', '100e-2', '0.10e1', '1e28', '1e29', '-1e29', '7e28', '8e28',
+              '79228162514264337593543950335', '79228162514264337593543950336', '-79228162514264337593543950335', '79228162514264337593543950335.0',
+              '79228162514264337593543950335.00000', '7.9228162514264337593543950335e28', '7.9228162514264337593543950336e28', '79228162514264337593543950335e0',
+              '792281625142643375935439503350e-1', '7922816251426433759354395033500000000000000000000000000000e-28', '792281625142643375935439503351e-1',
+              '0.0000000000000000000000000001', '0.00000000000000000000000000005', '0.00000000000000000000000000004', '-0.00000000000000000000000000005',
+              '0.000000000000000000000000000049', '0.000000000000000000000000000050', '0.99999999999999999999999999995', '0.99999999999999999999999999994',
+              '7.92281625142643375935439503355', '1e-28', '1e-29', '5e-29', '4.9e-29', '9.99e-29', '25e-30', '123456789012345678901234567890.123456789e-10',
+              '1e0000000001', '1e-0000000001', '1E+0', '1e-0', '', ' ', '+1', '01', '00', '1.', '.5', '-.5', '1e', '1e+', '1e-', 'e5', '0x10', ' 1', '1 ', '1,5', 'NaN', 'Infinity',
+              '-Infinity', '1_000', '--1', '1.5.5', '1e5e5', '1e5.5', String.fromCharCode(0xff11), '1' + String.fromCharCode(0x0a),
+            ];
+            for (let i = 0; i < 4000; i++) decimals.push(decimalLexeme());
+            for (const text of decimals) { same('decimalString', text); same('decimalToken', text); }
+
+            // floating-point numbers: short ones, and long ones whose size the count of their digits decides (the reader looks at it before it rounds)
+            const floatLexeme = (span) => pick('', '', '-', '+') + pick('0', String(1 + below(9)) + digits(below(24)), digits(1 + below(3)), String(1 + below(9)) + digits(40 + below(360)))
+              + pick('', '.' + digits(1 + below(25)), '.' + digits(1 + below(400)), '.' + '0'.repeat(below(400)) + digits(1 + below(20)))
+              + pick('', exponent(span), exponent(span));
+            const floats = [
+              '0', '-0', '0.0', '-0.0', '+0', '0e999999999', '-0e-999999999', '1', '-1', '+1.5', '007', '1e39', '-1e39', '3.4028235e38', '3.4028236e38', '3.4028235677973366e38',
+              '3.40282356779733661637539395458142568448e38', '3.40282356779733661637539395458142568447e38', '1.401298464324817e-45', '7.006492321624085e-46',
+              '7.006492321624086e-46', '7e-46', '1.1754943508222875e-38', '1.7976931348623157e308', '1.7976931348623158e308', '1.7976931348623159e308', '2e308',
+              '4.9e-324', '5e-324', '2.4703282292062327e-324', '2.4703282292062328e-324', '2.47032822920623272e-324', '5e-325', '1e400', '1e401', '1e-400', '1e-401',
+              '1e1234567890', '-1e1234567890', '1e-1234567890', '-1e-1234567890', '1e0000000001', '9007199254740993', '9007199254740992.5', '0.1', '0.30000000000000004',
+              '1' + '0'.repeat(399), '1' + '0'.repeat(400), '1' + '0'.repeat(401), '0.' + '0'.repeat(399) + '1', '0.' + '0'.repeat(400) + '1', '0.' + '0'.repeat(401) + '1',
+              '1' + '0'.repeat(400) + 'e-400', '0.' + '0'.repeat(400) + '1e400', '', ' ', '1.', '.5', '1e', 'NaN', 'Infinity', '-Infinity', '0x10', '1_0', ' 1', '1 ',
+            ];
+            for (let i = 0; i < 1500; i++) floats.push(floatLexeme(40), floatLexeme(420));
+            for (const text of floats) { same('float64String', text); same('float32Token', text); }
+
+            const integerLexeme = () => sign() + pick('0', String(1 + below(9)) + digits(below(24)), String(1 + below(9)) + digits(below(9)), '0' + digits(1 + below(3)));
+            const integers = [
+              '0', '-0', '1', '-1', '2147483647', '2147483648', '-2147483648', '-2147483649', '9223372036854775807', '9223372036854775808', '-9223372036854775808',
+              '-9223372036854775809', '18446744073709551615', '18446744073709551616', '99999999999999999999', '-99999999999999999999', '100000000000000000000',
+              '-10000000000000000000', '', ' ', '+1', '01', '00', '-00', '1.0', '1e3', '1.', '0x10', ' 1', '1 ', '--1', '1_000', String.fromCharCode(0xff11),
+            ];
+            for (let i = 0; i < 1500; i++) integers.push(integerLexeme());
+            for (const text of integers) { same('int32Token', text); same('int64Token', text); }
+
+            // a few of them by their values, so that what both modules agree on is also what is meant
+            assert.equal(outcome(current.decimalString, '1.0e2'), 'decimal 1 100 0');
+            assert.equal(outcome(current.decimalString, '100e-2'), 'decimal 1 100 2');
+            assert.equal(outcome(current.decimalString, '0.10e1'), 'decimal 1 10 1');
+            assert.equal(outcome(current.decimalString, '-0.0'), 'decimal 1 0 1');
+            assert.equal(outcome(current.decimalString, '-0.00000000000000000000000000005'), 'decimal -1 1 28');
+            assert.equal(outcome(current.decimalString, '0.00000000000000000000000000004'), 'decimal 1 0 28');
+            assert.equal(outcome(current.decimalString, '79228162514264337593543950335.0'), 'decimal 1 79228162514264337593543950335 0');
+            assert.equal(outcome(current.decimalString, '79228162514264337593543950336'), 'error CodecError range /amount decimal out of the System.Decimal range');
+            assert.equal(outcome(current.decimalString, '01'), 'error CodecError grammar /amount decimal requires a number lexeme');
+            assert.equal(outcome(current.float32Token, '1e39'), 'error CodecError range /weight float32 value overflows its binary format');
+            assert.equal(outcome(current.float32Token, '7.006492321624086e-46'), 'number ' + String(Math.fround(1.401298464324817e-45)));
+            assert.equal(outcome(current.float64String, '2.4703282292062328e-324'), 'number 5e-324');
+            assert.equal(outcome(current.float64String, '-1e-1234567890'), 'number -0');
+            assert.equal(outcome(current.int32Token, '2147483648'), 'error CodecError range /value int32 out of range');
+            assert.equal(outcome(current.int64Token, '9223372036854775807'), 'bigint 9223372036854775807');
+            console.log('compared ' + compared);
+            """;
+        Assert.Equal("compared 17350", await RunNodeAsync(script, TimeSpan.FromSeconds(120), [await GenerateSampleModuleAsync(), EarlierSampleModule()]));
+    }
+
+    [Fact]
+    public async Task The_runtime_ends_a_call_as_a_limit_failure_when_the_generated_module_refuses_a_number_by_its_length()
+    {
+        var runtime = Path.Combine(FixtureTests.RepoRoot(), "src", "frontend", "runtime", "dist", "index.js");
+        Assert.True(File.Exists(runtime), "build the runtime first (npm run build): " + runtime);
+        var contract = Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures", "minimal-api.contract.json");
+        // the sample contract's portable.money answers with a PMoney, whose amount the server writes as a string
+        const string script = """
+            import assert from 'node:assert/strict';
+            import { readFileSync } from 'node:fs';
+            import { pathToFileURL } from 'node:url';
+            const [runtime, contract, module] = process.argv.slice(2);
+            const { createContractRegistry, execute } = await import(pathToFileURL(runtime).href);
+            const { operations } = createContractRegistry(JSON.parse(readFileSync(contract, 'utf8')), { modules: new Map([['demo.portable', await import(pathToFileURL(module).href)]]) });
+            const body = { amount: { kind: 'decimal', sign: 1, coefficient: 15n, scale: 1 }, currency: 'JPY' };
+            const answer = async (amount) => {
+              const fetch = async () => new Response(JSON.stringify({ amount, currency: 'JPY' }), { status: 200, headers: { 'content-type': 'application/json' } });
+              const start = performance.now();
+              const result = await execute(operations.get('portable.money'), { body }, { baseUrl: 'http://api.test/', limits: { timeoutMs: 1000 }, transport: { fetch } });
+              return { result, elapsed: performance.now() - start };
+            };
+            const show = (value) => JSON.stringify(value, (_, v) => (typeof v === 'bigint' ? String(v) : v));
+            const one = '1.' + '0'.repeat(4094);
+            const read = await answer(one);
+            assert.equal(read.result.kind, 'response', show(read.result));
+            assert.equal(show(read.result.data), '{"amount":{"kind":"decimal","sign":1,"coefficient":"10000000000000000000000000000","scale":28},"currency":"JPY"}');
+            const refused = await answer(one + '0');
+            assert.equal(refused.result.kind, 'limit-failure', show(refused.result));
+            assert.equal(refused.result.limit, 'maxNumberCharacters');
+            // twelve characters that used to outlast the call's time limit
+            const zero = await answer('0e-999999999');
+            assert.equal(zero.result.kind, 'response', show(zero.result));
+            assert.equal(show(zero.result.data.amount), '{"kind":"decimal","sign":1,"coefficient":"0","scale":28}');
+            assert.ok(zero.elapsed < 1000, 'the call took ' + Math.round(zero.elapsed) + ' ms');
+            console.log('checked');
+            """;
+        Assert.Equal("checked", await RunNodeAsync(script, TimeSpan.FromSeconds(120), [runtime, contract, await GenerateSampleModuleAsync()]));
+    }
+
     [Fact]
     public void Sample_project_loads_and_generates_deterministically()
     {
