@@ -231,6 +231,18 @@ describe("XML lexical forms", () => {
     }
   });
 
+  it("refuses a duration part beyond the TimeSpan range by its length", () => {
+    // sixteen million digits were made a number, which took seconds, before the range was looked at
+    const started = performance.now();
+    expect(() => parseXmlDuration("P" + "9".repeat(16_000_000) + "D", "")).toThrow(/TimeSpan range/);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(() => parseXmlDuration("PT" + "1".repeat(20) + "S", "")).toThrow(/TimeSpan range/);
+    expect(() => parseXmlDuration("-PT" + "9".repeat(19) + "H", "")).toThrow(/TimeSpan range/);
+    // zeros in front are not length
+    expect(parseXmlDuration("P" + "0".repeat(1000) + "1DT" + "0".repeat(1000) + "2H0M", "")).toEqual({ kind: "duration", ticks: 936_000_000_000n });
+    expect(parseXmlDuration("PT" + "0".repeat(1000) + "S", "")).toEqual({ kind: "duration", ticks: 0n });
+  });
+
   it("writes INF, -INF and NaN and reads the server's numbers", () => {
     const double = xmlLexical("xml-float", "float64");
     expect([Infinity, -Infinity, Number.NaN, -0, 1e21, 0.1].map((v) => double.format(v, ""))).toEqual(["INF", "-INF", "NaN", "-0", "1e+21", "0.1"]);
@@ -394,5 +406,49 @@ describe("XML codecs", () => {
     const labeled = xmlElementCodec<{ Text: string | null }>({ id: "labeled", typeId: "labeled", attributes: [], elements: [], text: { property: "Text", codec: string, presence: "required", wirePresence: "required", nullable: true }, request: false, response: true });
     expect(readXmlBody(labeled, { name: "L" }, parseXml("<L/>"), false, ctx)).toEqual({ Text: null });
     expect(readXmlBody(labeled, { name: "L" }, parseXml("<L>a\nb</L>"), false, ctx)).toEqual({ Text: "a\nb" });
+  });
+
+  it("hold a number in character content or in an attribute to maxNumberCharacters, not counting the white space around it", () => {
+    const short = createCodecContext({ profileId: "test", limits: { maxNumberCharacters: 8 } });
+    const read = (codec: XmlCodec<unknown>, text: string): unknown => {
+      try {
+        return codec.parseXmlText!(text, short);
+      } catch (error) {
+        return (error as CodecError).code;
+      }
+    };
+    expect(read(int, "  00000012\n")).toBe(12);
+    expect(read(int, "000000012")).toBe("number-length-limit");
+    const decimal = xmlTextCodec({ id: "d", typeId: "std.decimal", scalar: "decimal", grammar: "xml-decimal" });
+    expect(read(decimal, " 1.500000 ")).toEqual(decimalFromString("1.500000"));
+    expect(read(decimal, "1.5000000")).toBe("number-length-limit");
+    const double = xmlTextCodec({ id: "f", typeId: "std.float64", scalar: "float64", grammar: "xml-float" });
+    expect(read(double, "1.234567")).toBe(1.234567);
+    expect(read(double, "1.2345678")).toBe("number-length-limit");
+    const char = xmlTextCodec({ id: "u", typeId: "std.char", scalar: "char", grammar: "xml-char" });
+    expect(read(char, "00000065")).toBe("A");
+    expect(read(char, "000000065")).toBe("number-length-limit");
+    // a string of digits is not a number, and a duration is held to the TimeSpan range
+    expect(read(string, "123456789")).toBe("123456789");
+    expect(read(xmlTextCodec({ id: "t", typeId: "std.duration", scalar: "duration", grammar: "xml-duration" }), "P000000001D")).toEqual({ kind: "duration", ticks: 864_000_000_000n });
+    // nor are the names a float is written with, however few characters a number may have
+    const shortest = createCodecContext({ profileId: "test", limits: { maxNumberCharacters: 1 } });
+    expect(double.parseXmlText!("NaN", shortest)).toBeNaN();
+    expect(double.parseXmlText!("INF", shortest)).toBe(Infinity);
+    expect(double.parseXmlText!(" -INF\n", shortest)).toBe(-Infinity);
+    expect(double.parseXmlText!(" 7 ", shortest)).toBe(7);
+    expect(() => double.parseXmlText!("70", shortest)).toThrow(/maxNumberCharacters/);
+    // inside a document: an attribute and an element's content
+    const fails = (xml: string): string => {
+      try {
+        readXmlBody(order, { name: "Order" }, parseXml(xml), false, short);
+      } catch (error) {
+        return (error as CodecError).code;
+      }
+      return "decoded";
+    };
+    expect(fails('<Order id="000000001"><Note xmlns="urn:n"/></Order>')).toBe("number-length-limit");
+    expect(fails('<Order id="1"><Note xmlns="urn:n"/><Count>000000001</Count></Order>')).toBe("number-length-limit");
+    expect(fails('<Order id=" 00000001 "><Note xmlns="urn:n"/><Count>\n  00000001\n</Count></Order>')).toBe("decoded");
   });
 });

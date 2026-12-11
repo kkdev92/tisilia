@@ -172,13 +172,21 @@ export function parseXmlDuration(text: string, path: string): Duration {
   if (m === null || (m[2] === undefined && m[3] === undefined && m[4] === undefined && m[5] === undefined) || t.endsWith("T")) {
     throw new CodecError("grammar", path, "duration XML text must be an xs:duration of days, hours, minutes and seconds");
   }
-  const part = (s: string | undefined): bigint => (s === undefined ? 0n : BigInt(s));
+  const outside = (): CodecError => new CodecError("range", path, "duration is outside the TimeSpan range");
+  // a part of more digits than the largest count of ticks has is outside the range by its length: it is not made a number to find that out
+  const part = (s: string | undefined): bigint => {
+    const digits = s === undefined ? "" : s.replace(/^0+/, "");
+    if (digits.length > 19) {
+      throw outside();
+    }
+    return digits === "" ? 0n : BigInt(digits);
+  };
   let ticks = part(m[2]) * ticksPerDay + part(m[3]) * ticksPerHour + part(m[4]) * ticksPerMinute + part(m[5]) * ticksPerSecond + (m[6] === undefined ? 0n : BigInt(m[6].padEnd(7, "0")));
   if (m[1] === "-") {
     ticks = -ticks;
   }
   if (ticks > durationMax || ticks < durationMin) {
-    throw new CodecError("range", path, "duration is outside the TimeSpan range");
+    throw outside();
   }
   return { kind: "duration", ticks };
 }

@@ -1,16 +1,18 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Codec } from "../src/codec/abi.js";
 import { scalarCodec, webNumbers } from "../src/codec/scalars.js";
-import { objectCodec } from "../src/codec/structural.js";
+import { mapCodec, objectCodec } from "../src/codec/structural.js";
+import { xmlTextCodec } from "../src/codec/xml.js";
 import { standardBinder } from "../src/http/binders.js";
-import { execute, prepareRequest, type OperationDescriptor } from "../src/http/client.js";
+import { execute, prepareRequest, type OperationDescriptor, type ResponseCaseDescriptor } from "../src/http/client.js";
 import { buildUrl, encodePathSegment, encodeQueryComponent, validateHeaderValue } from "../src/http/url.js";
 import { parseMediaType } from "../src/http/mediaType.js";
 import { computeRequestIdentity, createRequestIdentityRecord, requestIdentityBytes } from "../src/identity.js";
 import { parseHydrationEnvelope } from "../src/envelope.js";
 import { createHydrationEnvelope } from "../src/hydration.js";
-import { resolveLimits } from "../src/json/limits.js";
+import { resolveLimits, type Limits } from "../src/json/limits.js";
 import { parseJson } from "../src/json/parser.js";
 import { CodecError } from "../src/codec/errors.js";
 import { AdapterFailure } from "../src/http/adapterFailure.js";
@@ -367,6 +369,34 @@ describe("execute", () => {
     expect(() => parseJson("[]", { limits: { maxTokens: 1.5 } })).toThrow(RangeError);
     // an undefined entry keeps its default
     expect(resolveLimits({ maxDepth: undefined as unknown as number, timeoutMs: 1000 })).toMatchObject({ maxDepth: 64, timeoutMs: 1000 });
+  });
+
+  it("ends a call whose response writes a number as text longer than maxNumberCharacters as a limit failure", async () => {
+    // a dictionary key, a number in a string, the text of an XML element: numbers the parser's limit on number tokens does not see
+    const answer = (body: ResponseCaseDescriptor["body"], text: string, limits: Partial<Limits> = {}): Promise<unknown> => {
+      const operation: OperationDescriptor = { id: "numbers.get", method: "GET", route: "/numbers", profileId: "web", parameters: [], requestExecution: "browser-allowed", requestHeaderAllowlist: [], responses: [{ caseId: "numbers.ok", status: 200, hydration: "browser-safe", exposedHeaders: [], body }] };
+      const fetch = async (): Promise<Response> => new Response(text, { status: 200, headers: { "content-type": body.kind === "xml" ? "application/xml" : "application/json" } });
+      return execute(operation, {}, { baseUrl: "http://api.test/", limits, transport: { fetch } });
+    };
+    const json = (codec: Codec<unknown>): ResponseCaseDescriptor["body"] => ({ kind: "json", mediaType: "application/json", codec, nullable: false });
+    const tooLong = { kind: "limit-failure", operationId: "numbers.get", limit: "maxNumberCharacters" };
+
+    const prices = json(mapCodec({ id: "prices", typeId: "prices", key: scalarCodec("decimal"), value: scalarCodec("int32"), valueNullable: false, comparer: "structural" }));
+    const longest = "1." + "0".repeat(4094);
+    await expect(answer(prices, `{"${longest}":1}`)).resolves.toMatchObject({ kind: "response" });
+    await expect(answer(prices, `{"${longest}0":1}`)).resolves.toMatchObject(tooLong);
+    const ratio = json(scalarCodec("float64", { numbers: { readFromString: true, writeAsString: true, namedLiterals: false } }));
+    await expect(answer(ratio, `"1.${"1".repeat(4094)}"`)).resolves.toMatchObject({ kind: "response", data: 10 / 9 });
+    await expect(answer(ratio, `"1.${"1".repeat(4095)}"`)).resolves.toMatchObject(tooLong);
+
+    // the limit the caller sets is the one applied, to a number token and to a number in text alike
+    const counts = json(mapCodec({ id: "counts", typeId: "counts", key: scalarCodec("int32"), value: scalarCodec("int32"), valueNullable: false, comparer: "structural" }));
+    await expect(answer(counts, '{"00000012":12345678}', { maxNumberCharacters: 8 })).resolves.toMatchObject({ kind: "response" });
+    await expect(answer(counts, '{"00000012":123456789}', { maxNumberCharacters: 8 })).resolves.toMatchObject(tooLong);
+    await expect(answer(counts, '{"000000012":12345678}', { maxNumberCharacters: 8 })).resolves.toMatchObject(tooLong);
+    const quantity: ResponseCaseDescriptor["body"] = { kind: "xml", mediaType: "application/xml", codec: xmlTextCodec({ id: "q", typeId: "std.int32", scalar: "int32", grammar: "xml-integer" }), root: { name: "Quantity" }, nullable: false };
+    await expect(answer(quantity, "<Quantity>\n  00000012\n</Quantity>", { maxNumberCharacters: 8 })).resolves.toMatchObject({ kind: "response", data: 12 });
+    await expect(answer(quantity, "<Quantity>000000012</Quantity>", { maxNumberCharacters: 8 })).resolves.toMatchObject(tooLong);
   });
 
   it("detects a contract mismatch only when opted in", async () => {

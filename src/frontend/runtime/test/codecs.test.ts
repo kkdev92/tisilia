@@ -473,6 +473,88 @@ describe("request maps", () => {
   });
 });
 
+describe("numbers written as text", () => {
+  // a dictionary key and a number in a string are numbers the server wrote: as long as a number token may be, and no longer
+  const short = createCodecContext({ profileId: "test", limits: { maxNumberCharacters: 8 } });
+  const asString = { readFromString: true, writeAsString: true, namedLiterals: true };
+  const codeOf = (run: () => unknown): string => {
+    try {
+      run();
+    } catch (error) {
+      return (error as CodecError).code;
+    }
+    return "decoded";
+  };
+  const permissions = enumCodec({
+    id: "p",
+    typeId: "p",
+    underlying: "int32",
+    flags: true,
+    allowUndefinedInteger: true,
+    stringForm: true,
+    members: [
+      { name: "Read", value: 1n },
+      { name: "Write", value: 2n },
+      { name: "Execute", value: 4n },
+    ],
+  });
+
+  it("holds dictionary keys and numbers in strings to maxNumberCharacters", () => {
+    const int32 = scalarCodec<number>("int32");
+    expect(int32.decodeKey!("00000012", short)).toBe(12);
+    expect(codeOf(() => int32.decodeKey!("000000012", short))).toBe("number-length-limit");
+    const int64 = scalarCodec<bigint>("int64", { numbers: asString });
+    expect(int64.decodeResponse!(parseJson('"12345678"'), short)).toBe(12345678n);
+    expect(codeOf(() => int64.decodeResponse!(parseJson('"123456789"'), short))).toBe("number-length-limit");
+    const money = scalarCodec("decimal", { numbers: asString });
+    expect(money.decodeKey!("1.500000", short)).toEqual(decimalFromString("1.500000"));
+    expect(codeOf(() => money.decodeKey!("1.5000000", short))).toBe("number-length-limit");
+    expect(money.decodeResponse!(parseJson('"1.500000"'), short)).toEqual(decimalFromString("1.500000"));
+    expect(codeOf(() => money.decodeResponse!(parseJson('"1.5000000"'), short))).toBe("number-length-limit");
+    const double = scalarCodec<number>("float64", { numbers: asString });
+    expect(double.decodeKey!("1.234567", short)).toBe(1.234567);
+    expect(codeOf(() => double.decodeKey!("1.2345678", short))).toBe("number-length-limit");
+    expect(double.decodeResponse!(parseJson('"1.234567"'), short)).toBe(1.234567);
+    expect(codeOf(() => double.decodeResponse!(parseJson('"1.2345678"'), short))).toBe("number-length-limit");
+    expect(permissions.decodeResponse!(parseJson('"00000008"'), short)).toBe(8);
+    expect(codeOf(() => permissions.decodeResponse!(parseJson('"000000008"'), short))).toBe("number-length-limit");
+    expect(permissions.decodeKey!("00000008", short)).toBe(8);
+    expect(codeOf(() => permissions.decodeKey!("000000008", short))).toBe("number-length-limit");
+  });
+
+  it("names the key or the value that is too long", () => {
+    const counts = mapCodec<number, bigint>({ id: "m", typeId: "m", key: scalarCodec("int32"), value: scalarCodec("int64", { numbers: asString }), valueNullable: false, comparer: "structural" });
+    expect([...counts.decodeResponse!(parseJson('{"00000012":"12345678"}'), short).entries()]).toEqual([[12, 12345678n]]);
+    for (const [body, path] of [['{"1":"2","000000012":"3"}', "/000000012"], ['{"1":"2","3":"123456789"}', "/3"]] as const) {
+      let failure: unknown;
+      try {
+        counts.decodeResponse!(parseJson(body), short);
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure, body).toBeInstanceOf(CodecError);
+      expect(failure, body).toMatchObject({ code: "number-length-limit", path });
+    }
+  });
+
+  it("holds a dictionary key in a request input to the limit, and nothing else typed there", () => {
+    // a map reads a key the same way in both directions; what is typed as a value or into a field is the caller's own
+    const counts = mapCodec<number, bigint>({ id: "m", typeId: "m", key: scalarCodec("int32"), value: scalarCodec("int64", { numbers: asString }), valueNullable: false, comparer: "structural" });
+    expect(codeOf(() => counts.parseRequestInput!(parseJson('{"000000012":"3"}'), short))).toBe("number-length-limit");
+    expect([...counts.parseRequestInput!(parseJson('{"00000012":"000000003"}'), short).entries()]).toEqual([[12, 3n]]);
+    expect(scalarCodec<number>("int32").parseRequestInput!("000000012", short)).toBe(12);
+    expect(scalarCodec("decimal").parseRequestInput!("1.5000000", short)).toEqual(decimalFromString("1.5000000"));
+    expect(permissions.parseRequestInput!("000000008", short)).toBe(8);
+  });
+
+  it("counts neither names nor named literals as numbers", () => {
+    const double = scalarCodec<number>("float64", { numbers: asString });
+    expect(double.decodeResponse!(parseJson('"-Infinity"'), short)).toBe(-Infinity);
+    expect(permissions.decodeResponse!(parseJson('"Read, Write, Execute"'), short)).toBe(7);
+    expect(permissions.decodeKey!("Read, Write, Execute", short)).toBe(7);
+  });
+});
+
 describe("codec construction and boundaries", () => {
   it("string length limits apply when a root body is encoded, not only through validateDomain", () => {
     const c = scalarCodec<string>("string", { minUtf16Length: 2, maxUtf16Length: 3 });

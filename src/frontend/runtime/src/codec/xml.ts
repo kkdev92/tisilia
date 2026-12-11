@@ -1,11 +1,11 @@
 import type { JsonValue } from "../json/ast.js";
-import { graphOf, type Codec, type CodecContext } from "./abi.js";
+import { graphOf, numberText, type Codec, type CodecContext } from "./abi.js";
 import { CodecError } from "./errors.js";
 import { inGraph } from "./graph.js";
 import { scalarCodec, type ScalarName } from "./scalars.js";
 import { enumCodec, type CodecRef, type EnumMember, type Presence } from "./structural.js";
 import { xsiNamespace, type XmlAttribute, type XmlChild, type XmlElement } from "../xml/dom.js";
-import { formatXmlEnum, parseXmlEnum, xmlLexical, type XmlEnumName, type XmlScalarGrammar } from "../xml/lexical.js";
+import { formatXmlEnum, parseXmlEnum, trimXmlSpace, xmlLexical, type XmlEnumName, type XmlScalarGrammar } from "../xml/lexical.js";
 import { writeXml } from "../xml/writer.js";
 
 /** What a value is written as inside an element: its attributes and children. */
@@ -108,6 +108,11 @@ export interface XmlTextCodecDescriptor {
   readonly grammar: XmlScalarGrammar;
 }
 
+/** The grammars whose text is one number: it is held to the limit of a number token, the white space around it not counted. */
+const numberGrammars: ReadonlySet<XmlScalarGrammar> = new Set<XmlScalarGrammar>(["xml-integer", "xml-decimal", "xml-float", "xml-char"]);
+/** What a float is written as when it is not a number: a name, which the limit of a number's length does not count. */
+const floatNames: ReadonlySet<string> = new Set(["NaN", "INF", "-INF"]);
+
 /**
  * A builtin scalar in an XML text grammar. The domain is the scalar's own (floats include NaN and the infinities, which XML writes as
  * NaN, INF and -INF); the text is what XmlSerializer writes and reads for the CLR type.
@@ -115,8 +120,15 @@ export interface XmlTextCodecDescriptor {
 export function xmlTextCodec<T = unknown>(d: XmlTextCodecDescriptor): XmlCodec<T> {
   const domain = scalarCodec(d.scalar, { id: d.id, typeId: d.typeId, numbers: { readFromString: false, writeAsString: false, namedLiterals: true } });
   const lexical = xmlLexical(d.grammar, d.scalar);
+  const number = numberGrammars.has(d.grammar);
   const format = (value: unknown, ctx: CodecContext): string => lexical.format(domain.validateDomain(value, ctx), ctx.path);
-  const parse = (text: string, ctx: CodecContext): unknown => lexical.parse(text, ctx.path);
+  const parse = (text: string, ctx: CodecContext): unknown => {
+    if (!number) {
+      return lexical.parse(text, ctx.path);
+    }
+    const written = trimXmlSpace(text);
+    return lexical.parse(floatNames.has(written) ? written : numberText(written, ctx), ctx.path);
+  };
   return {
     id: d.id,
     typeId: d.typeId,

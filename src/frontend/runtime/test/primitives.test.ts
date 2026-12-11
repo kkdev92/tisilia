@@ -72,6 +72,99 @@ describe("decimal", () => {
     // trailing zeros beyond scale 28 carry no value and are accepted
     expect(formatDecimal(parseDecimalLexeme("0.00000000000000000000000000000", ""))).toBe("0.0000000000000000000000000000");
   });
+
+  it("drops the zeros beyond scale 28 at once, however many the lexeme has", () => {
+    // taken off one at a time, 50,000 zeros took seconds, and twice as many four times as long
+    const started = performance.now();
+    expect(parseDecimalLexeme("1." + "0".repeat(50_000), "")).toEqual({ kind: "decimal", sign: 1, coefficient: 10n ** 28n, scale: 28 });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(parseDecimalLexeme("-0." + "0".repeat(50_000), "")).toEqual({ kind: "decimal", sign: 1, coefficient: 0n, scale: 28 });
+    // as many zeros as the scale has to lose and no more
+    expect(parseDecimalLexeme("1000e-29", "")).toEqual({ kind: "decimal", sign: 1, coefficient: 100n, scale: 28 });
+    expect(parseDecimalLexeme("100e-30", "")).toEqual({ kind: "decimal", sign: 1, coefficient: 1n, scale: 28 });
+    expect(() => parseDecimalLexeme("10e-30", "")).toThrow(/28 fractional/);
+  });
+
+  it("reads zero with any exponent in the time of a short lexeme", () => {
+    // 0e-999999999 is twelve characters: its scale came down to 28 one step at a time, a thousand million steps
+    const started = performance.now();
+    expect(parseDecimalLexeme("0e-999999999", "")).toEqual({ kind: "decimal", sign: 1, coefficient: 0n, scale: 28 });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(parseDecimalLexeme("-0.00e-999999999", "")).toEqual({ kind: "decimal", sign: 1, coefficient: 0n, scale: 28 });
+    expect(parseDecimalLexeme("0e-29", "")).toEqual({ kind: "decimal", sign: 1, coefficient: 0n, scale: 28 });
+    expect(parseDecimalLexeme("0e-28", "")).toEqual({ kind: "decimal", sign: 1, coefficient: 0n, scale: 28 });
+    expect(parseDecimalLexeme("0e-27", "")).toEqual({ kind: "decimal", sign: 1, coefficient: 0n, scale: 27 });
+  });
+
+  it("rounds a lexeme far below the last digit to zero without the power of ten between them", () => {
+    // every power of ten up to the exponent was worked out and kept: hundreds of megabytes for 1e-40000
+    const before = process.memoryUsage().heapUsed;
+    expect(parseDecimalLexeme("1e-40000", "", { roundOverPrecision: true })).toEqual({ kind: "decimal", sign: 1, coefficient: 0n, scale: 28 });
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(16 * 1024 * 1024);
+    expect(parseDecimalLexeme("-9e-999999999", "", { roundOverPrecision: true })).toEqual({ kind: "decimal", sign: 1, coefficient: 0n, scale: 28 });
+    // the digit next below the last one still decides: half away from zero
+    expect(formatDecimal(parseDecimalLexeme("5e-29", "", { roundOverPrecision: true }))).toBe("0.0000000000000000000000000001");
+    expect(formatDecimal(parseDecimalLexeme("50e-30", "", { roundOverPrecision: true }))).toBe("0.0000000000000000000000000001");
+    expect(formatDecimal(parseDecimalLexeme("-4.9e-29", "", { roundOverPrecision: true }))).toBe("0.0000000000000000000000000000");
+    expect(formatDecimal(parseDecimalLexeme("5e-30", "", { roundOverPrecision: true }))).toBe("0.0000000000000000000000000000");
+  });
+
+  it("reads generated lexemes as the rule written a digit at a time does", () => {
+    // the rule: the scale is the fraction digits less the exponent; a negative scale multiplies; beyond 28, trailing zeros go, and what is
+    // left is refused, or rounded half away from zero when asked
+    const maxCoefficient = 79228162514264337593543950335n;
+    const slowly = (text: string, round: boolean): string => {
+      const m = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/.exec(text)!;
+      let coefficient = BigInt(m[2]! + (m[3] ?? ""));
+      let scale = (m[3] ?? "").length - Number(m[4] ?? "0");
+      if (scale < 0) {
+        if (-scale > 60) {
+          return "range";
+        }
+        coefficient *= 10n ** BigInt(-scale);
+        scale = 0;
+      }
+      while (scale > 28 && coefficient % 10n === 0n) {
+        coefficient /= 10n;
+        scale--;
+      }
+      if (scale > 28) {
+        if (!round) {
+          return "precision";
+        }
+        const divisor = 10n ** BigInt(scale - 28);
+        coefficient = (coefficient % divisor) * 2n >= divisor ? coefficient / divisor + 1n : coefficient / divisor;
+        scale = 28;
+      }
+      return coefficient > maxCoefficient ? "range" : `${m[1] === "-" && coefficient !== 0n ? "-" : ""}${coefficient}/${scale}`;
+    };
+    const read = (text: string, round: boolean): string => {
+      try {
+        const d = parseDecimalLexeme(text, "", { roundOverPrecision: round });
+        return `${d.sign < 0 ? "-" : ""}${d.coefficient}/${d.scale}`;
+      } catch (error) {
+        return (error as CodecError).code;
+      }
+    };
+    let seed = 0x2f6e2b1;
+    const random = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const below = (n: number): number => Math.floor(random() * n);
+    const digits = (n: number): string => Array.from({ length: n }, () => String(below(10))).join("");
+    for (let n = 0; n < 5_000; n++) {
+      const zero = random() < 0.1;
+      const integer = zero ? "0" : String(1 + below(9)) + digits(below(30));
+      const fraction = random() < 0.7 ? (zero ? "" : digits(below(34))) + "0".repeat(below(40)) : "";
+      const exponent = random() < 0.5 ? "e" + String(below(91) - 45) : "";
+      const text = (random() < 0.3 ? "-" : "") + integer + (fraction === "" ? "" : "." + fraction) + exponent;
+      expect(read(text, false), text).toBe(slowly(text, false));
+      expect(read(text, true), text + " rounded").toBe(slowly(text, true));
+    }
+  });
 });
 
 describe("float32", () => {
@@ -154,6 +247,15 @@ describe("float64", () => {
         expect(Object.is(parseFloat64Lexeme(text, ""), expected), text).toBe(true);
       }
     }
+  });
+
+  it("keeps no power of ten for a long lexeme", () => {
+    // every power of ten up to the lexeme's length stayed for the life of the process: tens of megabytes for 20,000 digits
+    const before = process.memoryUsage().heapUsed;
+    expect(parseFloat64Lexeme("1." + "1".repeat(20_000), "")).toBe(10 / 9);
+    expect(parseFloat32Lexeme("1." + "1".repeat(20_000), "")).toBe(Math.fround(10 / 9));
+    expect(parseFloat64Lexeme("0." + "0".repeat(20_000) + "1e20001", "")).toBe(1);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(16 * 1024 * 1024);
   });
 
   it("formats -0 and finite doubles, rejecting NaN/Infinity", () => {

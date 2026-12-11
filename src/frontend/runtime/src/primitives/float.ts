@@ -83,8 +83,7 @@ function parseFloatLexemeCore(text: string, path: string, format: BinaryFormat, 
     return { value: parts.negative ? -0 : 0, overflow: false };
   }
   // Fast bounds: value < 10^(digitCount+exp10); if that is below 2^(minExponent-1) the result is zero.
-  const digitCount = parts.digits.toString(10).length;
-  const magnitudeEstimate = digitCount + parts.exp10; // value < 10^magnitudeEstimate
+  const magnitudeEstimate = parts.digitCount + parts.exp10; // value < 10^magnitudeEstimate
   if (magnitudeEstimate < -400) {
     return { value: parts.negative ? -0 : 0, overflow: false };
   }

@@ -8,6 +8,12 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Fixed
+
+- `parseDecimalLexeme` with `roundOverPrecision` built the power of ten between a number and the last digit a decimal
+  keeps before it rounded, and kept that power and every smaller one: for a number like `1e-40000` the memory grew with
+  the square of the exponent. A number that far below the last digit is now zero without them.
+
 ### Security
 
 - The runtime read an XML response that declares many namespace prefixes in time quadratic in its length: every element
@@ -17,11 +23,29 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   `timeoutMs`. A declaration now costs the same however many prefixes are in scope, and every attribute, a namespace
   declaration too, counts toward `maxTokens` and is a step at which the time limit is checked. Sending such a response
   takes control of the API the client calls, or of the connection to it.
+- The runtime held a number to `maxNumberCharacters` only where JSON writes it as a number. A number written as text (a
+  dictionary key, a number in a string, the text of an XML element or attribute) could be as long as the body, and no
+  step at which the call's time limit is checked falls inside the reading of one number. A long decimal took time
+  quadratic in its length, and a long floating-point number left powers of ten in memory for the life of the page or
+  the process, in an amount that grew with the square of its length. Inside the limit too, a decimal that ends in zeros
+  lost them one at a time, each at the cost of the whole number, and zero with a large negative exponent
+  (`0e-999999999`, twelve characters) took as many steps as the exponent names. A response well inside `maxBodyBytes`
+  kept the call, and on a server the process that renders the page, busy long after `timeoutMs`, or ended the process
+  for want of memory. The runtime's codecs now hold a number written as text to `maxNumberCharacters`, a decimal's zeros
+  are dropped in one step and zero is read as zero whatever its exponent, and only the powers of ten that numbers of
+  ordinary length use are kept. Sending such a response takes control of the API the client calls, or of the connection
+  to it.
 
 ### Compatibility
 
 - A namespace declaration counts toward `maxTokens`, as an element, an attribute and a text do. An XML response that
   passes the limit only with its declarations counted is a `limit-failure` now.
+- A number written as text that is longer than `maxNumberCharacters` (4,096 characters, or fewer where the application
+  says so) is a `limit-failure` whose `limit` is `maxNumberCharacters`, as a number token of that length already was. A
+  codec called directly reports it as a `CodecError` with the code `number-length-limit`, which is new in
+  `CodecErrorCode`. The white space XML allows around a number is not counted, and a name (an enum member's, `NaN`,
+  the infinities) is not a number. A map reads a dictionary key in a request input the same way, so the Explorer
+  refuses a number key that long in a request body, as it refuses a number token.
 
 ## [0.7.0-alpha] - 2026-12-03
 
