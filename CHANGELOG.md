@@ -35,6 +35,18 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   are dropped in one step and zero is read as zero whatever its exponent, and only the powers of ten that numbers of
   ordinary length use are kept. Sending such a response takes control of the API the client calls, or of the connection
   to it.
+- The TypeScript module that `tisilia codec generate` writes for a portable project read a decimal by counting up to its
+  exponent, a step for every power of ten. A decimal of a dozen characters (`0e-999999999`, `1e999999999`) took as many
+  steps as the exponent names, the second with a number that grew at every step, and with a longer exponent the reading
+  did not end. No step at which the call's time limit is checked falls inside the reading of one number, so a response of
+  a few dozen bytes kept the call, and on a server the process that renders the page, busy long after `timeoutMs`. A
+  number in a string could also be as long as the body: a long decimal took time quadratic in its length, an integer was
+  converted whatever its length, and a long floating-point number left powers of ten in memory for the life of the page
+  or the process. The module now works a decimal out from its digits and its exponent without the steps between them,
+  holds a decimal and a floating-point number written as text to 4,096 characters, refuses an integer too long for its
+  type without converting it, and keeps only the powers of ten that numbers of ordinary length use. A module has to be
+  generated again to read numbers this way (Compatibility below). Sending such a response takes control of the API the
+  client calls, or of the connection to it.
 
 ### Compatibility
 
@@ -46,6 +58,15 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   `CodecErrorCode`. The white space XML allows around a number is not counted, and a name (an enum member's, `NaN`,
   the infinities) is not a number. A map reads a dictionary key in a request input the same way, so the Explorer
   refuses a number key that long in a request body, as it refuses a number token.
+- A portable project's TypeScript module reads numbers the new way once `tisilia codec generate` has written it again;
+  export the contract and generate the client afterwards, as after any change to the module, since the contract records
+  the module's bytes. A module an earlier version wrote keeps working and keeps reading numbers the way it did. The new
+  module reads a number of up to 4,096 characters to the value the earlier one read it to. A decimal or a floating-point
+  number longer than that, in a string or as a number token, is a `CodecError` with the code `number-length-limit`, which
+  the runtime reports as a `limit-failure` whose `limit` is `maxNumberCharacters`. The module's bound is the largest
+  value `maxNumberCharacters` can have: it does not follow a smaller one the application sets, which the runtime goes on
+  applying to number tokens. The Explorer reads a request body typed for such a codec through the module, which holds a
+  number in it to the same length.
 
 ## [0.7.0-alpha] - 2026-12-03
 

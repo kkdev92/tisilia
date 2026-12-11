@@ -12,8 +12,12 @@ internal static class PortableTsPrelude
     public const string Scalars = """
 
         // ---- exact numeric primitives, ported from the runtime primitives/float.ts and bigmath.ts
+        // the powers of ten up to this exponent are kept (a double's shortest form asks for them again and again); a larger one, which
+        // only a long lexeme asks for, is worked out for that call and not kept
+        const keptPowers = 512;
         const pow10Cache = [1n];
         function pow10(n) {
+          if (n > keptPowers) return 10n ** BigInt(n);
           while (pow10Cache.length <= n) pow10Cache.push(pow10Cache[pow10Cache.length - 1] * 10n);
           return pow10Cache[n];
         }
@@ -25,11 +29,12 @@ internal static class PortableTsPrelude
           const frac = m[3] ?? "";
           let exp10 = -frac.length;
           if (m[4] !== undefined) {
-            if (m[4].replace(/^[+-]/, "").length > 9) return { negative, digits: -1n, exp10: m[4].startsWith("-") ? -1000000000 : 1000000000 };
+            if (m[4].replace(/^[+-]/, "").length > 9) return { negative, digits: -1n, digitCount: 0, exp10: m[4].startsWith("-") ? -1000000000 : 1000000000 };
             exp10 += Number.parseInt(m[4], 10);
           }
+          // digitCount: how many digits the significand has, the zeros in front not counted (counted in the text, not by printing the integer)
           const all = (m[2] + frac).replace(/^0+/, "");
-          return { negative, digits: all.length === 0 ? 0n : BigInt(all), exp10 };
+          return { negative, digits: all.length === 0 ? 0n : BigInt(all), digitCount: all.length, exp10 };
         }
         function bitLength(n) {
           if (n < 0n) n = -n;
@@ -64,13 +69,13 @@ internal static class PortableTsPrelude
           if (parts === undefined) throw fail("grammar", path, "invalid " + name + " lexeme");
           if (parts.digits < 0n) return parts.exp10 > 0 ? { value: parts.negative ? -Infinity : Infinity, overflow: true } : { value: parts.negative ? -0 : 0, overflow: false };
           if (parts.digits === 0n) return { value: parts.negative ? -0 : 0, overflow: false };
-          const estimate = parts.digits.toString(10).length + parts.exp10;
+          const estimate = parts.digitCount + parts.exp10;
           if (estimate < -400) return { value: parts.negative ? -0 : 0, overflow: false };
           if (estimate > 400) return { value: parts.negative ? -Infinity : Infinity, overflow: true };
           return roundToBinary(parts.digits, parts.exp10, parts.negative, binaryFormats[name]);
         }
         function parseFloatLexeme(name, text, path) {
-          const r = parseFloatCore(name, text, path);
+          const r = parseFloatCore(name, numberText(text, path), path);
           if (r.overflow) throw fail("range", path, name + " value overflows its binary format");
           return r.value;
         }

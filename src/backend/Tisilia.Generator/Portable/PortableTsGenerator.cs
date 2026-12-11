@@ -79,8 +79,17 @@ public sealed class PortableTsGenerator
           int32: [-2147483648n, 2147483647n], uint32: [0n, 4294967295n],
           int64: [-9223372036854775808n, 9223372036854775807n], uint64: [0n, 18446744073709551615n],
         };
+        // A number written as text, as a number token or in a string, is read up to the length of the longest number token the runtime
+        // reads (its maxNumberCharacters is at most this): nothing checks a call's time limit inside the reading of one number
+        const maxNumberCharacters = 4096;
+        function numberText(text, path) {
+          if (text.length > maxNumberCharacters) throw fail("number-length-limit", path, "a number written as text exceeds " + maxNumberCharacters + " characters");
+          return text;
+        }
         function parseInteger(name, text, path) {
           if (!/^-?(?:0|[1-9][0-9]*)$/.test(text)) throw fail("grammar", path, name + " requires an integer lexeme");
+          // a sign and nineteen digits, or twenty digits, is the longest lexeme inside any of the ranges: a longer one is outside them without being converted
+          if (text.length > 20) throw fail("range", path, name + " out of range");
           const v = BigInt(text);
           const [min, max] = integerRanges[name];
           if (v < min || v > max) throw fail("range", path, name + " out of range");
@@ -97,17 +106,34 @@ public sealed class PortableTsGenerator
           return big ? v : Number(v);
         }
         function parseDecimal(text, path) {
-          const m = /^(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(text);
+          const m = /^(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?)([0-9]+))?$/.exec(numberText(text, path));
           if (m === null) throw fail("grammar", path, "decimal requires a number lexeme");
           const frac = m[3] ?? "";
-          let coefficient = BigInt(m[2] + frac);
-          let scale = frac.length - (m[4] === undefined ? 0 : Number.parseInt(m[4], 10));
-          while (scale < 0) { coefficient *= 10n; scale++; }
-          while (scale > 28) {
-            // System.Text.Json rounds beyond 28 fraction digits half away from zero
-            const digit = coefficient % 10n; coefficient /= 10n; scale--;
-            if (digit >= 5n && scale === 28) coefficient += 1n;
+          // the digits without the zeros in front: none for zero
+          const digits = (m[2] + frac).replace(/^0+/, "");
+          // the scale is the count of fraction digits less the exponent. An exponent of ten digits or more moves the point further than a
+          // lexeme has digits, and is not counted up to: the scale is beyond either end
+          const exponent = (m[5] ?? "").replace(/^0+/, "");
+          let scale = exponent.length > 9 ? (m[4] === "-" ? Infinity : -Infinity) : frac.length - (m[4] === "-" ? -1 : 1) * Number(exponent === "" ? "0" : exponent);
+          let coefficient;
+          if (digits === "") {
+            // zero has no digit to move: it keeps the scale it is written with, as far as a decimal has one
+            coefficient = 0n;
+            scale = Math.min(Math.max(scale, 0), 28);
+          } else if (scale < 0) {
+            // 10^29 is beyond the 96 bits of a coefficient
+            if (scale < -28) throw fail("range", path, "decimal out of the System.Decimal range");
+            coefficient = BigInt(digits) * 10n ** BigInt(-scale);
+            scale = 0;
+          } else if (scale > 28) {
+            // System.Text.Json rounds beyond 28 fraction digits half away from zero: the first digit that is dropped decides
+            const kept = digits.length - (scale - 28);
+            coefficient = kept < 0 ? 0n : BigInt(kept === 0 ? "0" : digits.slice(0, kept)) + (digits.charCodeAt(kept) >= 0x35 ? 1n : 0n);
+            scale = 28;
+          } else {
+            coefficient = BigInt(digits);
           }
+          // at most 28 times: the scale is within a decimal's by now
           while (coefficient > decimalMax && scale > 0 && coefficient % 10n === 0n) { coefficient /= 10n; scale--; }
           if (coefficient > decimalMax) throw fail("range", path, "decimal out of the System.Decimal range");
           return { kind: "decimal", sign: m[1] === "-" && coefficient !== 0n ? -1 : 1, coefficient, scale };
