@@ -41,7 +41,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
     {
         lock (_gate)
         {
-            return _cached ??= ExportCore();
+            return options.Value.ContractGroup is { } group ? ExportGroup(group) : _cached ??= ExportCore();
         }
     }
 
@@ -50,16 +50,24 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
     {
         lock (_gate)
         {
-            _cached = ExportCore();
-            return _cached;
+            _cached = null;
+            _groups.Clear();
+            _groupHashes = null;
+            return Export();
         }
     }
 
-    private ExportResult ExportCore(IReadOnlySet<string>? selection = null)
+    private ExportResult ExportCore(IReadOnlySet<string>? selection = null, string? group = null)
     {
         var bag = new DiagnosticBag();
         var opts = options.Value;
-        var builder = new ContractBuilder(opts.ApiId);
+        var apiId = opts.ApiId;
+        if (group is not null && !opts.ContractGroups.TryGetValue(group, out apiId))
+        {
+            bag.Error(TisiliaCodes.ConfigInvalid, "SV01", "/apiId", $"unknown contract group '{group}'", [], "register the group in TisiliaOptions.ContractGroups");
+            return new ExportResult(bag, null, null, 0);
+        }
+        var builder = new ContractBuilder(apiId);
         if (opts.DateTimes.ServerTimeZone is { } serverTimeZone)
         {
             builder.BindServerTimeZone(ServerTimeZoneTable.Of(serverTimeZone).ToBinding());
@@ -85,13 +93,13 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 return existing;
             }
 
-            var ctx = ProfileContext.Create(builder, opts.ApiId + ".profile." + suffix, source, opts.Resolvers, bag);
+            var ctx = ProfileContext.Create(builder, builder.ApiId + ".profile." + suffix, source, opts.Resolvers, bag);
             profiles[source] = ctx;
             // models are named by CLR type and direction: options that describe types otherwise than the minimal API's (MVC with its own
             // naming policy, converters …) or an endpoint's own options get their own model scope, so neither profile's description
             // replaces the other's
             var ownScope = suffix.StartsWith("endpoint.", StringComparison.Ordinal) || !ReferenceEquals(source, minimalJson) && !ProfileContext.DescribeTypesAlike(source, minimalJson);
-            mappers[ctx.Profile.Id] = new ClrTypeMapper(builder, ctx, opts, bag, adapters, ownScope ? ctx.Profile.Id : null);
+            mappers[ctx.Profile.Id] = new ClrTypeMapper(builder, ctx, opts, bag, adapters, ownScope ? ctx.Profile.Id : builder.ApiId);
             return ctx;
         }
 
@@ -109,6 +117,11 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             return new ExportResult(bag, null, null, 0);
         }
         var endpoints = services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().ToArray();
+        if (opts.ContractGroups.Count > 0 && selection is null)
+        {
+            selection = SelectGroup(opts, group, descriptions, endpoints, bag);
+            if (bag.HasErrors) { return new ExportResult(bag, null, null, 0); }
+        }
         foreach (var endpoint in endpoints.Where(e => e.Metadata.GetMetadata<TisiliaOperationAttribute>() is { } m && (selection is null || selection.Contains(m.OperationId))))
         {
             var selected = endpoint.Metadata.GetMetadata<TisiliaOperationAttribute>()!;
@@ -190,6 +203,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
         foreach (var (targetId, doc) in opts.Documentation)
         {
+            // The combined export checks every override. A group only includes targets it describes.
+            if (group is not null && !documentation.HasTarget(targetId)) { continue; }
             documentation.Override(targetId, doc.Summary, doc.Description);
         }
 

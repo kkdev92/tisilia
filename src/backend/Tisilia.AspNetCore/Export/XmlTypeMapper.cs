@@ -24,7 +24,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
 
     private readonly Dictionary<(Node, WireDirection), TypeUse> _emitted = [];
 
-    private string Prefix => options.ApiId + ".xml.";
+    private string Prefix => builder.ApiId + ".xml.";
 
     /// <summary>The XML body of a type the formatter reads (server-read) or writes (server-write), or the reason it is not described.</summary>
     public XmlBody? Map(Type type, WireDirection direction, out string? reason)

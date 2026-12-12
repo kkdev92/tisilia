@@ -13,7 +13,7 @@ export interface UnexpectedResponse {
   readonly kind: "unexpected-response";
   readonly operationId: string;
   readonly metadata: ResponseMetadata;
-  readonly reason: "undeclared-status" | "undeclared-media" | "opaque";
+  readonly reason: "undeclared-status" | "undeclared-media" | "opaque" | "missing-contract-header";
   readonly rawBody?: Uint8Array;
 }
 

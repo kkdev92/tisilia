@@ -81,7 +81,13 @@ function headerList(headers: Headers): (readonly [string, string])[] {
   return list;
 }
 
-export async function send(request: TransportRequest, options: TransportOptions = {}, sharedBudget?: ExecutionBudget, consumer?: ResponseConsumer): Promise<TransportOutcome> {
+export function send(request: TransportRequest, options: TransportOptions = {}, sharedBudget?: ExecutionBudget, consumer?: ResponseConsumer): Promise<TransportOutcome> {
+  return sendChecked<never>(request, options, sharedBudget, consumer);
+}
+
+/** Reject a response at its headers. The same cleanup cancels an unread body and a partially read one. */
+export async function sendChecked<T>(request: TransportRequest, options: TransportOptions, sharedBudget: ExecutionBudget | undefined,
+  consumer: ResponseConsumer | undefined, check?: (metadata: ResponseMetadata) => T | undefined): Promise<TransportOutcome | T> {
   const limits = resolveLimits(options.limits);
   const fetchImpl = options.fetch ?? globalThis.fetch;
   // the runtime targets the current browsers and Node 24 (no polyfills for older environments); both have these
@@ -128,6 +134,8 @@ export async function send(request: TransportRequest, options: TransportOptions 
     let total = 0;
     const updateMetadata = (): ResponseMetadata => ({ status: response!.status, mediaType, bodyBytes: total, headers });
     metadata = updateMetadata();
+    const rejection = check?.(metadata);
+    if (rejection !== undefined) { return rejection; }
     const consume = consumer?.(metadata);
     const stream: unknown = response.body;
     if (stream !== null) {

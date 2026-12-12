@@ -69,4 +69,13 @@ public sealed class TisiliaOptions
     public string SemanticHashHeader { get; set; } = "x-tisilia-contract";
 
     public bool EmitSemanticHashHeader { get; set; }
+
+    /// <summary>Maps ApiExplorer group names to distinct API ids. When configured, every selected operation must belong to one group.</summary>
+    public Dictionary<string, string> ContractGroups { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Limit the default export to this group, for example when exporting or running conformance for one client.</summary>
+    public string? ContractGroup { get; set; }
+
+    /// <summary>Optional response header for the hash of each operation's group, independent of the default export header.</summary>
+    public string? GroupSemanticHashHeader { get; set; }
 }

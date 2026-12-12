@@ -91,6 +91,22 @@ describe("server-sent events", () => {
     expect(await execute(operation, {}, truncated)).toMatchObject({ kind: "codec-failure", code: "invalid-utf8" });
   });
 
+  it("cancels an open stream as soon as the header fails the guard, without waiting for an event", async () => {
+    const cancel = vi.fn();
+    const sink = vi.fn();
+    const fetch = vi.fn(async () => new Response(new ReadableStream({ cancel }), {
+      headers: { "content-type": "text/event-stream", "x-contract": "old" },
+    }));
+    const result = await subscribe(operation, {}, {
+      baseUrl: "http://api.test", expectedSemanticHash: "current", semanticHashHeader: "x-contract",
+      transport: { fetch }, limits: { timeoutMs: 500 }, reconnect: { maxAttempts: 3 },
+    }, sink);
+    expect(result).toMatchObject({ kind: "contract-mismatch", actualSemanticHash: "old", metadata: { bodyBytes: 0 } });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(sink).not.toHaveBeenCalled();
+  });
+
   it("checks status, media, charset, and contract guard before any handler receives data; decodes errors", async () => {
     const sink = vi.fn();
     expect(await subscribe(operation, {}, options('"no"', { "content-type": "application/json" }, 400), sink)).toMatchObject({ kind: "response", data: "no" });

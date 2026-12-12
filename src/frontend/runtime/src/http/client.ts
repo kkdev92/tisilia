@@ -7,8 +7,8 @@ import { writeJsonBytes } from "../json/writer.js";
 import { resolveLimits, type Limits } from "../json/limits.js";
 import type { Binder } from "./binders.js";
 import { isUtf8OrUnspecified, parseMediaType } from "./mediaType.js";
-import type { BodylessCaseResult, ResponseCaseResult, ResponseMetadata, RuntimeFailure } from "./result.js";
-import { send, sendsHeaderBytes, supportsRequestStreams, type TransportOptions } from "./transport.js";
+import type { BodylessCaseResult, ContractMismatch, ResponseCaseResult, ResponseMetadata, RuntimeFailure, UnexpectedResponse } from "./result.js";
+import { sendChecked, sendsHeaderBytes, supportsRequestStreams, type TransportOptions } from "./transport.js";
 import { buildUrl, encodePathSegment, encodeQueryComponent, isCredentialHeader, validateHeaderName, validateHeaderToken, validateHeaderValue, type QueryEntry } from "./url.js";
 import { buildPlannedUrl, type RoutePlan } from "./routes.js";
 import { suggestedFileName } from "./filename.js";
@@ -17,7 +17,7 @@ import { lastEventIdHeader, SseParser, type ServerSentEvent } from "./sse.js";
 import { encodeForm, FormLimitError, type FormFieldDescriptor } from "./forms.js";
 import { readXmlBody, writeXmlBody, type XmlRoot } from "../codec/xml.js";
 import { parseXmlBytes, XmlParseError } from "../xml/parser.js";
-import { exposedResponseHeaders } from "./responseHeaders.js";
+import { exposedResponseHeaders, isCredentialResponseHeader } from "./responseHeaders.js";
 
 export type HttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 
@@ -137,6 +137,8 @@ export interface ClientOptions {
   /** Opt-in contract guard: compare this hash with the response header named by `semanticHashHeader`. */
   readonly expectedSemanticHash?: string;
   readonly semanticHashHeader?: string;
+  /** A visible hash is always compared. Require the header on every response or just on 2xx responses. */
+  readonly semanticHashHeaderPolicy?: "if-present" | "required" | "required-on-success";
   readonly signal?: AbortSignal;
   /** Keep raw response bytes on failures (Explorer only; redaction is the caller's responsibility). */
   readonly retainRawBody?: boolean;
@@ -409,12 +411,40 @@ function budgetFailure(operation: OperationDescriptor, budget: ExecutionBudget, 
   return error.kind === "cancelled" ? { kind: "cancelled", operationId: operation.id } : { kind: "timeout", operationId: operation.id, timeoutMs: budget.timeoutMs };
 }
 
+function contractGuard(operationId: string, options: ClientOptions) {
+  const { expectedSemanticHash, semanticHashHeader, semanticHashHeaderPolicy: policy = "if-present" } = options;
+  if (policy !== "if-present" && policy !== "required" && policy !== "required-on-success") {
+    throw new CodecError("grammar", "/semanticHashHeaderPolicy", "unknown contract header policy");
+  }
+  if (policy === "if-present" && (expectedSemanticHash === undefined || semanticHashHeader === undefined)) { return undefined; }
+  if (typeof expectedSemanticHash !== "string" || !expectedSemanticHash.trim() || typeof semanticHashHeader !== "string") {
+    throw new CodecError("grammar", "/expectedSemanticHash", "a contract guard needs expectedSemanticHash and semanticHashHeader");
+  }
+  const header = validateHeaderToken(semanticHashHeader, "/semanticHashHeader").toLowerCase();
+  if (isCredentialResponseHeader(header)) {
+    throw new CodecError("grammar", "/semanticHashHeader", "a credential header cannot carry the contract hash");
+  }
+  return (metadata: ResponseMetadata): ContractMismatch | UnexpectedResponse | undefined => {
+    const actualSemanticHash = metadata.headers.find(([name]) => name === header)?.[1];
+    if (actualSemanticHash !== undefined) {
+      if (actualSemanticHash !== expectedSemanticHash) {
+        return { kind: "contract-mismatch", operationId, expectedSemanticHash, actualSemanticHash, metadata };
+      }
+    } else if (policy === "required" || (policy === "required-on-success" && metadata.status >= 200 && metadata.status < 300)) {
+      return { kind: "unexpected-response", operationId, reason: "missing-contract-header", metadata };
+    }
+    return undefined;
+  };
+}
+
 async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, options: ClientOptions, budget: ExecutionBudget, prepared?: PreparedRequest, consumer?: (selected: ResponseCaseDescriptor, metadata: ResponseMetadata) => DownloadSink | undefined, runtimeHeaders: readonly (readonly [string, string])[] = []): Promise<RawOutcome & { readonly streamed?: true }> {
   const limits: Limits = resolveLimits(options.limits);
   budget.check();
   const context = codecContextFor(operation, options, limits, budget);
   let request: PreparedRequest;
+  let guard: ReturnType<typeof contractGuard>;
   try {
+    guard = contractGuard(operation.id, options);
     request = prepared ?? prepareRequest(operation, args, options, context);
   } catch (error) {
     if (error instanceof RequestLimitError || error instanceof FormLimitError) {
@@ -452,7 +482,7 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
     headers.push(["accept", [...new Set(acceptable)].join(", ")]);
   }
   const upload = request.bodyStream === undefined ? undefined : countedUpload(request.bodyStream, limits.maxBodyBytes);
-  const outcome = await send(
+  const outcome = await sendChecked(
     {
       url: request.url,
       method: request.method,
@@ -466,10 +496,6 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
     consumer === undefined ? undefined : metadata => {
       // Select using headers before any byte reaches application code. JSON errors still use the normal codec path.
       if (operation.method === "HEAD" || metadata.status === 204 || metadata.status === 205 || metadata.status === 304) { return undefined; }
-      if (options.expectedSemanticHash !== undefined && options.semanticHashHeader !== undefined) {
-        const actual = metadata.headers.find(([name]) => name === options.semanticHashHeader!.toLowerCase())?.[1];
-        if (actual !== undefined && actual !== options.expectedSemanticHash) { return undefined; }
-      }
       const media = metadata.mediaType === undefined ? undefined : parseMediaType(metadata.mediaType);
       const cases = operation.responses.filter(c => c.status === metadata.status);
       if (cases.some(c => c.body.kind === "none")) { return undefined; }
@@ -477,6 +503,7 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
       if (selected === undefined || (selected.body.kind !== "binary" && !isUtf8OrUnspecified(media!))) { return undefined; }
       return consumer(selected, metadata);
     },
+    guard,
   );
   // a streamed body that went past the limit, or whose source failed, fails the request with that cause
   if (upload?.failure() === "limit" && outcome.kind !== "cancelled" && outcome.kind !== "timeout") {
@@ -486,6 +513,9 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
     return { kind: "transport-failure", operationId: operation.id, reason: "network", message: "the request body stream failed" };
   }
   switch (outcome.kind) {
+    case "contract-mismatch":
+    case "unexpected-response":
+      return outcome;
     case "cancelled":
       return { kind: "cancelled", operationId: operation.id };
     case "timeout":
@@ -499,13 +529,6 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
   }
   const response = outcome.response;
   const raw = options.retainRawBody === true ? { rawBody: response.body } : {};
-
-  if (options.expectedSemanticHash !== undefined && options.semanticHashHeader !== undefined) {
-    const actual = response.headers.find(([n]) => n === options.semanticHashHeader!.toLowerCase())?.[1];
-    if (actual !== undefined && actual !== options.expectedSemanticHash) {
-      return { kind: "contract-mismatch", operationId: operation.id, expectedSemanticHash: options.expectedSemanticHash, actualSemanticHash: actual, metadata: response.metadata };
-    }
-  }
 
   const statusCases = operation.responses.filter((r) => r.status === response.status);
   if (statusCases.length === 0) {

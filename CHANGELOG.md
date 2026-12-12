@@ -8,6 +8,27 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+One server can describe a separate contract for each client. Clients can check that contract as soon as
+the response headers arrive, even if the body is a stream that never ends.
+
+### Added
+
+- A host can [export independent contracts](docs/getting-started.md#one-host-several-clients) by ApiExplorer
+  group and send the matching hash alongside its combined contract hash.
+- Clients can require a contract header on every response or just on successful responses.
+
+### Fixed
+
+- The runtime checks the contract before reading a response body. A mismatched event stream no longer waits
+  for the first event or a timeout. A download limit can no longer hide the mismatch.
+- Responses written by the exception handler retain the contract hash of the endpoint that failed.
+
+### Compatibility
+
+- The default still accepts an absent header. Configured guards now reject malformed or credential header
+  names before sending a request. Exhaustive switches over unexpected responses must handle the
+  new `missing-contract-header` reason when a header is required. A rejected response reports zero bytes read.
+
 ## [0.8.0-alpha] - 2026-12-11
 
 `tisilia diff` compares every member of the records an operation reads or writes through, says each change once

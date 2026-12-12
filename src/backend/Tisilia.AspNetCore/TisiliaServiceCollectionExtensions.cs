@@ -8,6 +8,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Tisilia.AspNetCore.Bindings;
 using Tisilia.AspNetCore.Export;
+using Tisilia.Generator.Validation;
 
 namespace Tisilia.AspNetCore;
 
@@ -22,7 +23,15 @@ public static class TisiliaServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configure);
-        services.AddOptions<TisiliaOptions>().Configure(configure).Validate(o => !string.IsNullOrWhiteSpace(o.ApiId), "TisiliaOptions.ApiId is required");
+        services.AddOptions<TisiliaOptions>().Configure(configure)
+            .Validate(o => !string.IsNullOrWhiteSpace(o.ApiId), "TisiliaOptions.ApiId is required")
+            .Validate(o => o.ContractGroups.All(g => !string.IsNullOrWhiteSpace(g.Key) && !string.IsNullOrWhiteSpace(g.Value))
+                && o.ContractGroups.Values.Append(o.ApiId).Distinct(StringComparer.Ordinal).Count() == o.ContractGroups.Count + 1,
+                "Contract groups require nonempty names and distinct API ids including the host API id")
+            .Validate(o => o.GroupSemanticHashHeader is null || (o.ContractGroups.Count > 0
+                && HttpRules.IsHttpToken(o.GroupSemanticHashHeader) && !HttpRules.IsCredentialResponseHeader(o.GroupSemanticHashHeader)
+                && !string.Equals(o.GroupSemanticHashHeader, o.SemanticHashHeader, StringComparison.OrdinalIgnoreCase)),
+                "GroupSemanticHashHeader requires contract groups and a separate, valid non-credential header name");
         services.AddEndpointsApiExplorer();
         services.Configure<Microsoft.AspNetCore.Mvc.MvcOptions>(o => o.Filters.Add(new TisiliaJsonResultFilter()));
         services.TryAddSingleton<TisiliaContractExporter>();

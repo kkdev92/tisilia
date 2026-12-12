@@ -35,6 +35,7 @@ public sealed record DocumentedMember(string Name, Type ValueType, MemberInfo? M
 public sealed class ApiDocumentation
 {
     private readonly XmlDocumentation _xml = new();
+    private readonly HashSet<string> _targets = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Summary, string Description)> _entries = new(StringComparer.Ordinal);
 
     /// <summary>The entries, ordered by target id (the contract is canonical: the same application writes the same text).</summary>
@@ -135,8 +136,12 @@ public sealed class ApiDocumentation
     /// <summary>An entry the application wrote itself (<see cref="TisiliaOptions.Documentation"/>): it replaces what was gathered for the target.</summary>
     public void Override(string targetId, string summary, string description) => _entries[targetId] = (summary.Trim(), description.Trim());
 
+    internal bool HasTarget(string targetId) => _targets.Contains(targetId);
+
     private void Add(string targetId, string? summary, string? description)
     {
+        // Even an operation without a comment can have an explicit documentation override.
+        _targets.Add(targetId);
         summary = summary?.Trim() ?? "";
         description = description?.Trim() ?? "";
         if (summary.Length > 0 || description.Length > 0)
