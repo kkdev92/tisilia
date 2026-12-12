@@ -8,13 +8,15 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.9.0-alpha] - 2026-12-12
+
 One server can describe a separate contract for each client. Clients can check that contract as soon as
 the response headers arrive, even if the body is a stream that never ends.
 
 ### Added
 
-- A host can [export independent contracts](docs/getting-started.md#one-host-several-clients) by ApiExplorer
-  group and send the matching hash alongside its combined contract hash.
+- A host can [export independent contracts](https://github.com/kkdev92/tisilia/blob/v0.9.0-alpha/docs/getting-started.md#one-host-several-clients)
+  by ApiExplorer group and send the matching hash alongside its combined contract hash.
 - Clients can require a contract header on every response or just on successful responses.
 
 ### Fixed
@@ -794,7 +796,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.8.0-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.9.0-alpha...HEAD
+[0.9.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.0-alpha
 [0.8.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.8.0-alpha
 [0.7.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.7.1-alpha
 [0.7.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.7.0-alpha
