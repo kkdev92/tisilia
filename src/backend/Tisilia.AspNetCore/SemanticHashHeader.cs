@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,19 +17,28 @@ internal sealed class SemanticHashHeaderStartupFilter(IOptions<TisiliaOptions> o
 {
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
     {
-        if (options.Value.EmitSemanticHashHeader)
+        var settings = options.Value;
+        if (settings.EmitSemanticHashHeader || settings.GroupSemanticHashHeader is not null)
         {
-            var header = options.Value.SemanticHashHeader;
             app.Use(async (context, nextMiddleware) =>
             {
-                // the endpoint is known once routing ran, which is always before the response starts
                 context.Response.OnStarting(() =>
                 {
-                    if (context.GetEndpoint()?.Metadata.GetMetadata<TisiliaOperationAttribute>() is not null
-                        && context.RequestServices.GetRequiredService<TisiliaContractExporter>().Export() is { Diagnostics.HasErrors: false, Root: { } root }
-                        && root["semanticHash"]?.GetValue<string>() is { } hash)
+                    // Exception handling can clear or replace the endpoint before the response starts.
+                    var endpoint = context.Features.Get<IExceptionHandlerFeature>()?.Endpoint ?? context.GetEndpoint();
+                    if (endpoint?.Metadata.GetMetadata<TisiliaOperationAttribute>() is not { } operation)
                     {
-                        context.Response.Headers[header] = hash;
+                        return Task.CompletedTask;
+                    }
+                    var exporter = context.RequestServices.GetRequiredService<TisiliaContractExporter>();
+                    if (settings.EmitSemanticHashHeader && exporter.Export() is { Index: { } index, Root: { } root }
+                        && index.Operations.ContainsKey(operation.OperationId) && root["semanticHash"]?.GetValue<string>() is { } hash)
+                    {
+                        context.Response.Headers[settings.SemanticHashHeader] = hash;
+                    }
+                    if (settings.GroupSemanticHashHeader is { } header && exporter.GroupHash(operation.OperationId) is { } groupHash)
+                    {
+                        context.Response.Headers[header] = groupHash;
                     }
 
                     return Task.CompletedTask;

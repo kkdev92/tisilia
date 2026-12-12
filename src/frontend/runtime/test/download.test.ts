@@ -78,6 +78,19 @@ describe("streaming finite downloads", () => {
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects a missing required hash before reading a file that exceeds the byte limit", async () => {
+    const sink = vi.fn();
+    const guarded = {
+      ...options, expectedSemanticHash: "current", semanticHashHeader: "x-contract", semanticHashHeaderPolicy: "required" as const,
+      limits: { maxBodyBytes: 1 },
+      transport: { fetch: async () => new Response(new Uint8Array([1, 2]), { headers }) },
+    };
+    expect(await download(operation, {}, guarded, sink)).toMatchObject({
+      kind: "unexpected-response", reason: "missing-contract-header", metadata: { status: 200, bodyBytes: 0 },
+    });
+    expect(sink).not.toHaveBeenCalled();
+  });
+
   it("decodes declared JSON errors without passing them to the file sink", async () => {
     const sink = vi.fn();
     const result = await download(operation, {}, { ...options, transport: { fetch: async () => new Response('"no file"', { status: 400, headers: { "content-type": "application/json" } }) } }, sink);

@@ -179,6 +179,9 @@ only qualified operations are published, and generation fails when none qualifie
 
 ## Running it
 
+For [grouped exports](getting-started.md#one-host-several-clients), select the same `TisiliaOptions.ContractGroup`
+in the application for export and conformance. Run the suite once per generated client.
+
 ```text
 dotnet tisilia conformance --config tisilia.json --project src/Api --allow-execute-adapters \
     --output src/Api/tisilia.evidence.json --report tisilia.conformance-report.json --issuer local

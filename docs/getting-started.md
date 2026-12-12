@@ -256,6 +256,55 @@ out of declared results and hydration envelopes even for a hand-written descript
 `browser-safe` case can enter the Nuxt payload. Declare only metadata suitable for the client; a custom header name does not
 tell Tisilia whether its value is secret.
 
+### One host, several clients
+
+This example uses the unreleased group and header options. Suppose customers and staff use different clients.
+Give each group an API id so a change to a staff operation leaves the customer contract alone.
+
+```csharp
+builder.Services.AddTisilia(o =>
+{
+    o.ApiId = "shop";
+    o.ContractGroups.Add("customers", "shop-customers");
+    o.ContractGroups.Add("staff", "shop-staff");
+    o.ContractGroup = builder.Configuration["ExportGroup"];
+    o.GroupSemanticHashHeader = "x-shop-contract";
+    o.EmitSemanticHashHeader = true;
+});
+
+// After builder.Build():
+app.MapGet("/items", () => TypedResults.Ok(1)).WithGroupName("customers").WithTisiliaOperation("items.get");
+app.MapGet("/stock", () => TypedResults.Ok(2)).WithGroupName("staff").WithTisiliaOperation("stock.get");
+```
+
+Set `ExportGroup` to `customers` in the application environment for both export and conformance. Generate the
+customer client from that contract. Repeat with `staff`. Leave the setting unset on the running server so the
+default export and `x-tisilia-contract` cover both groups. The server sends `x-shop-contract` for the group
+that owns the operation. In process, `TisiliaContractExporter.ExportGroup("customers")` returns the same export.
+
+Every marked operation must belong to one registered group, every group must have an operation, and operation
+ids must be unique across the host. Grouping controls the export only. Apply authorization to the routes as usual.
+Run a combined export as well to check all documentation overrides. A group includes overrides for the operations,
+parameters, response cases and types it describes.
+
+Pass these options to each client, using the semantic hash from its own generated contract:
+
+```ts
+const guard = {
+  expectedSemanticHash: semanticHash,
+  semanticHashHeader: "x-shop-contract",
+  semanticHashHeaderPolicy: "required-on-success",
+} as const;
+```
+
+For cross-origin calls, expose the header in the server's CORS policy. The default `"if-present"` checks only
+headers the client can read. With `"required-on-success"`, a missing header on a 2xx response yields
+`unexpected-response` with reason `missing-contract-header`, while a proxy error without a header still reaches
+the normal error handling path. Use `"required"` to reject missing headers on all responses. All three policies
+reject a different hash before reading the body. Both required policies need a header name and an expected hash.
+Use a dedicated response header. An invalid header name, a credential header or an unknown policy causes a
+request encoding failure before the client sends the request.
+
 ## 6. What the types say
 
 | C# | TypeScript |

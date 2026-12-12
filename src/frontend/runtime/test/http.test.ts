@@ -405,6 +405,47 @@ describe("execute", () => {
     await expect(execute(getUser, { id }, { baseUrl })).resolves.toMatchObject({ kind: "response" });
   });
 
+  it("can require a visible contract hash on successes or on every response", async () => {
+    const guard = { baseUrl, expectedSemanticHash: "current", semanticHashHeader: "X-Contract" };
+    const required = { ...guard, semanticHashHeaderPolicy: "required" as const };
+    const success = { ...guard, semanticHashHeaderPolicy: "required-on-success" as const };
+    const absent = { kind: "unexpected-response", reason: "missing-contract-header" };
+    await expect(execute(getUser, { id }, guard)).resolves.toMatchObject({ kind: "response" });
+    await expect(execute(getUser, { id }, required)).resolves.toMatchObject(absent);
+    await expect(execute(getUser, { id }, success)).resolves.toMatchObject(absent);
+    const noContent = { ...getUser, responses: [{ status: 204, caseId: "empty", body: { kind: "none" as const }, hydration: "browser-safe" as const, exposedHeaders: [] }] };
+    const empty = (status: number, headers: Record<string, string> = {}) => ({ fetch: async () => new Response(null, { status, headers }) });
+    await expect(execute(noContent, { id }, { ...required, transport: empty(204) })).resolves.toMatchObject({ ...absent, metadata: { status: 204 } });
+    await expect(execute(noContent, { id }, { ...success, transport: empty(204, { "x-contract": "current" }) })).resolves.toMatchObject({ kind: "response", status: 204 });
+    await expect(execute(getUser, { id }, { ...required, transport: empty(401) })).resolves.toMatchObject(absent);
+    await expect(execute(getUser, { id }, { ...success, transport: empty(401) })).resolves.toMatchObject({ kind: "unexpected-response", reason: "undeclared-status" });
+    await expect(execute(getUser, { id }, { ...success, transport: empty(401, { "x-contract": "old" }) })).resolves.toMatchObject({ kind: "contract-mismatch" });
+  });
+
+  it.each([
+    { semanticHashHeaderPolicy: "require", semanticHashHeader: "x-contract", expectedSemanticHash: "current" },
+    { semanticHashHeaderPolicy: "required", semanticHashHeader: "invalid header", expectedSemanticHash: "current" },
+    { semanticHashHeaderPolicy: "required", semanticHashHeader: "Set-Cookie", expectedSemanticHash: "current" },
+    { semanticHashHeaderPolicy: "required", semanticHashHeader: "x-contract", expectedSemanticHash: " " },
+  ])("rejects a misconfigured guard before sending: %o", async (settings) => {
+    let sent = 0;
+    const transport = { fetch: async () => { sent++; return new Response(null, { status: 204 }); } };
+    // A JavaScript caller or an application setting can supply a value outside the TypeScript union.
+    const options = { baseUrl, transport, ...settings } as Parameters<typeof execute>[2];
+    await expect(execute(getUser, { id }, options)).resolves.toMatchObject({ kind: "transport-failure", reason: "request-encoding" });
+    expect(sent).toBe(0);
+  });
+
+  it("rejects an incomplete required guard before sending", async () => {
+    let sent = 0;
+    const transport = { fetch: async () => { sent++; return new Response(null, { status: 204 }); } };
+    for (const partial of [{ expectedSemanticHash: "current" }, { semanticHashHeader: "x-contract" }]) {
+      const options = { baseUrl, transport, ...partial, semanticHashHeaderPolicy: "required" as const };
+      await expect(execute(getUser, { id }, options)).resolves.toMatchObject({ kind: "transport-failure", reason: "request-encoding" });
+    }
+    expect(sent).toBe(0);
+  });
+
   it("prepareRequest produces the same bytes the client sends and rejects GET bodies", () => {
     const prepared = prepareRequest(putUser, { id, mode: "echo", body: { id: "550e8400-e29b-41d4-a716-446655440000", revision: 1n } }, { baseUrl });
     expect(prepared.bodyText).toBe('{"id":"550e8400-e29b-41d4-a716-446655440000","revision":1}');

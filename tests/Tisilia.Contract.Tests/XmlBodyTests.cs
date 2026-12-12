@@ -35,7 +35,8 @@ public sealed class XmlBodyTests : IDisposable
         catch (IOException) { }
     }
 
-    private static async Task<WebApplication> StartAsync(Type controller, Action<IMvcBuilder>? formatters = null, Action<MvcOptions>? configure = null)
+    private static async Task<WebApplication> StartAsync(Type controller, Action<IMvcBuilder>? formatters = null,
+        Action<MvcOptions>? configure = null, bool grouped = false)
     {
         var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
         var mvc = builder.Services.AddControllers().ConfigureApplicationPartManager(m => m.FeatureProviders.Add(new OneController(controller)));
@@ -45,7 +46,11 @@ public sealed class XmlBodyTests : IDisposable
             builder.Services.PostConfigure(configure);
         }
 
-        builder.Services.AddTisilia(o => o.ApiId = "xml-bodies");
+        builder.Services.AddTisilia(o =>
+        {
+            o.ApiId = grouped ? "host" : "xml-bodies";
+            if (grouped) { o.ContractGroups.Add("orders", "xml-bodies"); }
+        });
         var app = builder.Build();
         app.MapControllers();
         await app.StartAsync();
@@ -57,6 +62,16 @@ public sealed class XmlBodyTests : IDisposable
         var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
         Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
         return export;
+    }
+
+    [Fact]
+    public async Task An_MVC_group_uses_its_own_API_id_for_XML_types()
+    {
+        await using var standalone = await StartAsync(typeof(XmlOrdersController));
+        await using var grouped = await StartAsync(typeof(XmlOrdersController), grouped: true);
+        var orders = grouped.Services.GetRequiredService<TisiliaContractExporter>().ExportGroup("orders");
+        Assert.False(orders.Diagnostics.HasErrors, string.Join("\n", orders.Diagnostics.Items));
+        Assert.Equal(Export(standalone).Text, orders.Text);
     }
 
     private const string Order = """
@@ -202,6 +217,7 @@ public sealed class XmlBodyTests : IDisposable
 
 [ApiController]
 [NonController]
+[ApiExplorerSettings(GroupName = "orders")]
 public sealed class XmlOrdersController : ControllerBase
 {
     [HttpPost("/xml/orders")]
