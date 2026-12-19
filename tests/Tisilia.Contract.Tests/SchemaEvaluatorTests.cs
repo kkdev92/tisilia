@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using NodeValue = System.Text.Json.Nodes.JsonValue;
 using Tisilia.Generator.Diagnostics;
 using Tisilia.Generator.Validation;
@@ -82,6 +83,21 @@ public class SchemaEvaluatorTests
     }
 
     // ---------------------------------------------------------------- keywords
+
+    [Theory]
+    [InlineData("\"pattern\":\"^a\"")]
+    [InlineData("\"const\":\"other\",\"pattern\":\"^a\"")]
+    [InlineData("\"oneOf\":[{\"pattern\":\"^a\"},{\"type\":\"string\"}]")]
+    public void A_pattern_timeout_stops_validation_even_inside_an_alternative(string body)
+    {
+        // Exercise both the initial check and the pass that collects errors, without depending on clock speed.
+        var evaluator = SchemaEvaluator.Load([(Id, Document(Id, body))],
+            (pattern, text) => throw new RegexMatchTimeoutException(text, pattern.ToString(), pattern.MatchTimeout));
+        var element = Json(String("a private value"));
+        var error = Assert.Single(evaluator.Evaluate(Id, element));
+        Assert.Equal(new SchemaError("", "pattern", "pattern matching timed out before validation could finish"), error);
+        Assert.False(evaluator.IsValid(Id, element));
+    }
 
     [Theory]
     [InlineData("1", true)]
