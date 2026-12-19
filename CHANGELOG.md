@@ -8,6 +8,11 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Fixed
+
+- Schema validation now reports a `TIS1002` diagnostic if a pattern match times out. Previously the exception could
+  interrupt contract loading.
+
 ## [0.9.0-alpha] - 2026-12-12
 
 One server can describe a separate contract for each client. Clients can check that contract as soon as
