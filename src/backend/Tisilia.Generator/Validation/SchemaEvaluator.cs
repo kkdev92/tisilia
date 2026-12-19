@@ -30,16 +30,18 @@ internal sealed class SchemaEvaluator
 
     private readonly Dictionary<string, Schema> _byLocation = new(StringComparer.Ordinal);
     private readonly Dictionary<Uri, Schema> _roots = new();
+    private readonly Func<Regex, string, bool> _isMatch;
 
-    private SchemaEvaluator()
+    private SchemaEvaluator(Func<Regex, string, bool> isMatch)
     {
+        _isMatch = isMatch;
     }
 
     /// <summary>Loads a set of schema documents whose <c>$ref</c>s point only at each other.</summary>
     /// <exception cref="InvalidOperationException">A document uses a keyword, a value shape or a reference this evaluator does not support.</exception>
-    public static SchemaEvaluator Load(IEnumerable<(Uri Id, string Text)> documents)
+    public static SchemaEvaluator Load(IEnumerable<(Uri Id, string Text)> documents, Func<Regex, string, bool>? isMatch = null)
     {
-        var evaluator = new SchemaEvaluator();
+        var evaluator = new SchemaEvaluator(isMatch ?? ((pattern, text) => pattern.IsMatch(text)));
         var references = new List<Schema>();
         foreach (var (id, text) in documents)
         {
@@ -77,12 +79,34 @@ internal sealed class SchemaEvaluator
     }
 
     /// <summary>Whether <paramref name="instance"/> satisfies the document loaded as <paramref name="schemaId"/>.</summary>
-    public bool IsValid(Uri schemaId, JsonElement instance) => Valid(Root(schemaId), instance);
+    public bool IsValid(Uri schemaId, JsonElement instance)
+    {
+        try
+        {
+            return Valid(Root(schemaId), instance);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Every failed assertion, in document order. Empty when the instance is valid.</summary>
     public IReadOnlyList<SchemaError> Evaluate(Uri schemaId, JsonElement instance)
     {
-        var root = Root(schemaId);
+        // Stop the whole evaluation. Treating a timeout as a failed match in one branch could let a oneOf succeed.
+        try
+        {
+            return Evaluate(Root(schemaId), instance);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return [new SchemaError("", "pattern", "pattern matching timed out before validation could finish")];
+        }
+    }
+
+    private IReadOnlyList<SchemaError> Evaluate(Schema root, JsonElement instance)
+    {
         if (Valid(root, instance))
         {
             return [];
@@ -552,7 +576,7 @@ internal sealed class SchemaEvaluator
                     errors.Add(new SchemaError(location, "maxLength", $"expected at most {schema.MaxLength} character(s), found {length}"));
                 }
 
-                if (schema.Pattern is not null && !schema.Pattern.IsMatch(text))
+                if (schema.Pattern is not null && !_isMatch(schema.Pattern, text))
                 {
                     errors.Add(new SchemaError(location, "pattern", "does not match " + schema.PatternSource));
                 }
@@ -638,7 +662,7 @@ internal sealed class SchemaEvaluator
     private static Schema? Declared(Schema schema, string name) =>
         schema.Properties is not null && schema.Properties.TryGetValue(name, out var declared) ? declared : null;
 
-    private static bool StringValid(Schema schema, string text)
+    private bool StringValid(Schema schema, string text)
     {
         if (schema.MinLength is not null || schema.MaxLength is not null)
         {
@@ -649,7 +673,7 @@ internal sealed class SchemaEvaluator
             }
         }
 
-        return (schema.Pattern is null || schema.Pattern.IsMatch(text))
+        return (schema.Pattern is null || _isMatch(schema.Pattern, text))
             && (schema.Format != "date-time" || IsDateTime(text));
     }
 

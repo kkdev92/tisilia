@@ -65,8 +65,9 @@ public class ContractDiffEveryChangeTests(ITestOutputHelper output)
         var changes = Changes(original).Where((_, place) => place % of == part).ToList();
         var valid = 0;
         var unreported = new ConcurrentBag<string>();
-        // each worker reads its own copy of the original: a JSON document is not read from two threads
-        Parallel.ForEach(changes, () => Side(originalText) ?? throw new InvalidOperationException("the contract to change is not a valid one"), (change, _, before) =>
+        // Each worker keeps a separate contract. Bound the number of copies and concurrent validations on large sweeps.
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 4 };
+        Parallel.ForEach(changes, options, () => Side(originalText) ?? throw new InvalidOperationException("the contract to change is not a valid one"), (change, _, before) =>
         {
             var changed = JsonNode.Parse(originalText)!.AsObject();
             var parent = (JsonNode)changed;
@@ -128,7 +129,10 @@ public class ContractDiffEveryChangeTests(ITestOutputHelper output)
             var bag = new DiagnosticBag();
             try
             {
-                return ContractLoader.Load(text, bag) is { } loaded && SemanticValidator.Validate(loaded, bag) is { } index && !bag.HasErrors ? new ContractSide(loaded.Root, index) : null;
+                var loaded = ContractLoader.Load(text, bag);
+                // The test must fail if a timeout would skip a comparison.
+                Assert.DoesNotContain(bag.Items, item => item.Message.Contains("pattern matching timed out", StringComparison.Ordinal));
+                return loaded is not null && SemanticValidator.Validate(loaded, bag) is { } index && !bag.HasErrors ? new ContractSide(loaded.Root, index) : null;
             }
             catch (ArgumentException)
             {
