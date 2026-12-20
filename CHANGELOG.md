@@ -12,6 +12,9 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 - Schema validation now reports a `TIS1002` diagnostic if a pattern match times out. Previously the exception could
   interrupt contract loading.
+- Event subscriptions honor a complete `retry:` line even if the connection drops before the next event.
+  Large reconnect delays no longer cause an immediate retry. A malformed UTF-8 line no longer discards
+  complete events that arrived earlier in the same chunk.
 
 ## [0.9.0-alpha] - 2026-12-12
 

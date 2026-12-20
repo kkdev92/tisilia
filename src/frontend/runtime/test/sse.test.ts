@@ -78,6 +78,22 @@ describe("server-sent events", () => {
     expect(JSON.stringify(result)).not.toContain("SECRET"); expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it("delivers a complete event before a UTF-8 error regardless of the chunk boundary", () => {
+    for (const end of ["\n", "\r", "\r\n"]) {
+      const bytes = new Uint8Array([...encoder.encode("data: café" + end + end + "data: "), 0xc3, 0xff]);
+      for (let split = 0; split <= bytes.length; split++) {
+        const parser = new SseParser();
+        const received: string[] = [];
+        expect(() => {
+          for (const chunk of [bytes.subarray(0, split), bytes.subarray(split)]) {
+            for (const event of parser.push(chunk)) { received.push(event.data); }
+          }
+        }).toThrow("not valid UTF-8");
+        expect(received).toEqual(["café"]);
+      }
+    }
+  });
+
   it("classifies malformed event data, UTF-8, and JSON/connection limits", async () => {
     expect(await subscribe(operation, {}, options("data: SECRET\n\n"), () => {})).toMatchObject({ kind: "codec-failure", code: "unexpected-token" });
     expect(await subscribe(operation, {}, { ...options("data: 1\n\n"), limits: { maxBodyBytes: 3 } }, () => {})).toMatchObject({ kind: "limit-failure", limit: "maxBodyBytes" });
@@ -140,6 +156,39 @@ describe("reconnecting a dropped event stream", () => {
     expect(result).toMatchObject({ kind: "subscription", eventsReceived: 3, reconnections: 1 });
     expect(data).toEqual([1n, 2n, 3n]);
     expect(lastEventIds).toEqual([null, "2"]);
+  });
+
+  it.each(["retry: 7\n", "retry: 7\r\n\r\nretry: invalid\n", "retry: 7\rretry: 800"])(
+    "uses the last complete retry field even without a data event: %j", async text => {
+      vi.useFakeTimers();
+      try {
+        const { fetch, lastEventIds } = connections(dropping("id: 1\ndata: 1\n\n" + text), "id: 2\ndata: 2\n\n");
+        const { data, sink } = collect();
+        const pending = subscribe(resumable, {}, {
+          baseUrl: "http://api.test", transport: { fetch }, limits: { timeoutMs: 100 }, reconnect: { maxAttempts: 1, delayMs: 200 },
+        }, sink);
+        await vi.advanceTimersByTimeAsync(6);
+        expect(fetch).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(await pending).toMatchObject({ kind: "subscription", eventsReceived: 2 });
+        expect(data).toEqual([1n, 2n]);
+        expect(lastEventIds).toEqual([null, "1"]);
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
+  it("does not reconnect immediately when a configured delay exceeds the timer range", async () => {
+    vi.useFakeTimers();
+    try {
+      const { fetch } = connections(dropping(""), "id: 1\ndata: 1\n\n");
+      const pending = subscribe(resumable, {}, {
+        baseUrl: "http://api.test", transport: { fetch }, limits: { timeoutMs: 100 }, reconnect: { maxAttempts: 1, delayMs: 2 ** 31 },
+      }, () => {});
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending).toMatchObject({ kind: "timeout" });
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
   });
 
   // the bytes fetch sends for a header value: one for each character

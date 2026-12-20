@@ -45,19 +45,26 @@ export class SseParser {
     this.id = lastEventId;
   }
 
-  *push(bytes: Uint8Array): Generator<ServerSentEvent<string>> {
-    let text: string;
-    try { text = this.decoder.decode(bytes, { stream: true }); }
+  /** A complete retry field takes effect even if no event follows before the stream drops. */
+  get retryMilliseconds(): string | undefined { return this.retry; }
+
+  private decode(bytes: Uint8Array): string {
+    try { return this.decoder.decode(bytes, { stream: true }); }
     catch { throw new JsonParseError("invalid-utf8", 0, "event stream is not valid UTF-8"); }
+  }
+
+  *push(bytes: Uint8Array): Generator<ServerSentEvent<string>> {
+    // CR and LF cannot occur inside a UTF-8 sequence. Decode through each delimiter so a later
+    // malformed line cannot prevent delivery of an earlier event in the same network chunk.
     let start = 0;
-    for (let i = 0; i < text.length; i++) {
-      const c = text.charCodeAt(i);
+    for (let i = 0; i < bytes.length; i++) {
+      const c = bytes[i];
       if (this.skipLf) {
         this.skipLf = false;
         if (c === 10) { start = i + 1; continue; }
       }
       if (c !== 10 && c !== 13) { continue; }
-      this.parts.push(text.slice(start, i));
+      this.parts.push(this.decode(bytes.subarray(start, i + 1)).slice(0, -1));
       const line = this.parts.join("");
       this.parts = [];
       this.skipLf = c === 13;
@@ -82,7 +89,7 @@ export class SseParser {
         }
       }
     }
-    if (start < text.length) { this.parts.push(text.slice(start)); }
+    if (start < bytes.length) { this.parts.push(this.decode(bytes.subarray(start))); }
   }
 
   finish(): void {
