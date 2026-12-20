@@ -785,7 +785,6 @@ export async function subscribe<T = unknown>(operation: OperationDescriptor, arg
             attempts = 0;
             lastEventId = event.id;
             resumesExactly = parser.lastHadOwnId;
-            if (event.retryMilliseconds !== undefined) { delayMs = Math.min(Number(event.retryMilliseconds), 2_147_483_647); }
           }
         };
       }, resumeHeaders);
@@ -806,7 +805,9 @@ export async function subscribe<T = unknown>(operation: OperationDescriptor, arg
         resumeHeaders = header.value === "" ? [] : [["last-event-id", header.value]];
         attempts++;
         reconnections++;
-        const wait = delayMs;
+        if (parser.retryMilliseconds !== undefined) { delayMs = Number(parser.retryMilliseconds); }
+        // The subscription deadline is at most this long. Larger timers can fire immediately.
+        const wait = Math.min(delayMs, 2_147_483_647);
         await budget.wait(() => new Promise<void>(resolve => {
           const done = (): void => { clearTimeout(timer); budget.signal.removeEventListener("abort", done); resolve(); };
           const timer = setTimeout(done, wait);
