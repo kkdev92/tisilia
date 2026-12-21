@@ -10,6 +10,17 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ### Fixed
 
+- XML parsing now agrees on a single byte order mark for text and bytes. It accepts
+  leading zeros in character references and rejects unknown entity names and invalid
+  white space in declarations.
+- Reactive request previews and cache keys update when an optional parameter or
+  body member is added after the first read.
+- Binding scope checks distinguish settings that contain delimiters. A repeated
+  setting name reports an error at the second declaration.
+- Generated and interpreted clients keep codec settings named `__proto__` and
+  read only supplied parameters. TypeScript callers can omit optional properties
+  named after object methods such as `constructor`. Explorer preserves these names in form input
+  and code samples and keeps ordinary fields alongside a `kind` discriminator.
 - Explorer leaves shortcut keys to the input method while text composition is active.
 - JSON encoding rejects malformed nodes and cycles before sending a request. Repeated
   fields and arrays reject missing entries even when an inherited value exists at

@@ -67,6 +67,13 @@ public static class TsNames
     /// <summary>Property name as it appears in generated interfaces: quoted when not an identifier.</summary>
     public static string PropertyKey(string name) => IsIdentifier(name) && !IsReserved(name) ? name : Quote(name);
 
+    // An omitted member of an object literal still has the inherited type in lib.es5.d.ts.
+    // Only these optional names need it. Encoders read own members and validate their values.
+    internal static string InheritedType(string name, Presence presence) =>
+        presence == Presence.Optional && name is "constructor" or "toString" or "toLocaleString" or "valueOf"
+            or "hasOwnProperty" or "isPrototypeOf" or "propertyIsEnumerable"
+            ? $" | globalThis.Object[{Quote(name)}]" : "";
+
     /// <summary>
     /// A key of an object literal the generated code builds (enum member consts): <c>__proto__</c> — bare or quoted — sets the prototype
     /// of a literal instead of creating a property (ECMA-262 §B.3.1), so it is written as a computed key.

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { computed, reactive } from "vue";
 import { parseJson, type ContractOperation } from "@kkdev92/tisilia-runtime";
 import { credentialShapes } from "../src/auth.js";
 import { apiBaseOf, buildArgs, copyToClipboard, describeValue, execute, executionStatus, filterOperations, loadExplorer, prettyWire, preview, redactHeaders, redactTree, responseOf, summarize, type ExplorerModel } from "../src/explorer.js";
@@ -8,6 +9,22 @@ import { FormSchema, toFormJson } from "../src/forms.js";
 import { curlSnippet, fetchSnippet } from "../src/snippets.js";
 
 const snippetOptions = { apiId: "sample-api", operationId: "users.put", baseUrl: "http://api.test", credentials: [], reveal: false } as const;
+
+it("omits absent parameters and form values that share names with object properties", async () => {
+  const document = JSON.parse(contractText) as { operations: ContractOperation[] };
+  const original = document.operations.find(op => op.id === "users.put")!;
+  const id = original.parameters.find(p => p.name === "id")!;
+  document.operations = [{ ...original, parameters: [...original.parameters, { ...id, id: "extra", name: "constructor", location: "query", presence: "optional" }],
+    requestBody: { kind: "form", mediaType: "multipart/form-data", presence: "required", fields: [
+      { name: "__proto__", kind: "value", use: id.use, presence: "optional", repeated: false },
+      { name: "toString", kind: "file", presence: "optional", repeated: true },
+    ] } }];
+  const model = await load(JSON.stringify(document));
+  const parameters = { id: "550e8400-e29b-41d4-a716-446655440000" };
+  const built = buildArgs(model, model.operations[0]!, { parameters, body: "", formValues: {}, formFiles: {} });
+  expect(built.errors).toEqual([]);
+  expect(built.args).toEqual({ id: parameters.id, body: {} });
+});
 
 it("builds exact form values and file parts using the public request-input codecs", async () => {
   const document = JSON.parse(contractText) as { operations: ContractOperation[]; types: { id: string; shape: { kind: string; primitiveId?: string } }[]; codecs: { id: string; typeId: string }[] };
@@ -21,6 +38,13 @@ it("builds exact form values and file parts using the public request-input codec
   ] } }];
   const model = await load(JSON.stringify(document)); const op = model.operations[0]!;
   const parameters = { id: "550e8400-e29b-41d4-a716-446655440000" };
+  const formValues = reactive<Record<string, string>>({});
+  const previewErrors = computed(() => buildArgs(model, op, { parameters, body: "", formValues }).errors);
+  expect(previewErrors.value).toContainEqual({ path: "/body/id", message: "required", code: "required" });
+  formValues["id"] = "123";
+  expect(previewErrors.value).toEqual([]);
+  delete formValues["id"];
+  expect(previewErrors.value).toContainEqual({ path: "/body/id", message: "required", code: "required" });
   const built = buildArgs(model, op, { parameters, body: "", formValues: { id: "9007199254740993" }, formFiles: { files: [{ fileName: "sample.bin", bytes: new Uint8Array([0, 255]) }] } });
   expect(built.errors).toEqual([]);
   expect((built.args["body"] as { id: bigint }).id).toBe(9007199254740993n);

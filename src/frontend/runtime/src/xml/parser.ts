@@ -38,7 +38,8 @@ let cachedDecoder: TextDecoder | undefined;
 
 /** Parses a UTF-8 document (strict decoding; a byte order mark is allowed, as XML allows it). */
 export function parseXmlBytes(bytes: Uint8Array, options: XmlParseOptions = {}): XmlElement {
-  cachedDecoder ??= new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+  // Leave the signature for document() so both entry points consume it exactly once.
+  cachedDecoder ??= new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let text: string;
   try {
     text = cachedDecoder.decode(bytes);
@@ -118,7 +119,8 @@ class Parser {
       throw new XmlParseError("unexpected-end", this.pos, "unterminated XML declaration");
     }
     const body = this.text.slice(this.pos + 5, end);
-    const pattern = /^\s+version\s*=\s*(?:"1\.0"|'1\.0')(?:\s+encoding\s*=\s*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*$/;
+    // Carriage returns were already normalized to line feeds. Only XML S is allowed here.
+    const pattern = /^[ \t\n]+version[ \t\n]*=[ \t\n]*(?:"1\.0"|'1\.0')(?:[ \t\n]+encoding[ \t\n]*=[ \t\n]*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:[ \t\n]+standalone[ \t\n]*=[ \t\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\n]*$/;
     const match = pattern.exec(body);
     if (match === null) {
       throw new XmlParseError("malformed", this.pos, "malformed XML declaration (only version 1.0 is read)");
@@ -410,7 +412,7 @@ class Parser {
   private reference(): string {
     const start = this.pos;
     const end = this.text.indexOf(";", start);
-    if (end < 0 || end - start > 16) {
+    if (end < 0) {
       throw new XmlParseError("entity", start, "unterminated reference");
     }
     const body = this.text.slice(start + 1, end);
@@ -421,14 +423,18 @@ class Parser {
       if (!(hex ? /^[0-9A-Fa-f]+$/ : /^[0-9]+$/).test(digits)) {
         throw new XmlParseError("entity", start, "malformed character reference");
       }
-      const code = parseInt(digits, hex ? 16 : 10);
+      // Leading zeros do not change the value. Bound the conversion by significant digits.
+      let first = 0;
+      while (digits[first] === "0") { first++; }
+      const code = first === digits.length ? 0
+        : digits.length - first > (hex ? 6 : 7) ? Infinity : parseInt(digits.slice(first), hex ? 16 : 10);
       // the server's reader takes any scalar value here (CheckCharacters is off); a surrogate is no character
       if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
         throw new XmlParseError("entity", start, "a character reference to no Unicode scalar value");
       }
       return String.fromCodePoint(code);
     }
-    const replacement = predefined[body];
+    const replacement = Object.hasOwn(predefined, body) ? predefined[body] : undefined;
     if (replacement === undefined) {
       throw new XmlParseError("entity", start, "only the predefined entities are read");
     }

@@ -47,6 +47,48 @@ describe("XML parser", () => {
     expect((root.children[0] as XmlElement).ns).toBe("");
   });
 
+  it("recognizes exactly the five predefined entity names in content and attributes", () => {
+    expect(parseXml("<a>&lt;&gt;&amp;&quot;&apos;</a>").children).toEqual([{ kind: "text", value: "<>&\"'" }]);
+    for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+      expect(parseError('<a b="&' + name + ';"/>')).toBe("entity");
+      expect(parseError("<a>&" + name + ";</a>")).toBe("entity");
+    }
+  });
+
+  it("reads padded character references without relaxing the scalar range", () => {
+    for (const length of [0, 12, 17, 64, 1024]) {
+      const zeros = "0".repeat(length);
+      expect(parseXml("<a>&#" + zeros + "65;&#x" + zeros + "1F600;</a>").children).toEqual([{ kind: "text", value: "A😀" }]);
+      for (const invalid of ["x110000", "xD800", "1114112", "65a", "x41g"]) {
+        expect(parseError("<a>&#" + zeros + invalid + ";</a>")).toBe("entity");
+      }
+    }
+  });
+
+  it("treats a single leading byte order mark alike in strings and UTF-8 bytes", () => {
+    for (const count of [0, 1, 2, 3]) {
+      const text = "\ufeff".repeat(count) + "<a>\ufeff</a>";
+      const bytes = new TextEncoder().encode(text);
+      if (count <= 1) {
+        expect(parseXmlBytes(bytes)).toEqual(parseXml(text));
+        expect(parseXml(text).children).toEqual([{ kind: "text", value: "\ufeff" }]);
+      } else {
+        expect(() => parseXml(text)).toThrow(XmlParseError);
+        expect(() => parseXmlBytes(bytes)).toThrow(XmlParseError);
+      }
+    }
+  });
+
+  it("accepts only XML white space in the declaration", () => {
+    const document = (space: string): string => '<?xml version' + space + '="1.0"' + space + 'encoding="UTF-8"' + space + 'standalone="yes"' + space + '?><a/>';
+    for (const space of [" ", "\t", "\r", "\n", "\r\n"]) {
+      expect(parseXml(document(space)).local).toBe("a");
+    }
+    for (const space of ["\u000b", "\f", "\u00a0", "\u2000", "\ufeff"]) {
+      expect(parseError(document(space))).toBe("malformed");
+    }
+  });
+
   it("refuses what the server's formatters never write", () => {
     expect(parseError("<!DOCTYPE a><a/>")).toBe("doctype");
     expect(parseError("<a><?pi x?></a>")).toBe("processing-instruction");

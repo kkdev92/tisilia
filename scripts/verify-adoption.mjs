@@ -5,6 +5,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { computed, reactive } from "vue";
 import { chromium, firefox, webkit } from "@playwright/test";
 import { runHttpCases } from "../tests/http/adoption-cases.mjs";
 
@@ -69,7 +70,14 @@ try {
   await writeFile(resolve(out, "complex-form-snippet.ts"), complexFormSnippet);
   const dateSnippet = clientSnippet({ apiId: "adoption-api", operationId: "datetime.query", baseUrl, credentials: [], reveal: true, args: { at: { kind: "datetime-local-wire", ticks: 639263774451234567n, offsetMinutes: 540 } } }).replace("./api/index.js", "./generated/index.js");
   await writeFile(resolve(out, "datetime-snippet.ts"), dateSnippet);
-  await writeFile(resolve(out, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true, skipLibCheck: true, noEmit: true }, include: ["generated/**/*.ts", "upload-snippet.ts", "form-snippet.ts", "complex-form-snippet.ts", "datetime-snippet.ts"] }));
+  await writeFile(resolve(out, "query-snippet.ts"), `
+    import type { QueryRepeatedArgs } from "./generated/operations/index.js";
+    const omitted: QueryRepeatedArgs = { tag: ["sample"] };
+    const present: QueryRepeatedArgs = { tag: ["sample"], constructor: 3 };
+    type Check<T extends false> = T;
+    type RejectText = Check<{ tag: string[]; constructor: string } extends QueryRepeatedArgs ? true : false>;
+  `);
+  await writeFile(resolve(out, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true, skipLibCheck: true, noEmit: true }, include: ["generated/**/*.ts", "upload-snippet.ts", "form-snippet.ts", "complex-form-snippet.ts", "datetime-snippet.ts", "query-snippet.ts"] }));
   const checked = await processRun(process.execPath, [resolve(root, "node_modules/typescript/bin/tsc"), "-p", resolve(out, "tsconfig.json")]);
   assert.equal(checked.code, 0, checked.stdout + checked.stderr);
   await bundle("artifacts/adoption-compatibility/generated/index.ts", "generated.mjs");
@@ -82,6 +90,35 @@ try {
   assert.equal(operations.size, 60);
   assert(operations.has("json.field"));
   assert(operations.has("query.repeated"));
+  for (const source of [operations, interpreted.operations]) {
+    const repeated = source.get("query.repeated");
+    const query = args => runtime.prepareRequest(repeated, args, { baseUrl }).url.searchParams;
+    assert.deepEqual([...query({ tag: ["one", "two"] })], [["tag", "one"], ["tag", "two"]]);
+    assert.equal(query({ tag: ["one"], constructor: 3 }).get("constructor"), "3");
+    for (const invalid of ["wrong", Object]) {
+      assert.throws(() => query({ tag: ["one"], constructor: invalid }), { code: "type-mismatch", path: "/constructor" });
+    }
+    // Re-evaluate the same request when an initially absent member is added and removed.
+    for (const [id, initial, field, value] of [
+      ["query.repeated", {}, "tag", ["one"]],
+      ["forms.values", { body: { value: "abc", id: 1n, amount: runtime.decimalFromString("1.00") } }, "tags", [1]],
+      ["json.field", { body: {} }, "item", runtime.parseJson("42")],
+    ]) {
+      const args = reactive(initial);
+      const target = args.body ?? args;
+      const encode = () => {
+        const request = runtime.prepareRequest(source.get(id), args, { baseUrl });
+        return request.url.href + "|" + request.bodyText;
+      };
+      const cached = computed(encode);
+      const empty = cached.value;
+      target[field] = value;
+      assert.notEqual(encode(), empty, id);
+      assert.equal(cached.value, encode(), id);
+      delete target[field];
+      assert.equal(cached.value, empty, id);
+    }
+  }
   await start("valid", 4178); await start("before", 4180);
   for (const path of ["/v1/optional", "/v1/default", "/v1/stars/a//b/", "/v1/file", "/v1/async", "/v1/auth", "/v1/sse", "/v1/preserve"]) {
     const before = await fetch("http://127.0.0.1:4180/base" + path, { redirect: "manual" });
@@ -226,7 +263,10 @@ try {
         await page.goto(baseUrl + "/__tisilia/index.html#/op/query.repeated");
         const repeated = page.locator('[id="operation-query.repeated"]');
         const addTag = repeated.getByRole("button", { name: "Add", exact: true });
-        const tags = repeated.locator(".control-row input");
+        const removeTag = repeated.getByRole("button", { name: "Remove this item", exact: true });
+        const tags = repeated.locator(".control-row").filter({ has: page.getByRole("button", { name: "Remove this item", exact: true }) }).locator("input");
+        const count = repeated.locator('[id="param-query.repeated-constructor"]');
+        assert.equal(await count.inputValue(), "");
         await addTag.click();
         assert.equal(await tags.count(), 1);
         await tags.first().fill("one");
@@ -234,8 +274,9 @@ try {
         await tags.last().fill("two");
         const tagRequest = page.waitForRequest(request => request.url().includes("/repeated?"));
         await repeated.getByRole("button", { name: "Execute", exact: true }).click();
-        assert.deepEqual(new URL((await tagRequest).url()).searchParams.getAll("tag"), ["one", "two"]);
-        const removeTag = repeated.getByRole("button", { name: "Remove this item", exact: true });
+        const params = new URL((await tagRequest).url()).searchParams;
+        assert.deepEqual(params.getAll("tag"), ["one", "two"]);
+        assert.equal(params.has("constructor"), false);
         await removeTag.first().click();
         assert.equal(await tags.first().inputValue(), "two");
         await removeTag.first().click();

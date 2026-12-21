@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createContractRegistry, type ContractDocument } from "../src/contract/interpreter.js";
-import { createCodecContext } from "../src/codec/abi.js";
+import { createCodecContext, type CodecContext } from "../src/codec/abi.js";
 import { parseJson } from "../src/json/parser.js";
 import { writeJson } from "../src/json/writer.js";
 import { formatDecimal, type Decimal } from "../src/primitives/decimal.js";
@@ -16,6 +16,28 @@ const document = JSON.parse(readFileSync(contractPath, "utf8")) as ContractDocum
 const modules = new Map<string, Readonly<Record<string, unknown>>>([["demo.money", money as unknown as Readonly<Record<string, unknown>>]]);
 
 describe("contract interpreter (the same registry/codecs as the generated client)", () => {
+  it("passes every non-secret setting to the paired codec, including object property names", () => {
+    const context = Object.getOwnPropertyNames(Object.prototype).map(name => ({ name, value: "value-" + name, confidential: false }));
+    const bindings = document.bindings.map(b => b.id === "demo.Money.converter" ? { ...b, context } : b);
+    const moneyValidate = { validateDomain: (_value: unknown, ctx: CodecContext) => ctx.context };
+    const overrides = new Map([["demo.money", { ...money, moneyValidate }]]);
+    const { registry } = createContractRegistry({ ...document, bindings }, { modules: overrides });
+    const actual = registry.get("demo.Money.codec").validateDomain(null, createCodecContext());
+    expect(actual).toEqual(new Map(context.map(e => [e.name, e.value])));
+  });
+
+  it("omits absent optional parameters even when their name is inherited", () => {
+    for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+      const operations = document.operations.map(o => o.id !== "users.tags" ? o : {
+        ...o, parameters: o.parameters.map(p => p.name !== "limit" ? p : { ...p, name }),
+      });
+      const op = createContractRegistry({ ...document, operations }, { modules }).operations.get("users.tags")!;
+      const args = { id: guid("550e8400-e29b-41d4-a716-446655440000") };
+      expect(prepareRequest(op, args, { baseUrl: "http://api.test" }).queryEntries).toEqual([]);
+      expect(prepareRequest(op, { ...args, [name]: 2 }, { baseUrl: "http://api.test" }).queryEntries).toEqual([{ name, value: "2" }]);
+    }
+  });
+
   it("decodes the example contract's response wire with precise int64, decimal scale and 100 ns ticks", () => {
     const { registry, operations } = createContractRegistry(document, { modules });
     const codec = registry.get<{ id: string; revision: bigint; nickname: string | null; balance: { amount: Decimal; currency: string }; createdAt: { ticks: bigint; offsetMinutes: number } }>("sample-api.Tisilia.Samples.MinimalApi.UserResponse.response.codec");

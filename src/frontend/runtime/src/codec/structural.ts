@@ -121,7 +121,8 @@ export function objectCodec<T extends object>(d: ObjectCodecDescriptor): Codec<T
   };
   const fill = (source: Record<string, unknown>, out: Record<string, unknown>, ctx: CodecContext): void => {
     for (const p of props) {
-      const has = Object.prototype.hasOwnProperty.call(source, p.name);
+      // A reactive consumer tracks the presence of an optional field before it is added.
+      const has = p.name in source && Object.hasOwn(source, p.name);
       if (!has) {
         if (p.presence === "required") {
           throw new CodecError("missing-required", ctx.child(p.name).path, `required property '${p.name}' is missing`, d.id);
@@ -141,7 +142,7 @@ export function objectCodec<T extends object>(d: ObjectCodecDescriptor): Codec<T
       }
       out[p.name] = resolve(p.codec).validateDomain(v, ctx.child(p.name));
     }
-    if (d.extensionProperty !== undefined && d.extension !== undefined && Object.prototype.hasOwnProperty.call(source, d.extensionProperty)) {
+    if (d.extensionProperty !== undefined && d.extension !== undefined && d.extensionProperty in source && Object.hasOwn(source, d.extensionProperty)) {
       const ext = source[d.extensionProperty];
       if (!(ext instanceof Map)) {
         throw new CodecError("type-mismatch", ctx.child(d.extensionProperty).path, "extension data must be a Map", d.id);

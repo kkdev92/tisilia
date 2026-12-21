@@ -224,6 +224,11 @@ export interface BuiltArgs {
   readonly errors: readonly InputError[];
 }
 
+function supplied<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
+  // The presence check tracks the first edit of a missing field in a reactive draft.
+  return record !== undefined && key in record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 /** The kind of an error a codec or the JSON parser threw: the codec's error code, or "invalid-json". */
 function errorCode(error: unknown): string | undefined {
   return codecErrorOf(error)?.code ?? (error instanceof JsonParseError ? "invalid-json" : undefined);
@@ -241,7 +246,7 @@ export function buildArgs(model: ExplorerModel, op: ContractOperation, inputs: T
   const errors: InputError[] = [];
   const context = createCodecContext();
   for (const p of parameterInputs(model, op)) {
-    const text = inputs.parameters[p.name] ?? "";
+    const text = supplied(inputs.parameters, p.name) ?? "";
     if (text.length === 0) {
       if (p.presence === "required") {
         errors.push({ path: "/" + p.name, message: "required", code: "required" });
@@ -328,7 +333,7 @@ export function buildArgs(model: ExplorerModel, op: ContractOperation, inputs: T
         const path = ctx.path;
         const key = prefix + field.name;
         if (field.kind === "object") {
-          const marker = inputs.formValues?.[key];
+          const marker = supplied(inputs.formValues, key);
           if (marker === undefined && field.presence === "optional") { continue; }
           const count = field.repeated ? Number(marker ?? "0") : 1;
           if (!Number.isSafeInteger(count) || count < 1 || count > 1024) { errors.push({ path, message: "form collection requires 1–1024 items", code: "form-items" }); continue; }
@@ -337,28 +342,28 @@ export function buildArgs(model: ExplorerModel, op: ContractOperation, inputs: T
             : readFields(field.fields ?? [], key + ".", ctx);
         } else if (field.kind === "map") {
           // rows of a dictionary: the count at the field's key, each row's key and value text under a name no form field can have
-          const marker = inputs.formValues?.[key];
+          const marker = supplied(inputs.formValues, key);
           if (marker === undefined && field.presence === "optional") { continue; }
           const count = Number(marker ?? "0");
           if (!Number.isSafeInteger(count) || count < 1 || count > 1024) { errors.push({ path, message: "form dictionary requires 1–1024 entries", code: "form-items" }); continue; }
           const entries = new Map<unknown, unknown>();
           for (let i = 0; i < count; i++) {
-            const keyText = inputs.formValues?.[mapEntryKey(key, i, "key")] ?? "";
+            const keyText = supplied(inputs.formValues, mapEntryKey(key, i, "key")) ?? "";
             try {
               const entryKey = model.registry.registry.get(field.keyUse!.codecId).parseRequestInput!(keyText, ctx.child(keyText));
               if (entries.has(entryKey)) { errors.push({ path: ctx.child(keyText).path, message: "duplicate key", code: "duplicate-key" }); continue; }
               const codec = model.registry.registry.get(field.use!.codecId);
               if (codec.parseRequestInput === undefined) { throw new Error("form field codec has no request input"); }
-              entries.set(entryKey, codec.parseRequestInput(inputs.formValues?.[mapEntryKey(key, i, "value")] ?? "", ctx.child(keyText)));
+              entries.set(entryKey, codec.parseRequestInput(supplied(inputs.formValues, mapEntryKey(key, i, "value")) ?? "", ctx.child(keyText)));
             } catch (error) { errors.push(thrown(ctx.child(keyText).path, error)); }
           }
           body[field.name] = entries;
         } else if (field.kind === "file") {
-          const files = inputs.formFiles?.[key];
+          const files = supplied(inputs.formFiles, key);
           if (files !== undefined && files.length > 0) { body[field.name] = field.repeated ? files : files[0]; }
           else if (field.presence === "required") { errors.push({ path, message: "required", code: "required" }); }
         } else {
-          const text = inputs.formValues?.[key];
+          const text = supplied(inputs.formValues, key);
           if (text === undefined) {
             if (field.presence === "required") { errors.push({ path, message: "required", code: "required" }); }
             continue;

@@ -244,7 +244,7 @@ export function xmlElementCodec<T extends object>(d: XmlElementCodecDescriptor):
         const out = createRecord();
         for (const m of members) {
           const path = ctx.child(m.property);
-          if (!Object.prototype.hasOwnProperty.call(source, m.property)) {
+          if (!(m.property in source) || !Object.hasOwn(source, m.property)) {
             if (m.presence === "required") {
               throw new CodecError("missing-required", path.path, `required property '${m.property}' is missing`, d.id);
             }

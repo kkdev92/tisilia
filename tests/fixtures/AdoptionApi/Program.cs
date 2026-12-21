@@ -81,7 +81,8 @@ void ResponseHeaders(HttpContext c)
 if (mode != "preserve")
 {
     Select(group.MapGet("/required/{id:guid}", (HttpContext c, Guid id) => Observe(c, id.ToString())), "route.required");
-    Select(group.MapGet("/repeated", (HttpContext c, [FromQuery] string[] tag) => Observe(c, string.Join(",", tag))), "query.repeated");
+    Select(group.MapGet("/repeated", (HttpContext c, [FromQuery] string[] tag, [FromQuery(Name = "constructor")] int? count) =>
+        Observe(c, string.Join(",", tag), count?.ToString(System.Globalization.CultureInfo.InvariantCulture))), "query.repeated");
     Select(group.MapGet("/optional/{id?}", (HttpContext c, string? id) => Observe(c, id)), "route.optional");
     Select(group.MapGet("/default/{page=1}", (HttpContext c, int page = 7) => Observe(c, page.ToString(System.Globalization.CultureInfo.InvariantCulture))), "route.default");
     Select(group.MapGet("/complex/{filename}.{ext?}", (HttpContext c, string filename, string? ext) => Observe(c, filename, ext)), "route.complex");

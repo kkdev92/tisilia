@@ -278,6 +278,28 @@ describe("credentials", () => {
 });
 
 describe("snippets", () => {
+  it("writes a computed key for a property named __proto__", () => {
+    const code = tsLiteral({ ["__proto__"]: "kept" }, new Set());
+    expect(code).toContain('["__proto__"]: "kept"');
+  });
+
+  it("keeps ordinary records whose kind resembles a runtime value", () => {
+    const helpers = new Set<string>();
+    for (const kind of ["null", "number", "date-only", "duration", "object", "array", "string", "boolean", "constructor", "__proto__"]) {
+      const code = tsLiteral({ kind, value: "kept", label: "extra" }, helpers);
+      expect(code).toContain('value: "kept"');
+      expect(code).toContain('label: "extra"');
+    }
+    expect(helpers.size).toBe(0);
+    expect(tsLiteral(parseJson('{"a":[true,null,"x",1.00]}'), helpers)).toContain("parseJson(");
+  });
+
+  it("does not call inherited names as date helpers", () => {
+    for (const kind of Object.getOwnPropertyNames(Object.prototype)) {
+      expect(tsLiteral({ kind, label: "item" }, new Set())).toContain('label: "item"');
+    }
+  });
+
   it("names methods and factories as the generator does", () => {
     expect(operationMethodName("users.get")).toBe("usersGet");
     expect(operationMethodName("coverage.nodes-seed")).toBe("coverageNodesSeed");
