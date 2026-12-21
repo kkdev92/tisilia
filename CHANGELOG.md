@@ -8,6 +8,22 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.9.1-alpha] - 2026-12-21
+
+This patch fixes how generated clients build routes, validate values and reuse server responses.
+It also preserves edited requests in Explorer and keeps complete events when a stream ends unexpectedly.
+
+### Compatibility
+
+The contract format, Codec ABI, portable codec DSL and conformance protocol stay at 0.1.
+Clients reject ambiguous paths and malformed inputs that could previously reach the server.
+Hydration discards incomplete or inconsistent cache entries and may send a fresh request.
+Regenerate clients with the matching CLI and runtime.
+
+### Changed
+
+- Explorer now uses Vite 8.4.4, the Vue plugin 6.1.2 and Vue 3.5.48.
+
 ### Fixed
 
 - Route construction preserves leading slashes in a root catch-all, encodes literal
@@ -861,7 +877,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.9.0-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.9.1-alpha...HEAD
+[0.9.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.1-alpha
 [0.9.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.0-alpha
 [0.8.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.8.0-alpha
 [0.7.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.7.1-alpha
