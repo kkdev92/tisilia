@@ -1,4 +1,4 @@
-import type { JsonValue } from "../json/ast.js";
+import { inspectJson, type JsonValue } from "../json/ast.js";
 import { parseJson } from "../json/parser.js";
 import { numberText, type Codec, type CodecContext } from "./abi.js";
 import { CodecError } from "./errors.js";
@@ -26,6 +26,7 @@ import {
   parseDateTimeUtc,
   parseDuration,
   parseTimeOnly,
+  ticksPerMinute,
   validateDateOnly,
   validateDateTimeLocalWire,
   validateDateTimeOffset,
@@ -226,20 +227,10 @@ export function scalarCodec<T = unknown>(name: ScalarName, options: ScalarOption
       return {
         ...base,
         ownsNullToken: true,
-        validateDomain: (v, ctx) => {
-          if (!isJsonValue(v)) {
-            throw new CodecError("type-mismatch", ctx.path, "lossless JsonValue required");
-          }
-          return v;
-        },
-        encodeRequest: (v, ctx) => {
-          if (!isJsonValue(v)) {
-            throw new CodecError("type-mismatch", ctx.path, "lossless JsonValue required");
-          }
-          return v;
-        },
-        decodeResponse: (w) => w,
-        parseRequestInput: (input, ctx) => (typeof input === "string" ? parseJson(input, { limits: ctx.limits, checkpoint: ctx.checkpoint }) : input),
+        validateDomain: validateJsonValue,
+        encodeRequest: validateJsonValue,
+        decodeResponse: validateJsonValue,
+        parseRequestInput: (input, ctx) => (typeof input === "string" ? parseJson(input, { limits: ctx.limits, checkpoint: ctx.checkpoint }) : validateJsonValue(input, ctx)),
       } as Codec<JsonValue> as Codec<T, T>;
     case "int8":
     case "uint8":
@@ -293,7 +284,13 @@ export function scalarCodec<T = unknown>(name: ScalarName, options: ScalarOption
       } as Codec<DateTimeLocalWire> as Codec<T, T>;
     }
     case "datetime-offset":
-      return stringScalar<DateTimeOffset>(base, validateDateTimeOffset, parseDateTimeOffset, formatDateTimeOffset) as Codec<DateTimeOffset> as Codec<T, T>;
+      return {
+        ...stringScalar<DateTimeOffset>(base, validateDateTimeOffset, parseDateTimeOffset, formatDateTimeOffset),
+        keyIdentity: (v, ctx) => {
+          const d = validateDateTimeOffset(v, ctx.path);
+          return (d.ticks - BigInt(d.offsetMinutes) * ticksPerMinute).toString();
+        },
+      } as Codec<DateTimeOffset> as Codec<T, T>;
     case "duration":
       return stringScalar<Duration>(base, validateDuration, parseDuration, formatDuration) as Codec<Duration> as Codec<T, T>;
   }
@@ -314,12 +311,13 @@ function numberSuffix(name: ScalarName, numbers: NumberProfile): string {
   return "." + (r ? "r" : "") + (w ? "w" : "") + (n ? "n" : "");
 }
 
-function isJsonValue(v: unknown): v is JsonValue {
-  if (typeof v !== "object" || v === null) {
-    return false;
+function validateJsonValue(value: unknown, ctx: CodecContext): JsonValue {
+  const tree = inspectJson(value);
+  if ("invalid" in tree) {
+    for (const segment of tree.invalid) ctx = ctx.child(segment);
+    throw new CodecError("type-mismatch", ctx.path, "lossless JsonValue required");
   }
-  const kind = (v as { kind?: unknown }).kind;
-  return kind === "null" || kind === "boolean" || kind === "string" || kind === "number" || kind === "array" || kind === "object";
+  return value as JsonValue;
 }
 
 function stringScalar<T>(base: { id: string; typeId: string }, validate: (v: unknown, path: string) => T, parse: (s: string, path: string) => T, format: (v: T) => string): Codec<T, T> {
@@ -357,12 +355,18 @@ function integerCodec(name: IntegerScalarName, base: { id: string; typeId: strin
       }
       throw new CodecError("type-mismatch", ctx.path, `${name} requires a JSON ${numbers.writeAsString ? "string" : "number"} but found ${w.kind}`);
     },
-    // Dictionary keys use the parser of the CLR type: leading zeros and '+' are accepted on read, canonical digits are written
+    // All integer keys allow leading zeros. Only signed CLR types accept a sign.
     encodeKey: (v, ctx) => {
       const value = validate(v, ctx.path);
       return typeof value === "bigint" ? formatInteger(value) : String(value);
     },
-    decodeKey: (s, ctx) => toDomain(parseIntegerString(name, numberText(s, ctx), ctx.path)),
+    decodeKey: (s, ctx) => {
+      const text = numberText(s, ctx);
+      if (integerRanges[name][0] === 0n && /^[+-]/.test(text)) {
+        throw new CodecError("grammar", ctx.path, `${name} keys must be unsigned digits`);
+      }
+      return toDomain(parseIntegerString(name, text, ctx.path));
+    },
     parseRequestInput: (input, ctx) => {
       if (typeof input === "string") {
         return toDomain(parseIntegerString(name, input.trim(), ctx.path));
@@ -376,6 +380,11 @@ function integerCodec(name: IntegerScalarName, base: { id: string; typeId: strin
       throw new CodecError("type-mismatch", ctx.path, `${name} input must be a number`);
     },
   };
+}
+
+/** Property names go through the .NET quoted number reader, which accepts .5 and 1. as well as 0.5 and 1.0. */
+function fractionalKey(text: string, ctx: CodecContext): string {
+  return numberText(text, ctx).replace(/^[+-]?(?=\.\d)/, "$&0").replace(/^([+-]?\d+)\.(?=[eE]|$)/, "$1");
 }
 
 function decimalCodec(base: { id: string; typeId: string }, numbers: NumberProfile): Codec<Decimal> {
@@ -393,11 +402,15 @@ function decimalCodec(base: { id: string; typeId: string }, numbers: NumberProfi
       throw new CodecError("type-mismatch", ctx.path, `decimal requires a JSON ${numbers.writeAsString ? "string" : "number"} but found ${w.kind}`);
     },
     encodeKey: (v, ctx) => formatDecimal(validateDecimal(v, ctx.path)),
-    decodeKey: (s, ctx) => parseDecimalLexeme(numberText(s, ctx).replace(/^\+/, ""), ctx.path),
+    keyIdentity: (v, ctx) => {
+      const value = validateDecimal(v, ctx.path);
+      const text = formatDecimal(value);
+      return value.scale === 0 ? text : text.replace(/0+$/, "").replace(/\.$/, "");
+    },
+    decodeKey: (s, ctx) => parseDecimalLexeme(fractionalKey(s, ctx), ctx.path),
     parseRequestInput: (input, ctx) => {
       if (typeof input === "string") {
-        const t = input.trim();
-        return parseDecimalLexeme(t.startsWith("+") ? t.slice(1) : t, ctx.path);
+        return parseDecimalLexeme(input.trim(), ctx.path);
       }
       if (input.kind === "number") {
         return parseDecimalLexeme(input.text, ctx.path);
@@ -425,6 +438,13 @@ function floatCodec(name: "float32" | "float64", base: { id: string; typeId: str
       throw new CodecError("range", path, `${name} must be finite unless the profile allows named floating-point literals`);
     }
     return v;
+  };
+  const encodeKey = (v: number, ctx: CodecContext): string => {
+    const value = validate(v, ctx.path);
+    if (!Number.isFinite(value)) {
+      throw new CodecError("range", ctx.path, "non-finite keys are not supported");
+    }
+    return format(value, ctx.path);
   };
   const named = (s: string, path: string): number => {
     switch (s) {
@@ -462,21 +482,16 @@ function floatCodec(name: "float32" | "float64", base: { id: string; typeId: str
       }
       throw new CodecError("type-mismatch", ctx.path, `${name} requires a JSON number but found ${w.kind}`);
     },
-    encodeKey: (v, ctx) => {
-      const value = validate(v, ctx.path);
-      if (!Number.isFinite(value)) {
-        throw new CodecError("range", ctx.path, "non-finite keys are not supported");
-      }
-      return format(value, ctx.path);
-    },
-    decodeKey: (s, ctx) => parse(numberText(s, ctx).replace(/^\+/, ""), ctx.path),
+    encodeKey,
+    keyIdentity: (v, ctx) => v === 0 ? "0" : encodeKey(v, ctx),
+    decodeKey: (s, ctx) => parse(fractionalKey(s, ctx), ctx.path),
     parseRequestInput: (input, ctx) => {
       if (typeof input === "string") {
         const t = input.trim();
         if (numbers.namedLiterals && (t === "NaN" || t === "Infinity" || t === "-Infinity")) {
           return named(t, ctx.path);
         }
-        return parse(t.startsWith("+") ? t.slice(1) : t, ctx.path);
+        return parse(t, ctx.path);
       }
       if (input.kind === "number") {
         return parse(input.text, ctx.path);

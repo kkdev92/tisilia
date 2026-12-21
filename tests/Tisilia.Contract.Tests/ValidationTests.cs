@@ -7,6 +7,19 @@ namespace Tisilia.Contract.Tests;
 
 public class ValidationTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData("-9223372036854775808", false)]
+    [InlineData("-9007199254740992", false)]
+    [InlineData("-9007199254740991", true)]
+    [InlineData("9007199254740991", true)]
+    [InlineData("9007199254740992", false)]
+    public void Control_number_boundaries_are_diagnosed_without_overflow(string number, bool valid)
+    {
+        var bag = new DiagnosticBag();
+        TisiliaSchemas.ParseStrict("{\"n\":" + number + "}", bag);
+        Assert.Equal(!valid, bag.Items.Any(d => d.Code == TisiliaCodes.UnsafeControlNumber));
+    }
+
     private static (LoadedContract? Loaded, DiagnosticBag Diagnostics) Load(JsonObject root)
     {
         var bag = new DiagnosticBag();

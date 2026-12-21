@@ -54,21 +54,9 @@ export function splitDecimalLexeme(text: string): DecimalLexeme | undefined {
   const expPart = m[4];
   let exp10 = fracPart.length === 0 ? 0 : -fracPart.length;
   if (expPart !== undefined) {
-    if (expPart.replace(/^[+-]/, "").length > 9) {
-      // an exponent this large cannot describe a representable float or decimal; treat as out of range
-      return {
-        negative,
-        digits: -1n,
-        digitCount: 0,
-        trailingZeros: 0,
-        exp10: expPart.startsWith("-") ? -1_000_000_000 : 1_000_000_000,
-        fractionDigits: fracPart.length,
-        hasFraction: fracPart.length > 0,
-        hasExponent: true,
-        integerPartHasLeadingZero: intPart.length > 1 && intPart.startsWith("0"),
-      };
-    }
-    exp10 += Number.parseInt(expPart, 10);
+    // Leading zeros add no magnitude. Saturate far outside the supported range while retaining the
+    // significand: zero stays zero at any exponent, including exponents too large for Number.
+    exp10 += Math.max(-1_000_000_000, Math.min(1_000_000_000, Number(expPart)));
   }
   const all = (intPart + fracPart).replace(/^0+/, "");
   const digits = all.length === 0 ? 0n : BigInt(all);

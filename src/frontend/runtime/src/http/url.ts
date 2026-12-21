@@ -139,7 +139,8 @@ export function validateBaseUrl(baseUrl: string): URL {
   if (url.username !== "" || url.password !== "") {
     throw new CodecError("unsupported", "", "baseUrl must not contain credentials");
   }
-  if (url.search !== "" || url.hash !== "") {
+  // search and hash both report "" for a present but empty component.
+  if (url.href.includes("?") || url.href.includes("#")) {
     throw new CodecError("unsupported", "", "baseUrl must not contain a query or fragment");
   }
   return url;
@@ -231,8 +232,11 @@ export function buildUrl(baseUrl: string, route: string, pathValues: ReadonlyMap
       if (part.literal.includes("?") || part.literal.includes("#")) {
         throw new CodecError("grammar", "", "route must be an absolute path template without query or fragment");
       }
-      // ASP.NET Core matches literal text against the decoded path; URL would encode the braces anyway
-      encodedPath += part.literal.replaceAll("{", "%7B").replaceAll("}", "%7D");
+      if (/[\\\u0000-\u001f\u007f]/.test(part.literal)) {
+        throw new CodecError("grammar", "", "invalid route literal");
+      }
+      // The template is decoded text. Only separators and already encoded parameters stay verbatim.
+      encodedPath += part.literal.split("/").map(encodeQueryComponent).join("/");
     } else {
       const value = pathValues.get(part.name);
       if (value === undefined) {
@@ -241,14 +245,18 @@ export function buildUrl(baseUrl: string, route: string, pathValues: ReadonlyMap
       encodedPath += value;
     }
   }
-  const basePath = base.pathname.endsWith("/") ? base.pathname.slice(0, -1) : base.pathname;
-  let full = basePath + encodedPath;
-  if (queryEntries.length > 0) {
-    full += "?" + queryEntries.map((e) => (e.value.length === 0 && e.name.length > 0 ? e.name : e.name + "=" + e.value)).join("&");
-  }
-  const url = new URL(full, base);
-  if (url.origin !== base.origin || (basePath !== "" && url.pathname !== basePath && !url.pathname.startsWith(basePath + "/"))) {
-    throw new CodecError("unsupported", "", "resolved URL left the allowed origin");
+  return resolveEncodedUrl(base, encodedPath, queryEntries);
+}
+
+/** Set the path on the validated origin. A root catch-all can legitimately produce a path starting with //. */
+export function resolveEncodedUrl(base: URL, encodedPath: string, queryEntries: readonly QueryEntry[]): BuiltUrl {
+  const path = base.pathname.replace(/\/$/, "") + encodedPath;
+  const query = queryEntries.map((e) => (e.value.length === 0 && e.name.length > 0 ? e.name : e.name + "=" + e.value)).join("&");
+  const url = new URL(base.href);
+  url.pathname = path;
+  if (query !== "") { url.search = "?" + query; }
+  if (url.origin !== base.origin || url.pathname !== path || url.search.slice(1) !== query) {
+    throw new CodecError("grammar", "", "URL normalization changed route or query meaning");
   }
   return { url, encodedPath: url.pathname, queryEntries };
 }

@@ -69,7 +69,7 @@ onMounted(() => void nextTick(() => first.value?.focus()));
 </script>
 
 <template>
-  <div class="overlay" @mousedown.self="emit('close')" @keydown.esc="emit('close')">
+  <div class="overlay" @mousedown.self="emit('close')" @keydown.esc="!$event.isComposing && emit('close')">
     <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="auth-title">
       <div class="dialog-head">
         <Icon name="shield" :size="18" />

@@ -157,13 +157,7 @@ static int Hash(CommandLine cli, bool json)
     var path = cli.Require("contract");
     var bag = new DiagnosticBag { File = path };
     var node = TisiliaSchemas.ParseStrict(File.ReadAllText(path), bag);
-    if (node is not JsonObject root || bag.HasErrors)
-    {
-        Output.Report(bag, json, null);
-        return ExitCodes.ConfigOrSchema;
-    }
-
-    if (!TisiliaSchemas.Instance.ValidateStructure(DocumentKind.Contract, root, bag))
+    if (node is null || bag.HasErrors || !TisiliaSchemas.Instance.ValidateStructure(DocumentKind.Contract, node, bag) || node is not JsonObject root)
     {
         Output.Report(bag, json, null);
         return ExitCodes.ConfigOrSchema;
@@ -176,10 +170,8 @@ static int Hash(CommandLine cli, bool json)
         {
             var fp = TisiliaHash.ProfileFingerprint(profile);
             fingerprints[profile["id"]!.GetValue<string>()] = fp;
-            if (cli.Flag("write"))
-            {
-                profile["fingerprint"] = fp;
-            }
+            // The preview and --write must hash the same profile fingerprints.
+            profile["fingerprint"] = fp;
         }
     }
 

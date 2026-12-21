@@ -126,13 +126,17 @@ const branch = computed(() => {
   return index < 0 ? 0 : index;
 });
 
-// free JSON (JsonElement, JsonNode): edited as text, kept as the last value that parsed
+// Free JSON (JsonElement, JsonNode): keep unfinished text in the draft instead of sending an older value.
 const jsonText = ref("");
-const jsonError = ref<string>();
+const jsonError = computed(() => props.value?.kind === "invalid-json" ? props.value.error : undefined);
 watch(
   () => props.value,
   (v) => {
     if (props.node.kind !== "json") {
+      return;
+    }
+    if (v?.kind === "invalid-json") {
+      jsonText.value = v.text;
       return;
     }
     // the user's text stays while it means the same value (their formatting, a key order); a new value from outside replaces it
@@ -141,7 +145,6 @@ watch(
     const next = v === undefined ? undefined : writeJson(sanitize(v));
     if (current !== next) {
       jsonText.value = v === undefined ? "" : prettyJson(sanitize(v));
-      jsonError.value = undefined;
     }
   },
   { immediate: true },
@@ -150,12 +153,7 @@ watch(
 function editJson(text: string): void {
   jsonText.value = text;
   const parsed = parseFormJson(text);
-  if ("error" in parsed) {
-    jsonError.value = parsed.error;
-    return;
-  }
-  jsonError.value = undefined;
-  emit("update", parsed.value);
+  emit("update", "error" in parsed ? { kind: "invalid-json", text, error: parsed.error } : parsed.value);
 }
 
 const literalText = computed(() => (props.node.kind === "literal" ? writeJson(props.node.value) : ""));

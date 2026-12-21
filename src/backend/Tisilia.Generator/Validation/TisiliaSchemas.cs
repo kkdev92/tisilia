@@ -185,7 +185,8 @@ public sealed class TisiliaSchemas
             return false;
         }
 
-        return long.TryParse(lexeme, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var v) && Math.Abs(v) <= 9007199254740991L;
+        return long.TryParse(lexeme, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var v)
+            && v is >= -9007199254740991L and <= 9007199254740991L;
     }
 
     /// <summary>Structural validation against the bundled schema for <paramref name="kind"/>. Adds one TIS1002 per violation.</summary>

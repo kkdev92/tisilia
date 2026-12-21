@@ -28,10 +28,7 @@ Write-Host "version: $Version"
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("tisilia-install-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $work | Out-Null
 Write-Host "workspace: $work"
-# A global packages folder of this run only: NuGet takes a package that is already in the global packages folder without asking any
-# source, so with the shared ~/.nuget/packages the fresh app would restore a Kkdev92.Tisilia.* package of the same version packed
-# earlier and the check would pass against stale code. Third-party packages still come from the HTTP cache or nuget.org.
-$env:NUGET_PACKAGES = Join-Path $work "nuget-packages"
+$previousPackages = $env:NUGET_PACKAGES
 
 # The entries of a .tgz, read with .NET: a `tar` found on the PATH may be GNU tar (Git for Windows), which takes "C:\…" for host:path.
 function TarballEntries([string] $path) {
@@ -62,6 +59,13 @@ try {
   } else {
     foreach ($proj in @("src/backend/Tisilia.Abstractions", "src/backend/Tisilia.Generator", "src/backend/Tisilia.AspNetCore", "src/backend/Tisilia.Explorer", "src/backend/Tisilia.Tool")) {
       Step "pack $proj" { dotnet pack $proj -c Release -o $feed -nologo -v q }
+      $assets = Join-Path $proj "obj/project.assets.json"
+      if (Test-Path -LiteralPath $assets) {
+        $folders = (Get-Content -LiteralPath $assets -Raw | ConvertFrom-Json -AsHashtable).packageFolders.Keys
+        if ($folders -contains (Join-Path $work "nuget-packages")) {
+          throw "Packing $proj left the project dependent on a temporary consumer package folder"
+        }
+      }
     }
   }
   foreach ($id in @("Kkdev92.Tisilia.Abstractions", "Kkdev92.Tisilia.Generator", "Kkdev92.Tisilia.AspNetCore", "Kkdev92.Tisilia.Explorer", "Kkdev92.Tisilia.Tool")) {
@@ -95,6 +99,9 @@ try {
   }
 
   # ---------------------------------------------------------------- a fresh ASP.NET Core app that only knows the packages
+  # Isolate only the consumer: NuGet may otherwise reuse a cached package of the same version.
+  # Packing the repository with this folder would leave its restore files pointing into a deleted workspace.
+  $env:NUGET_PACKAGES = Join-Path $work "nuget-packages"
   $app = Join-Path $work "app"
   Step "dotnet new web" { dotnet new web -o $app --no-restore }
   @"
@@ -120,14 +127,24 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins("http://127.
 var app = builder.Build();
 app.UseCors();
 var downloads = 0;
-app.MapGet("/test-counts", () => new { downloads });
+var forwarded = 0;
+app.MapGet("/test-counts", () => new { downloads, forwarded });
 app.MapGet("/ping/{id:guid}", (Guid id) => new Pong(id, 9007199254740993L, new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.FromHours(9))))
     .WithTisiliaOperation("ping.get", "ping");
 app.MapGet("/optional/{id?}", (string? id) => new { value = id }).WithTisiliaOperation("route.optional");
 app.MapGet("/default/{page=1}", (int page) => new { value = page }).WithTisiliaOperation("route.default");
 app.MapGet("/files/{**path}", (string? path) => new { value = path }).WithTisiliaOperation("route.files");
-app.MapGet("/download", () => { Interlocked.Increment(ref downloads); return Results.File(new byte[] { 0, 255, 1, 195, 40 }, "application/pdf", "packed.pdf"); })
-    .Produces<FileContentResult>(200, "application/pdf").WithTisiliaOperation("file.get");
+app.MapGet("/{**path}", (string? path) => new { value = path }).WithTisiliaOperation("route.root");
+app.MapGet("/download", (HttpContext context) =>
+{
+    Interlocked.Increment(ref downloads);
+    if (context.Request.Headers.AcceptLanguage.ToString().Contains("fr-CA", StringComparison.Ordinal))
+    {
+        Interlocked.Increment(ref forwarded);
+    }
+    return Results.File(new byte[] { 0, 255, 1, 195, 40 }, "application/pdf", "packed.pdf");
+})
+    .Produces<FileContentResult>(200, "application/pdf").WithTisiliaRequestHeaders("Accept-Language").WithTisiliaOperation("file.get");
 // no response metadata: the package's source generator reads the responses from the handler
 app.MapGet("/pong/{id:guid}", (Guid id) => id == Guid.Empty ? Results.NotFound() : Results.Ok(new Pong(id, 1, DateTimeOffset.UnixEpoch)))
     .WithTisiliaOperation("pong.inferred");
@@ -294,6 +311,10 @@ const page = await client.routeDefault();
 if (page.kind !== "response" || page.data.value !== 1) throw new Error("packed route default failed");
 const path = await client.routeFiles({ path: "a/日本😀/%2e" });
 if (path.kind !== "response" || path.data.value !== "a/日本😀/%2e") throw new Error("packed catch-all failed");
+for (const value of ["/a", "/", "//é/%41", "/a//b/"]) {
+  const root = await client.routeRoot({ path: value });
+  if (root.kind !== "response" || root.data.value !== value) throw new Error("packed root catch-all failed");
+}
 const file = await client.fileGet();
 if (file.kind !== "response" || JSON.stringify([...file.data.bytes]) !== "[0,255,1,195,40]" || file.data.suggestedFileName !== "packed.pdf") throw new Error("packed file failed");
 console.log("packed P0 optional/default/catch-all/file passed");
@@ -358,6 +379,7 @@ console.log("packed P0 optional/default/catch-all/file passed");
 
   Write-Host "clean install check passed ($work)"
 } finally {
+  $env:NUGET_PACKAGES = $previousPackages
   if (-not $KeepWorkspace) {
     $resolvedWork = [IO.Path]::GetFullPath($work)
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar

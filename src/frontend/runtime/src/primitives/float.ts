@@ -75,10 +75,6 @@ function parseFloatLexemeCore(text: string, path: string, format: BinaryFormat, 
   if (parts === undefined) {
     throw new CodecError("grammar", path, `invalid ${name} lexeme`);
   }
-  if (parts.digits < 0n) {
-    // absurd exponent: either overflow or underflow to zero
-    return parts.exp10 > 0 ? { value: parts.negative ? -Infinity : Infinity, overflow: true } : { value: parts.negative ? -0 : 0, overflow: false };
-  }
   if (parts.digits === 0n) {
     return { value: parts.negative ? -0 : 0, overflow: false };
   }
@@ -115,11 +111,9 @@ export function isFloat32Value(value: number): boolean {
   return Number.isFinite(value) && Math.fround(value) === value;
 }
 
-/**
- * Shortest decimal lexeme that decodes (under exact rounding) to the same float32 value. `toPrecision` yields the
- * correctly rounded decimal expansion of the exact binary value, so increasing precision until round-trip is the
- * shortest representation (the same idea as Ryu, verified by exact re-parsing rather than by Math.fround).
- */
+const fiveTo149 = 5n ** 149n;
+
+/** Shortest decimal lexeme that rounds back to the same float32, choosing the nearest and breaking ties to even. */
 export function formatFloat32(value: number, path = ""): string {
   if (!Number.isFinite(value)) {
     throw new CodecError("range", path, "float32 canonical writer only writes finite values");
@@ -130,12 +124,26 @@ export function formatFloat32(value: number, path = ""): string {
   if (value === 0) {
     return Object.is(value, -0) ? "-0" : "0";
   }
+  // Every binary32 is an integer multiple of 2^-149. Scaling by 2^149 is exact in binary64,
+  // so this is the exact decimal coefficient at scale 149, including for subnormals.
+  const magnitude = Math.abs(value);
+  const scaled = BigInt(magnitude * 2 ** 149) * fiveTo149;
+  const length = scaled.toString().length;
   for (let precision = 1; precision <= 9; precision++) {
-    const candidate = normalizeExponent(value.toPrecision(precision));
-    // a short candidate near the top of the range may round past the largest finite value; that is not the answer
-    const parsed = parseFloatLexemeCore(candidate, path, binary32, "float32");
-    if (!parsed.overflow && Object.is(parsed.value, value)) {
-      return candidate;
+    const divisor = pow10(length - precision);
+    const lower = scaled / divisor;
+    const twiceRemainder = (scaled % divisor) * 2n;
+    const up = twiceRemainder > divisor || (twiceRemainder === divisor && lower % 2n !== 0n);
+    const exp10 = length - precision - 149;
+    // At powers of two the rounding interval is asymmetric. The farther decimal may be the
+    // only one that rounds back at this precision.
+    for (const digits of up ? [lower + 1n, lower] : [lower, lower + 1n]) {
+      const parsed = roundToBinary(digits, exp10, false, binary32);
+      if (!parsed.overflow && parsed.value === magnitude) {
+        // Only render the already chosen digits here. toPrecision alone rounds decimal ties up.
+        const text = Number(`${digits}e${exp10}`).toPrecision(precision);
+        return (value < 0 ? "-" : "") + normalizeExponent(text);
+      }
     }
   }
   throw new CodecError("range", path, "float32 could not be formatted");

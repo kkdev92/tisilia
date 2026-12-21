@@ -468,7 +468,7 @@ public sealed partial class SemanticValidator
 
     private void CheckBindings()
     {
-        var claims = new Dictionary<string, string>(StringComparer.Ordinal);
+        var claims = new Dictionary<Binding, string>(BindingScopeComparer.Instance);
         for (var i = 0; i < _doc.Bindings.Count; i++)
         {
             var b = _doc.Bindings[i];
@@ -488,8 +488,15 @@ public sealed partial class SemanticValidator
                 }
             }
 
+            var names = new HashSet<string>(StringComparer.Ordinal);
             for (var j = 0; j < b.Context.Count; j++)
             {
+                if (!names.Add(b.Context[j].Name))
+                {
+                    Error(TisiliaCodes.BindingScopeClaim, "SV24", JsonPointer.Append(JsonPointer.Append(JsonPointer.Append(bp, "context"), j), "name"),
+                        $"binding '{b.Id}' declares the same context name twice; give each setting a unique name", [b.Id]);
+                }
+
                 if (b.Context[j].Confidential)
                 {
                     Error(TisiliaCodes.SecretExposure, "SV24", JsonPointer.Append(JsonPointer.Append(JsonPointer.Append(bp, "context"), j), "confidential"),
@@ -498,21 +505,12 @@ public sealed partial class SemanticValidator
             }
 
             // SV24: the same (kind, implementation, settings, context) claimed twice is an ambiguous scope claim.
-            var claimKey = Enum(b.Kind) + "|" + ImplKey(b.Implementation) + "|" + b.SettingsDigest + "|" +
-                           string.Join("&", b.Context.OrderBy(c => c.Name, StringComparer.Ordinal).Select(c => c.Name + "=" + c.Value));
-            if (!claims.TryAdd(claimKey, b.Id))
+            if (!claims.TryAdd(b, b.Id))
             {
-                Error(TisiliaCodes.BindingScopeClaim, "SV24", bp, $"binding '{b.Id}' claims the same scope as '{claims[claimKey]}' (same kind, implementation, settings and context)", [b.Id, claims[claimKey]]);
+                Error(TisiliaCodes.BindingScopeClaim, "SV24", bp, $"binding '{b.Id}' claims the same scope as '{claims[b]}' (same kind, implementation, settings and context)", [b.Id, claims[b]]);
             }
         }
     }
-
-    private static string ImplKey(Impl impl) => impl switch
-    {
-        BuiltinImpl b => "builtin:" + b.Id,
-        ModuleImpl m => "module:" + m.ModuleId + "#" + m.ExportName,
-        _ => "?",
-    };
 
     // ---------------------------------------------------------------- hashes (SV43)
 

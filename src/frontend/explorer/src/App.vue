@@ -45,6 +45,7 @@ function toggleGroup(tag: string): void {
 
 /** Enter opens the first operation shown; Escape clears the search (and leaves it on a second press). */
 function onSearchKey(event: KeyboardEvent): void {
+  if (event.isComposing) return;
   if (event.key === "Enter") {
     const first = groups.value[0]?.ops[0];
     if (first !== undefined) {
@@ -66,6 +67,7 @@ function typing(target: EventTarget | null): boolean {
 }
 
 function onKey(event: KeyboardEvent): void {
+  if (event.isComposing) return;
   if (event.key === "/" && !typing(event.target) && !store.authOpen) {
     event.preventDefault();
     searchInput.value?.focus();

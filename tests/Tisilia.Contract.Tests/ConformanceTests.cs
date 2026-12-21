@@ -235,6 +235,35 @@ public class ConformanceTests
     }
 
     [Fact]
+    public void A_passed_verdict_needs_at_least_one_pass_per_required_category()
+    {
+        var (index, _) = Sample();
+        var (node, evidence) = SyntheticEvidence(index, ContractClosure.Compute(index, ["users.get"]));
+        var minimum = evidence.RequiredTests.Distinct(StringComparer.Ordinal).Count();
+        Assert.True(minimum > 1);
+        var path = Path.Combine(Path.GetTempPath(), "tisilia-evidence-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            EvidenceValidator.Checked WithPasses(int passes)
+            {
+                node["counts"]!["passed"] = passes;
+                File.WriteAllText(path, node.ToJsonString(TisiliaJson.IndentedOptions));
+                return EvidenceValidator.Check(path, index, new HashSet<string> { "ci" }, new DiagnosticBag());
+            }
+
+            Assert.True(WithPasses(minimum).Valid);
+            var shortfall = WithPasses(minimum - 1);
+            Assert.False(shortfall.Valid);
+            Assert.Contains(EvidenceValidator.ReasonMissingRequiredTests, shortfall.ReasonCodes);
+            Assert.Contains(EvidenceValidator.ReasonNoPasses, WithPasses(0).ReasonCodes);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void Skipped_cases_never_qualify_and_counts_cannot_hide_them()
     {
         var (index, _) = Sample();

@@ -11,6 +11,36 @@ import { decimalFromString } from "../src/primitives/decimal.js";
 const ctx = createCodecContext({ profileId: "test" });
 
 describe("scalar codecs", () => {
+  it("validates every nested JSON node without losing duplicate entries or rejecting shared values", () => {
+    const codec = scalarCodec("json-value");
+    const child = parseJson('{"a":9007199254740993,"a":-0}');
+    const wrap = (value: unknown) => ({ kind: "object", entries: [{ name: "x/y", value: { kind: "array", items: [child, value] } }] });
+    expect(writeJson(codec.encodeRequest!(wrap(child), ctx))).toBe('{"x/y":[{"a":9007199254740993,"a":-0},{"a":9007199254740993,"a":-0}]}');
+    for (const invalid of [undefined, { kind: "array" }, { kind: "string", value: 0 }, { kind: "number", text: "01" },
+      { kind: "boolean", value: 1 }, { kind: "object", entries: [{ name: 1, value: child }] }]) {
+      expect.soft(() => codec.validateDomain(wrap(invalid), ctx)).toThrow(expect.objectContaining({ code: "type-mismatch", path: "/x~1y/1" }));
+      expect.soft(() => codec.encodeRequest!(wrap(invalid), ctx)).toThrow(CodecError);
+    }
+    const cycle: { kind: "array"; items: unknown[] } = { kind: "array", items: [] };
+    cycle.items.push(cycle);
+    expect(() => codec.validateDomain(cycle, ctx)).toThrow(CodecError);
+  });
+
+  it.each(["uint8", "uint16", "uint32", "uint64"] as const)("%s rejects signed wire values and keys, including negative zero", (name) => {
+    const c = scalarCodec(name);
+    expect(() => c.decodeResponse!(parseJson("-0"), ctx)).toThrow(CodecError);
+    expect(() => c.decodeKey!("-0", ctx)).toThrow(CodecError);
+    expect(() => c.decodeKey!("+1", ctx)).toThrow(CodecError);
+    expect(c.decodeKey!("01", ctx)).toBe(name === "uint64" ? 1n : 1);
+    expect(c.parseRequestInput!("+1", ctx)).toBe(name === "uint64" ? 1n : 1);
+  });
+
+  it("accepts signs on signed integer keys", () => {
+    const c = scalarCodec("int32");
+    expect(c.decodeKey!("+1", ctx)).toBe(1);
+    expect(c.decodeKey!("-0", ctx)).toBe(0);
+  });
+
   it("int64 never passes through Number", () => {
     const c = scalarCodec<bigint>("int64", { numbers: webNumbers });
     expect(c.decodeResponse!(parseJson("9007199254740993"), ctx)).toBe(9007199254740993n);
@@ -101,6 +131,56 @@ describe("object codec", () => {
     expect(() => strict.decodeResponse!(parseJson('{"revision":1,"zzz":true}'), ctx)).toThrow(/unexpected/);
   });
 
+  it("applies the duplicate policy to matched names in typed request input", () => {
+    const strict = objectCodec({
+      id: "strict", typeId: "strict",
+      properties: [{ name: "revision", codec: int64, presence: "required", nullable: false }],
+      nameMatching: "ordinal-ignore-case", duplicates: "reject",
+      readAdditional: "reject", writeAdditional: "reject", request: true, response: true,
+    });
+    for (const name of ["revision", "Revision", "REVISION"]) {
+      const input = parseJson('{"revision":1,"' + name + '":2}');
+      expect(() => strict.parseRequestInput!(input, ctx)).toThrow(expect.objectContaining({ code: "duplicate-property", path: "/" + name }));
+      expect(user.parseRequestInput!(input, ctx)).toEqual({ revision: 2n });
+    }
+  });
+
+  it("keeps a JSON null token distinct from semantic null in typed object input", () => {
+    const json = scalarCodec("json-value");
+    const model = objectCodec({
+      id: "model", typeId: "model",
+      properties: [
+        { name: "element", codec: json, presence: "required", nullable: false },
+        { name: "optional", codec: json, presence: "required", nullable: true },
+      ],
+      nameMatching: "ordinal", duplicates: "reject",
+      readAdditional: "reject", writeAdditional: "reject", request: true, response: true,
+    });
+    const text = '{"element":null,"optional":null}';
+    const input = model.parseRequestInput!(parseJson(text), ctx);
+    expect(input).toEqual({ element: { kind: "null" }, optional: null });
+    expect(writeJson(model.encodeRequest!(input, ctx))).toBe(text);
+    expect(() => user.parseRequestInput!(parseJson('{"revision":null}'), ctx)).toThrow(expect.objectContaining({ code: "null-not-allowed", path: "/revision" }));
+  });
+
+  it("captures typed request extensions through their codec and preserves the duplicate policy", () => {
+    const model = (duplicates: "reject" | "last-wins") => objectCodec<{ title: string; extensions?: Map<string, unknown> }>({
+      id: "extra", typeId: "extra",
+      properties: [{ name: "title", codec: str, presence: "required", nullable: false }],
+      nameMatching: "ordinal-ignore-case", duplicates,
+      readAdditional: "capture", writeAdditional: "ignore", request: true, response: false,
+      extension: scalarCodec("json-value"), extensionProperty: "extensions",
+    });
+    const strict = model("reject");
+    const text = '{"title":"x","n":9007199254740993.0000,"N":null,"extensions":[true]}';
+    const input = strict.parseRequestInput!(parseJson(text), ctx);
+    expect(input.extensions?.size).toBe(3);
+    expect(writeJson(strict.encodeRequest!(input, ctx))).toBe(text);
+    const repeated = parseJson('{"title":"x","a/b":1,"a/b":2}');
+    expect(() => strict.parseRequestInput!(repeated, ctx)).toThrow(expect.objectContaining({ code: "duplicate-property", path: "/a~1b" }));
+    expect(model("last-wins").parseRequestInput!(repeated, ctx).extensions?.get("a/b")).toEqual({ kind: "number", text: "2" });
+  });
+
   it("never creates prototype-bearing keys", () => {
     const out = user.decodeResponse!(parseJson('{"revision":1,"__proto__":{"polluted":true},"constructor":1}'), ctx) as Record<string, unknown>;
     expect(Object.getPrototypeOf(out)).toBeNull();
@@ -123,6 +203,7 @@ describe("object codec", () => {
       response: true,
     });
     const decoded = problem.decodeResponse!(parseJson('{"title":"x","traceId":"abc","n":9007199254740993.0000}'), ctx);
+    expect(() => problem.validateDomain({ extensions: new Map([[1, parseJson("null")]]) }, ctx)).toThrow(CodecError);
     expect(decoded.extensions?.get("n")).toEqual({ kind: "number", text: "9007199254740993.0000" });
     expect(problem.encodeRequest).toBeUndefined();
     try {
@@ -141,6 +222,8 @@ describe("collections", () => {
     expect(arr.decodeResponse!(parseJson("[1,2,3]"), ctx)).toEqual([1n, 2n, 3n]);
     expect(() => arr.decodeResponse!(parseJson("[1,null]"), ctx)).toThrow(/null/);
     expect(() => arr.encodeRequest!([1n, , 3n] as never, ctx)).toThrow(/holes/);
+    const inherited = Object.setPrototypeOf(new Array<bigint>(1), [1n]);
+    expect(() => arr.encodeRequest!(inherited, ctx)).toThrow(/holes/);
     const nullable = arrayCodec<bigint>({ id: "b", typeId: "b", element: scalarCodec("int64"), elementNullable: true });
     expect(writeJson(nullable.encodeRequest!([1n, null], ctx))).toBe("[1,null]");
   });
@@ -240,6 +323,32 @@ describe("enum codec", () => {
     expect(clash.decodeKey!("AB", ctx)).toBe(2);
     expect(writeJson(clash.encodeRequest!(2, ctx))).toBe('"AB"');
   });
+  it.each(["int64", "uint64"] as const)("rejects unsafe numbers for %s enums before encoding them as a different value", (underlying) => {
+    const c = enumCodec({ id: "e", typeId: "e", underlying, flags: false, allowUndefinedInteger: true, stringForm: false, members: [] });
+    const exact = 9007199254740993n;
+    expect(writeJson(c.encodeRequest!(exact, ctx))).toBe("9007199254740993");
+    expect(c.decodeResponse!(parseJson("9007199254740993"), ctx)).toBe(exact);
+    expect(() => c.encodeRequest!(Number(exact), ctx)).toThrow(CodecError);
+    expect(() => c.encodeKey!(Number(exact), ctx)).toThrow(CodecError);
+  });
+
+  it("reports malformed enum input through the codec instead of the native bigint parser", () => {
+    for (const text of ["1.5", "1e2"]) {
+      expect(() => color.parseRequestInput!(parseJson(text), ctx)).toThrow(CodecError);
+    }
+  });
+
+  it("uses the underlying unsigned grammar for enum numbers", () => {
+    const c = enumCodec({ id: "e", typeId: "e", underlying: "uint32", flags: false, allowUndefinedInteger: true, stringForm: true, members: [] });
+    expect(() => c.decodeResponse!(parseJson("-0"), ctx)).toThrow(CodecError);
+    expect(() => c.parseRequestInput!(parseJson("-0"), ctx)).toThrow(CodecError);
+    expect(c.decodeResponse!(parseJson("0"), ctx)).toBe(0);
+    // Enum keys go through Enum.TryParse, unlike unsigned integer keys.
+    expect(c.decodeKey!("-0", ctx)).toBe(0);
+    expect(c.decodeKey!("+1", ctx)).toBe(1);
+    expect(color.decodeResponse!(parseJson("-0"), ctx)).toBe(0);
+  });
+
   it("numeric enums keep undefined integers and 64-bit bases as bigint", () => {
     const big = enumCodec({ id: "b", typeId: "b", underlying: "uint64", flags: false, allowUndefinedInteger: true, stringForm: false, members: [{ name: "Max", value: 18446744073709551615n }] });
     expect(big.decodeResponse!(parseJson("18446744073709551615"), ctx)).toBe(18446744073709551615n);
@@ -271,6 +380,27 @@ describe("enum name codec", () => {
 });
 
 describe("tagged union", () => {
+  it("a variant cannot change its discriminator while reading the selected shape", () => {
+    const variant = (id: string) => objectCodec<{ kind: string; n: number }>({
+      id, typeId: id, properties: [
+        { name: "kind", codec: scalarCodec("string"), presence: "required", nullable: false },
+        { name: "n", codec: scalarCodec("int32"), presence: "required", nullable: false },
+      ],
+      nameMatching: "ordinal-ignore-case", duplicates: "last-wins", readAdditional: "reject",
+      writeAdditional: "reject", request: true, response: true,
+    });
+    const shape = taggedUnionCodec<{ kind: string; n: number }>({
+      id: "shape", typeId: "shape", discriminator: "kind", tagProperty: "kind",
+      variants: ["a", "b"].map(tag => ({ tag, codec: variant(tag) })),
+    });
+    for (const read of [shape.decodeResponse!, shape.parseRequestInput!]) {
+      for (const name of ["kind", "Kind", "KIND"]) {
+        expect(() => read(parseJson(`{"kind":"a","n":1,"${name}":"b"}`), ctx)).toThrow(/discriminator/);
+      }
+      expect(read(parseJson('{"kind":"a","n":1,"N":2}'), ctx)).toEqual({ kind: "a", n: 2 });
+    }
+  });
+
   it("dispatches on the discriminator literal only", () => {
     const circle = objectCodec<{ $type: "circle"; r: number }>({
       id: "circle",
@@ -451,6 +581,59 @@ describe("reference metadata (ReferenceHandler.Preserve)", () => {
 });
 
 describe("request maps", () => {
+  // DotnetStjOracle: the CLR dictionary keeps the first spelling of a key even when a later entry replaces its value.
+  it.each([
+    ["decimal", "1.20", "1.2", "12"],
+    ["decimal", "-0.00", "0", "0.01"],
+    ["datetime-offset", "2026-01-02T00:00:00+09:00", "2026-01-01T15:00:00Z", "2026-01-01T15:00:00.0000001Z"],
+    ["float32", "-0", "0", "1e-45"],
+    ["float64", "-0", "0", "5e-324"],
+  ] as const)("%s keys compare by CLR value while retaining the wire spelling of %s", (name, first, same, different) => {
+    const key = scalarCodec(name);
+    const codec = mapCodec<unknown, number>({ id: "map", typeId: "Map", key, value: scalarCodec("int32"), valueNullable: false, comparer: "structural" });
+    const a = key.decodeKey!(first, ctx);
+    const b = key.decodeKey!(same, ctx);
+    const c = key.decodeKey!(different, ctx);
+    const wire = parseJson(`{"${first}":1,"${different}":3}`);
+    const received = codec.decodeResponse!(wire, ctx);
+    expect(received.get(b)).toBe(1);
+    expect(received.get(c)).toBe(3);
+    received.set(b, 2);
+    expect(received.size).toBe(2);
+    expect(received.get(a)).toBe(2);
+    const spelling = key.encodeKey!(a, ctx);
+    expect(writeJson(codec.encodeRequest!(received, ctx))).toBe(`{"${spelling}":2,"${key.encodeKey!(c, ctx)}":3}`);
+    expect(received.delete(b)).toBe(true);
+    expect(received.has(a)).toBe(false);
+    const duplicate = parseJson(`{"${first}":1,"${same}":2}`);
+    expect(() => codec.decodeResponse!(duplicate, ctx)).toThrow(/duplicate map key/);
+    expect(() => codec.parseRequestInput!(duplicate, ctx)).toThrow(/duplicate map key/);
+    const input = TisiliaMap.from<unknown, number>("ordinal", (v) => Object.is(v, a) ? "a" : "b", [[a, 1], [b, 2]]);
+    expect(() => codec.encodeRequest!(input, ctx)).toThrow(/collide/);
+  });
+
+  it.each(["decimal", "float32", "float64"] as const)("reads %s dictionary aliases with a missing integer or fractional part", (name) => {
+    const key = scalarCodec(name);
+    for (const [text, canonical] of [[".5", "0.5"], ["-.5", "-0.5"], ["1.", "1"], ["1.e+2", "100"], ["+.5e1", "5"]] as const) {
+      expect(key.decodeKey!(text, ctx), text).toEqual(key.decodeKey!(canonical, ctx));
+    }
+    for (const text of [".", "-.", ".e1", "1.2.3", "1..", "1.e", " 1"]) {
+      expect(() => key.decodeKey!(text, ctx), text).toThrow(CodecError);
+    }
+  });
+
+  it.each(["decimal", "float32", "float64"] as const)("rejects two signs in %s keys and editor input", (name) => {
+    const key = scalarCodec(name);
+    for (const sign of ["++", "+-", "--", "-+"]) {
+      for (const digits of ["1", "00", "12.5", "1e2"]) {
+        const text = sign + digits;
+        expect(() => key.decodeKey!(text, ctx), text).toThrow(CodecError);
+        expect(() => key.parseRequestInput!(text, ctx), text).toThrow(CodecError);
+      }
+    }
+    expect(key.parseRequestInput!(" +1 ", ctx)).toEqual(key.decodeKey!("1", ctx));
+  });
+
   const byName = mapCodec<string, number>({ id: "demo.ByName.codec", typeId: "demo.ByName", key: scalarCodec("string"), value: scalarCodec("int32", { numbers: webNumbers }), valueNullable: false, comparer: "ordinal-ignore-case" });
 
   it("accepts TisiliaMap.of and a plain Map, and still rejects keys that collide under the contract's comparer", () => {

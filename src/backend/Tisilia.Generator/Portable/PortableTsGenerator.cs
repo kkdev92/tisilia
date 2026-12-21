@@ -268,7 +268,7 @@ public sealed class PortableTsGenerator
                 }
 
                 var inner = EmitValidateUse(prop.Use, definitionId);
-                w.Open($"if (Object.prototype.hasOwnProperty.call(value, {PortableModel.Quote(prop.Name)})) {{");
+                w.Open($"if ({PortableModel.Quote(prop.Name)} in value && Object.prototype.hasOwnProperty.call(value, {PortableModel.Quote(prop.Name)})) {{");
                 w.Line($"const v = value[{PortableModel.Quote(prop.Name)}];");
                 w.Line($"if (v === undefined) throw fail(\"undefined-not-allowed\", childPath(path, {PortableModel.Quote(prop.Name)}), \"omit the member or set null\");");
                 w.Line($"out[{PortableModel.Quote(prop.Name)}] = {inner}(v, childPath(path, {PortableModel.Quote(prop.Name)}));");
@@ -798,7 +798,7 @@ public sealed class PortableTsGenerator
                 foreach (var prop in shape.Properties)
                 {
                     var type = prop.Name == discriminator ? PortableModel.Quote(variant!.Value.Tag) : TsType(prop.Use);
-                    w.Line($"readonly {PortableModel.Quote(prop.Name)}{(prop.Presence == Presence.Optional ? "?" : "")}: {type};");
+                    w.Line($"readonly {PortableModel.Quote(prop.Name)}{(prop.Presence == Presence.Optional ? "?" : "")}: {type}{TsNames.InheritedType(prop.Name, prop.Presence)};");
                 }
 
                 w.Close();

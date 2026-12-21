@@ -63,12 +63,15 @@ export interface DecimalParseOptions {
  */
 export function parseDecimalLexeme(text: string, path: string, options: DecimalParseOptions = {}): Decimal {
   const parts = splitDecimalLexeme(text);
-  if (parts === undefined || parts.digits < 0n) {
-    throw new CodecError(parts === undefined ? "grammar" : "range", path, "invalid decimal lexeme");
+  if (parts === undefined) {
+    throw new CodecError("grammar", path, "invalid decimal lexeme");
   }
   let coefficient = parts.digits;
+  if (coefficient === 0n) {
+    return decimal(1, 0n, Math.min(decimalMaxScale, Math.max(0, -parts.exp10)));
+  }
   let scale = -parts.exp10;
-  if (scale < 0) {
+  if (scale <= 0) {
     if (-scale > 60) {
       throw new CodecError("range", path, "decimal value exceeds the representable range");
     }
@@ -76,16 +79,11 @@ export function parseDecimalLexeme(text: string, path: string, options: DecimalP
     scale = 0;
   }
   if (scale > decimalMaxScale) {
-    // drop trailing zeros first: they carry no value beyond the representable scale. As many as the scale has to lose, in one division;
-    // zero has nothing but zeros, whatever its exponent
-    if (coefficient === 0n) {
-      scale = decimalMaxScale;
-    } else {
-      const zeros = Math.min(scale - decimalMaxScale, parts.trailingZeros);
-      if (zeros > 0) {
-        coefficient /= pow10(zeros);
-        scale -= zeros;
-      }
+    // Drop as many trailing zeros as the scale has to lose in one division.
+    const zeros = Math.min(scale - decimalMaxScale, parts.trailingZeros);
+    if (zeros > 0) {
+      coefficient /= pow10(zeros);
+      scale -= zeros;
     }
     if (scale > decimalMaxScale) {
       if (!options.roundOverPrecision) {
@@ -103,6 +101,11 @@ export function parseDecimalLexeme(text: string, path: string, options: DecimalP
       }
       scale = decimalMaxScale;
     }
+  }
+  // Keep the largest exact scale that fits 96 bits. At most 28 fractional digits remain.
+  while (coefficient > decimalMaxCoefficient && scale > 0 && coefficient % 10n === 0n) {
+    coefficient /= 10n;
+    scale--;
   }
   if (coefficient > decimalMaxCoefficient) {
     throw new CodecError("range", path, "decimal value exceeds 96 bits");

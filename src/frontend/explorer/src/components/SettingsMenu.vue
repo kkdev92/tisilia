@@ -31,7 +31,7 @@ function onPointer(event: PointerEvent): void {
 }
 
 function onKey(event: KeyboardEvent): void {
-  if (event.key === "Escape" && open.value) {
+  if (!event.isComposing && event.key === "Escape" && open.value) {
     // the page's own Escape (closing Authorize, leaving the search) does not see this one
     event.stopPropagation();
     open.value = false;

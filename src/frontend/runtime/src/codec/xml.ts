@@ -244,7 +244,7 @@ export function xmlElementCodec<T extends object>(d: XmlElementCodecDescriptor):
         const out = createRecord();
         for (const m of members) {
           const path = ctx.child(m.property);
-          if (!Object.prototype.hasOwnProperty.call(source, m.property)) {
+          if (!(m.property in source) || !Object.hasOwn(source, m.property)) {
             if (m.presence === "required") {
               throw new CodecError("missing-required", path.path, `required property '${m.property}' is missing`, d.id);
             }
@@ -260,7 +260,7 @@ export function xmlElementCodec<T extends object>(d: XmlElementCodecDescriptor):
             }
             const items: unknown[] = [];
             for (let i = 0; i < v.length; i++) {
-              items.push(validateValue(m, i in v ? v[i] : undefined, path.child(i)));
+              items.push(validateValue(m, Object.hasOwn(v, i) ? v[i] : undefined, path.child(i)));
             }
             out[m.property] = items;
             continue;
@@ -454,6 +454,9 @@ export function xmlElementCodec<T extends object>(d: XmlElementCodecDescriptor):
         throw new CodecError("unexpected-property", ctx.child(entry.name).path, `unknown property '${entry.name}'`, d.id);
       }
       const path = ctx.child(entry.name);
+      if (Object.hasOwn(out, m.property)) {
+        throw new CodecError("duplicate-property", path.path, `duplicate property '${entry.name}'`, d.id);
+      }
       if (m.repeated === true) {
         if (entry.value.kind !== "array") {
           throw new CodecError("type-mismatch", path.path, "array required", d.id);
@@ -495,8 +498,8 @@ export function xmlItemsCodec<E>(d: XmlItemsCodecDescriptor): XmlCodec<readonly 
         const element = resolve(d.element);
         const out: (E | null)[] = [];
         for (let i = 0; i < value.length; i++) {
-          const item: unknown = value[i];
-          if (!(i in value) || item === undefined) {
+          const item: unknown = Object.hasOwn(value, i) ? value[i] : undefined;
+          if (item === undefined) {
             throw new CodecError("undefined-not-allowed", ctx.child(i).path, "array holes and undefined are not values", d.id);
           }
           if (item === null) {

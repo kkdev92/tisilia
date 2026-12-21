@@ -11,6 +11,45 @@ static string Try(Func<string> f)
 }
 static void P(string label, string value) => Console.WriteLine($"{label,-58} => {value}");
 
+Console.WriteLine("--- dictionary key equality and spelling ---");
+static string RoundTripKeys<T>(string text) where T : notnull =>
+    Ser(JsonSerializer.Deserialize<Dictionary<T, int>>(text));
+P("map decimal", Try(() => RoundTripKeys<decimal>("""{"1.20":1,"1.2":2,"12":3}""")));
+P("map offset", Try(() => RoundTripKeys<DateTimeOffset>("""{"2026-01-02T00:00:00+09:00":1,"2026-01-01T15:00:00Z":2}""")));
+P("map single", Try(() => RoundTripKeys<float>("""{"-0":1,"0":2}""")));
+P("map double", Try(() => RoundTripKeys<double>("""{"-0":1,"0":2}""")));
+foreach (var s in new[] { "+1", "++1", "+-1", ".5", "1.", "-.5", "+.5e1", "01.50", "1.e+2", "1.2.3", "." })
+{
+    P("map decimal " + s, Try(() => RoundTripKeys<decimal>("{" + Ser(s) + ":1}")));
+    P("map double " + s, Try(() => RoundTripKeys<double>("{" + Ser(s) + ":1}")));
+}
+
+Console.WriteLine("--- exact values with redundant decimal digits ---");
+foreach (var s in new[] { "1e+0000000001", "125e-0000000002", "-0e1000000000", "0e61", "0e-1000000000", "1e1000000000", "79228162514264337593543950335.0", "-79228162514264337593543950335.00", "8.0000000000000000000000000000", "12345678901234567890123456789.00", "79228162514264337593543950336.0" })
+{
+    P("exact decimal " + s, Try(() => Ser(JsonSerializer.Deserialize<decimal>(s))));
+    P("exact single " + s, Try(() => Ser(JsonSerializer.Deserialize<float>(s))));
+    P("exact double " + s, Try(() => Ser(JsonSerializer.Deserialize<double>(s))));
+}
+
+foreach (var s in new[] { "-0", "+0", "+1", "01", "0" })
+{
+    P("uint number " + s, Try(() => Ser(JsonSerializer.Deserialize<uint>(s))));
+    P("uint enum number " + s, Try(() => Ser(JsonSerializer.Deserialize<UnsignedEnum>(s))));
+    P("uint enum key " + s, Try(() => Ser(JsonSerializer.Deserialize<Dictionary<UnsignedEnum, int>>("{" + Ser(s) + ":1}"))));
+    P("byte number " + s, Try(() => Ser(JsonSerializer.Deserialize<byte>(s))));
+    P("ushort number " + s, Try(() => Ser(JsonSerializer.Deserialize<ushort>(s))));
+    P("ulong number " + s, Try(() => Ser(JsonSerializer.Deserialize<ulong>(s))));
+    P("byte key " + s, Try(() => Ser(JsonSerializer.Deserialize<Dictionary<byte, int>>("{" + Ser(s) + ":1}"))));
+    P("ushort key " + s, Try(() => Ser(JsonSerializer.Deserialize<Dictionary<ushort, int>>("{" + Ser(s) + ":1}"))));
+    P("ulong key " + s, Try(() => Ser(JsonSerializer.Deserialize<Dictionary<ulong, int>>("{" + Ser(s) + ":1}"))));
+    P("uint quoted " + s, Try(() => Ser(JsonSerializer.Deserialize<uint>(Ser(s), JsonSerializerOptions.Web))));
+    P("uint key " + s, Try(() => Ser(JsonSerializer.Deserialize<Dictionary<uint, int>>("{" + Ser(s) + ":1}"))));
+}
+
+foreach (var f in new[] { 1346373.25f, -307313.625f, 2097152.75f, MathF.Pow(2, -12), MathF.Pow(2, -96), -MathF.Pow(2, 87) })
+    P("shortest single " + BitConverter.SingleToUInt32Bits(f).ToString("x8"), Ser(f));
+
 Console.WriteLine("--- double formatting thresholds ---");
 foreach (var d in new[] { 1e14, 1e15, 1.5e15, 1e16, 1.5e16, 9.9e16, 1e17, 1.2345678901234568e17, 123456789012345678.0, 1e20, 0.001, 0.0001, 0.00001, 0.000123, 0.0000123, 1.5e-5, 1234.5678e10, 2.5e-5, 1e-4, 100000000000000000000.0 })
     P("ser double " + d.ToString("R", CultureInfo.InvariantCulture), Ser(d));
@@ -103,3 +142,5 @@ P("ser Int128 max", Try(() => Ser(Int128.MaxValue)));
 P("ser BigInteger", Try(() => Ser(System.Numerics.BigInteger.Parse("123"))));
 P("ser Uri", Try(() => Ser(new Uri("https://example.com/a b?x=1"))));
 P("ser Version", Try(() => Ser(new Version(1, 2))));
+
+enum UnsignedEnum : uint { None = 0, First = 1 }

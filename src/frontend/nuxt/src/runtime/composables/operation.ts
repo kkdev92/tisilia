@@ -1,11 +1,11 @@
 import { useAsyncData } from "nuxt/app";
 import type { AsyncData } from "nuxt/app";
 import type { ClientOptions, HydrationEnvelope, OperationDescriptor, OperationResult, PreparedRequest } from "@kkdev92/tisilia-runtime";
-import { CodecError, createHydrationEnvelope, executeWithRaw, failureEnvelopeOf, prepareRequest } from "@kkdev92/tisilia-runtime";
+import { asCodecError, CodecError, createHydrationEnvelope, executeWithRaw, failureEnvelopeOf, prepareRequest, requestEncodingFailure } from "@kkdev92/tisilia-runtime";
 import { computed, toValue, type ComputedRef, type MaybeRefOrGetter, type MultiWatchSources } from "vue";
 import { asyncDataKeyOf, envelopeMatchesScope, hiddenGuardHeader, hydrate, identityOf, identityRecordOf, type HydratedResult } from "../core.js";
 import { clientOptionsFor, useTisiliaRequestScope } from "./client.js";
-import { useTisiliaScope } from "./scope.js";
+import { trackOperationKey, useTisiliaScope } from "./scope.js";
 
 /** What the generated client module exports: the contract identity the envelopes are bound to. */
 export interface TisiliaApi {
@@ -72,14 +72,18 @@ export function useTisiliaOperation<TArgs, TResult extends OperationResult = Ope
   });
   const expected = () => ({ semanticHash: api.semanticHash, operationId: operation.id, scopeNonce: scope.nonce.value });
 
-  const prepare = (): PreparedRequest | CodecError => {
+  // Only the server knows the incoming request's forwarded headers. Keep them in the
+  // actual request identity, but derive the hydration key from inputs both sides have.
+  const keyOptions = options.client?.headers === undefined && requestScope.forwarded.other.length > 0
+    ? { ...clientOptions, headers: [] }
+    : clientOptions;
+  const prepare = (config: ClientOptions = clientOptions): PreparedRequest | CodecError => {
     try {
-      return prepareRequest(operation, toValue(args), clientOptions);
+      return prepareRequest(operation, toValue(args), config);
     } catch (error) {
-      if (error instanceof CodecError) {
-        return error;
-      }
-      throw error;
+      const codecError = asCodecError(error);
+      if (codecError === undefined) { throw error; }
+      return codecError;
     }
   };
 
@@ -87,10 +91,11 @@ export function useTisiliaOperation<TArgs, TResult extends OperationResult = Ope
     if (options.key !== undefined) {
       return options.key;
     }
-    const prepared = prepare();
+    const prepared = prepare(keyOptions);
     return prepared instanceof CodecError ? `tisilia:${operation.id}:invalid:${prepared.code}` : asyncDataKeyOf(identityRecordOf(operation, prepared, api.semanticHash, scope.nonce.value));
   });
 
+  trackOperationKey(key);
   const asyncData = useAsyncData<HydrationEnvelope | undefined>(
     key,
     async (_app, { signal }) => {
@@ -98,7 +103,12 @@ export function useTisiliaOperation<TArgs, TResult extends OperationResult = Ope
       const context = { semanticHash: api.semanticHash, operationId: operation.id, scopeNonce: nonce };
       const prepared = prepare();
       if (prepared instanceof CodecError) {
-        return failureEnvelopeOf({ ...context, requestIdentity: "rid:sha256:" + "0".repeat(64) }, { kind: "transport-failure", operationId: operation.id, reason: "request-encoding", message: prepared.code });
+        const failure = requestEncodingFailure(operation.id, prepared);
+        const envelope = failureEnvelopeOf({ ...context, requestIdentity: "rid:sha256:" + "0".repeat(64) }, failure);
+        if (import.meta.server) {
+          serverOutcomes.set(envelope, failure);
+        }
+        return envelope;
       }
       const record = identityRecordOf(operation, prepared, api.semanticHash, nonce);
       const requestIdentity = await identityOf(record, requestScope.forwarded.credentials.length > 0, requestScope.identityKey);
@@ -121,14 +131,13 @@ export function useTisiliaOperation<TArgs, TResult extends OperationResult = Ope
       ...(options.lazy !== undefined ? { lazy: options.lazy } : {}),
       ...(options.immediate !== undefined ? { immediate: options.immediate } : {}),
       ...(options.watch !== undefined ? { watch: options.watch } : {}),
-      // Nuxt's default lookup (payload while hydrating, static data otherwise; nuxt v4.5.2 asyncData.ts) plus the
-      // A cached envelope is reused only inside the same scope and contract (sharedCache=false)
+      // Reject mismatches here: once Nuxt accepts a cache hit it skips the initial fetch.
       getCachedData: (k, app, ctx) => {
         if (ctx.cause === "refresh:manual" || ctx.cause === "refresh:hook") {
           return undefined;
         }
         const cached: unknown = app.isHydrating ? app.payload.data[k] : app.static.data[k];
-        return envelopeMatchesScope(cached, expected()) ? cached : undefined;
+        return envelopeMatchesScope(cached, expected(), operation) ? cached : undefined;
       },
     },
   );

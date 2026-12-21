@@ -105,7 +105,8 @@ public static class Pipeline
             return null;
         }
 
-        var evidences = (evidencePaths ?? []).Select(p => Conformance.EvidenceValidator.Check(p, index, trustedIssuers ?? new HashSet<string>(StringComparer.Ordinal), bag, config.ConfigDirectory, config.OutputRoot)).ToList();
+        var evidences = (evidencePaths ?? []).Select(p => Conformance.EvidenceValidator.Check(
+            p, index, trustedIssuers ?? new HashSet<string>(StringComparer.Ordinal), bag, config.ConfigDirectory, config.OutputRoot, config.Config.Limits)).ToList();
         var coverage = Conformance.EvidenceValidator.Coverage(index, evidences);
         if (config.Config.CoveragePolicy == CoveragePolicy.QualifiedOnly)
         {

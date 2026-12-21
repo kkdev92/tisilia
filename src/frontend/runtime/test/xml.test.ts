@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createCodecContext } from "../src/codec/abi.js";
 import { CodecError } from "../src/codec/errors.js";
 import { readXmlBody, writeXmlBody, xmlElementCodec, xmlEnumCodec, xmlItemsCodec, xmlTextCodec, type XmlCodec } from "../src/codec/xml.js";
+import { parseJson } from "../src/json/parser.js";
 import { decimalFromString } from "../src/primitives/decimal.js";
 import { xsiNamespace, type XmlElement } from "../src/xml/dom.js";
 import { formatXmlDuration, formatXmlEnum, parseXmlDuration, parseXmlEnum, xmlLexical } from "../src/xml/lexical.js";
@@ -44,6 +45,48 @@ describe("XML parser", () => {
     const root = parseXmlBytes(bytes);
     expect(root.ns).toBe("urn:x");
     expect((root.children[0] as XmlElement).ns).toBe("");
+  });
+
+  it("recognizes exactly the five predefined entity names in content and attributes", () => {
+    expect(parseXml("<a>&lt;&gt;&amp;&quot;&apos;</a>").children).toEqual([{ kind: "text", value: "<>&\"'" }]);
+    for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+      expect(parseError('<a b="&' + name + ';"/>')).toBe("entity");
+      expect(parseError("<a>&" + name + ";</a>")).toBe("entity");
+    }
+  });
+
+  it("reads padded character references without relaxing the scalar range", () => {
+    for (const length of [0, 12, 17, 64, 1024]) {
+      const zeros = "0".repeat(length);
+      expect(parseXml("<a>&#" + zeros + "65;&#x" + zeros + "1F600;</a>").children).toEqual([{ kind: "text", value: "A😀" }]);
+      for (const invalid of ["x110000", "xD800", "1114112", "65a", "x41g"]) {
+        expect(parseError("<a>&#" + zeros + invalid + ";</a>")).toBe("entity");
+      }
+    }
+  });
+
+  it("treats a single leading byte order mark alike in strings and UTF-8 bytes", () => {
+    for (const count of [0, 1, 2, 3]) {
+      const text = "\ufeff".repeat(count) + "<a>\ufeff</a>";
+      const bytes = new TextEncoder().encode(text);
+      if (count <= 1) {
+        expect(parseXmlBytes(bytes)).toEqual(parseXml(text));
+        expect(parseXml(text).children).toEqual([{ kind: "text", value: "\ufeff" }]);
+      } else {
+        expect(() => parseXml(text)).toThrow(XmlParseError);
+        expect(() => parseXmlBytes(bytes)).toThrow(XmlParseError);
+      }
+    }
+  });
+
+  it("accepts only XML white space in the declaration", () => {
+    const document = (space: string): string => '<?xml version' + space + '="1.0"' + space + 'encoding="UTF-8"' + space + 'standalone="yes"' + space + '?><a/>';
+    for (const space of [" ", "\t", "\r", "\n", "\r\n"]) {
+      expect(parseXml(document(space)).local).toBe("a");
+    }
+    for (const space of ["\u000b", "\f", "\u00a0", "\u2000", "\ufeff"]) {
+      expect(parseError(document(space))).toBe("malformed");
+    }
   });
 
   it("refuses what the server's formatters never write", () => {
@@ -330,6 +373,26 @@ function body(xml: string): unknown {
 }
 
 describe("XML codecs", () => {
+  it("ignores inherited array indexes when checking for missing XML items", () => {
+    const value = { id: 1, Note: null, Lines: [], flat: ["own"], Count: 7 };
+    expect(() => order.validateDomain(value, ctx)).not.toThrow();
+    const sparse = (item: unknown) => Object.setPrototypeOf(new Array(1), [item]);
+    expect.soft(() => order.validateDomain({ ...value, flat: sparse("inherited") }, ctx)).toThrow(
+      expect.objectContaining({ code: "undefined-not-allowed", path: "/flat/0" }));
+    expect.soft(() => order.validateDomain({ ...value, Lines: sparse(null) }, ctx)).toThrow(
+      expect.objectContaining({ code: "undefined-not-allowed", path: "/Lines/0" }));
+  });
+
+  it("reject duplicate editor properties even when one property represents repeated elements", () => {
+    const fields = '"id":7,"Note":null,"Lines":[],"flat":["x","y"],"Count":2';
+    const input = order.parseRequestInput!(parseJson("{" + fields + "}"), ctx);
+    expect(writeXmlBody(order, { name: "Order" }, input, ctx, 32).text).toContain("<flat>x</flat><flat>y</flat>");
+    for (const [name, value] of [["id", "8"], ["Note", '"z"'], ["flat", '["z"]']] as const) {
+      const duplicate = parseJson("{" + fields + ',"' + name + '":' + value + "}");
+      expect(() => order.parseRequestInput!(duplicate, ctx)).toThrow(expect.objectContaining({ code: "duplicate-property", path: "/" + name }));
+    }
+  });
+
   it("write a request as XmlSerializer reads it", () => {
     const value = { id: 7, Note: null, Lines: [{ Sku: "a", Quantity: 2 }, null], flat: ["x", "y"], Count: 7, Color: 2 };
     const written = writeXmlBody(order, { name: "Order" }, value, ctx, 32);

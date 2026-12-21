@@ -181,6 +181,7 @@ public sealed class TsGenerator
             _nameMappings.Add(new NameMapping { Kind = NameMappingKind.Operation, Id = op.Id, GeneratedName = name, Path = "operations/index.ts" });
         }
 
+        var moduleAliases = new HashSet<string>(StringComparer.Ordinal);
         foreach (var module in _doc.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
             var artifact = module.Artifacts.FirstOrDefault(a => a.Target == ArtifactTarget.Browser) ?? module.Artifacts.FirstOrDefault(a => a.Target == ArtifactTarget.Node);
@@ -203,7 +204,14 @@ public sealed class TsGenerator
                 continue;
             }
 
-            var alias = "mod" + string.Concat(module.Id.Split(['.', '-', '@', '/'], StringSplitOptions.RemoveEmptyEntries).Select(TsNames.Capitalize));
+            // Distinct module ids can have the same identifier after separators are removed.
+            var stem = "mod" + string.Concat(module.Id.Split(['.', '-', '@', '/', ':'], StringSplitOptions.RemoveEmptyEntries).Select(TsNames.Capitalize));
+            var alias = stem;
+            for (var i = 2; !moduleAliases.Add(alias); i++)
+            {
+                alias = stem + i.ToString(CultureInfo.InvariantCulture);
+            }
+
             _moduleImports[module.Id] = (module, artifact, import, alias);
         }
 
@@ -331,7 +339,7 @@ public sealed class TsGenerator
                             type = tag.Literal;
                         }
 
-                        w.Line($"readonly {TsNames.PropertyKey(p.Name)}{(p.Presence == Presence.Optional ? "?" : "")}: {type};");
+                        w.Line($"readonly {TsNames.PropertyKey(p.Name)}{(p.Presence == Presence.Optional ? "?" : "")}: {type}{TsNames.InheritedType(p.Name, p.Presence)};");
                     }
 
                     if (obj.Extension is CaptureExtension capture)
@@ -912,7 +920,8 @@ public sealed class TsGenerator
             return null;
         }
 
-        var literal = "{ " + string.Join(", ", entries.Select(e => TsNames.Quote(e.Name) + ": " + TsNames.Quote(e.Value))) + " }";
+        var literal = "{ " + string.Join(", ", entries.Select(e =>
+            (e.Name == "__proto__" ? TsNames.ObjectLiteralKey(e.Name) : TsNames.Quote(e.Name)) + ": " + TsNames.Quote(e.Value))) + " }";
         var index = _boundContexts.FindIndex(c => c.Literal == literal);
         if (index < 0)
         {
@@ -967,7 +976,7 @@ public sealed class TsGenerator
                     t = $"readonly ({t})[]";
                 }
 
-                w.Line($"readonly {TsNames.PropertyKey(p.Name)}{(p.Presence == Presence.Optional ? "?" : "")}: {t};");
+                w.Line($"readonly {TsNames.PropertyKey(p.Name)}{(p.Presence == Presence.Optional ? "?" : "")}: {t}{TsNames.InheritedType(p.Name, p.Presence)};");
             }
 
             if (op.RequestBody is JsonRequestBody body)
@@ -991,20 +1000,21 @@ public sealed class TsGenerator
                     foreach (var field in fields)
                     {
                         var key = $"readonly {TsNames.PropertyKey(field.Name)}{(field.Presence == Presence.Optional ? "?" : "")}: ";
+                        var inherited = TsNames.InheritedType(field.Name, field.Presence);
                         if (field.Kind == "object")
                         {
                             w.Open(key + (field.Repeated ? "readonly {" : "{"));
                             WriteFormType(field.Fields!);
-                            w.Close(field.Repeated ? "}[];" : "};");
+                            w.Close((field.Repeated ? "}[]" : "}") + inherited + ";");
                         }
                         else if (field.Kind == "map")
                         {
-                            w.Line(key + $"ReadonlyMap<{TypeRefModels(field.KeyUse!)}, {TypeRefModels(field.Use!)}>;");
+                            w.Line(key + $"ReadonlyMap<{TypeRefModels(field.KeyUse!)}, {TypeRefModels(field.Use!)}>{inherited};");
                         }
                         else
                         {
                             var type = field.Kind == "file" ? "UploadFile" : TypeRefModels(field.Use!);
-                            w.Line(key + (field.Repeated ? $"readonly ({type})[]" : type) + ";");
+                            w.Line(key + (field.Repeated ? $"readonly ({type})[]" : type) + inherited + ";");
                         }
                     }
                 }
@@ -1070,7 +1080,8 @@ public sealed class TsGenerator
                     : _index.Types[binder.TypeId].Shape is EnumShape members
                         ? $"enumBinder(() => codecs.{_codecNames[valueCodec]}, [{string.Join(", ", members.Members.Select(m => BinderMember(members, m)))}], {TsNames.Quote(Enum(p.Location))}, {{ {string.Join(", ", binderOptions)} }})"
                         : $"codecBinder(() => codecs.{_codecNames[valueCodec]}, {TsNames.Quote(Enum(p.Location))}, {{ {string.Join(", ", binderOptions)} }})";
-                w.Line($"{{ id: {TsNames.Quote(p.Id)}, name: {TsNames.Quote(p.Name)}, location: {TsNames.Quote(Enum(p.Location))}, binder: {binderExpression}, presence: {TsNames.Quote(Lower(p.Presence))}, nullable: {(p.Use.SemanticNullable ? "true" : "false")}, get: (args) => (args as {argsName})[{TsNames.Quote(p.Name)}] }},");
+                var key = TsNames.Quote(p.Name);
+                w.Line($"{{ id: {TsNames.Quote(p.Id)}, name: {key}, location: {TsNames.Quote(Enum(p.Location))}, binder: {binderExpression}, presence: {TsNames.Quote(Lower(p.Presence))}, nullable: {(p.Use.SemanticNullable ? "true" : "false")}, get: (args) => {key} in (args as object) && Object.hasOwn(args as object, {key}) ? (args as {argsName})[{key}] : undefined }},");
             }
 
             w.Close("],");

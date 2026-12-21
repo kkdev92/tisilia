@@ -296,8 +296,8 @@ export function formatDateOnly(d: DateOnly): string {
 
 export function validateDateOnly(value: unknown, path: string): DateOnly {
   const d = value as DateOnly;
-  if (typeof value !== "object" || value === null || !isValidDate(d.year, d.month, d.day)) {
-    throw new CodecError("type-mismatch", path, "date-only requires a valid {year, month, day}");
+  if (typeof value !== "object" || value === null || d.kind !== "date-only" || !isValidDate(d.year, d.month, d.day)) {
+    throw new CodecError("type-mismatch", path, "date-only requires a date-only record with a valid year, month and day");
   }
   return { kind: "date-only", year: d.year, month: d.month, day: d.day };
 }
@@ -330,8 +330,8 @@ export function formatTimeOnly(t: TimeOnly): string {
 
 export function validateTimeOnly(value: unknown, path: string): TimeOnly {
   const t = value as TimeOnly;
-  if (typeof value !== "object" || value === null || typeof t.ticks !== "bigint" || t.ticks < 0n || t.ticks >= ticksPerDay) {
-    throw new CodecError("type-mismatch", path, "time-only requires ticks within one day");
+  if (typeof value !== "object" || value === null || t.kind !== "time-only" || typeof t.ticks !== "bigint" || t.ticks < 0n || t.ticks >= ticksPerDay) {
+    throw new CodecError("type-mismatch", path, "time-only requires a time-only record with ticks within one day");
   }
   return { kind: "time-only", ticks: t.ticks };
 }
@@ -489,8 +489,8 @@ export function dateTimeUtcFromDate(date: Date, path = ""): DateTimeUtc {
 
 export function validateDateTimeOffset(value: unknown, path: string): DateTimeOffset {
   const d = value as DateTimeOffset;
-  if (typeof value !== "object" || value === null || typeof d.ticks !== "bigint" || !Number.isInteger(d.offsetMinutes) || d.offsetMinutes < -840 || d.offsetMinutes > 840) {
-    throw new CodecError("type-mismatch", path, "datetime-offset requires {ticks: bigint, offsetMinutes}");
+  if (typeof value !== "object" || value === null || d.kind !== "datetime-offset" || typeof d.ticks !== "bigint" || !Number.isInteger(d.offsetMinutes) || d.offsetMinutes < -840 || d.offsetMinutes > 840) {
+    throw new CodecError("type-mismatch", path, "datetime-offset requires a datetime-offset record with ticks and offsetMinutes");
   }
   checkTicks(d.ticks, path, "datetime-offset");
   const utc = d.ticks - BigInt(d.offsetMinutes) * ticksPerMinute;
@@ -562,8 +562,8 @@ export function formatDuration(d: Duration): string {
 
 export function validateDuration(value: unknown, path: string): Duration {
   const d = value as Duration;
-  if (typeof value !== "object" || value === null || typeof d.ticks !== "bigint" || d.ticks > durationMax || d.ticks < durationMin) {
-    throw new CodecError("type-mismatch", path, "duration requires Int64 ticks");
+  if (typeof value !== "object" || value === null || d.kind !== "duration" || typeof d.ticks !== "bigint" || d.ticks > durationMax || d.ticks < durationMin) {
+    throw new CodecError("type-mismatch", path, "duration requires a duration record with Int64 ticks");
   }
   return { kind: "duration", ticks: d.ticks };
 }

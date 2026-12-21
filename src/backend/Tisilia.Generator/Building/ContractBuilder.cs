@@ -189,28 +189,9 @@ public sealed class ContractBuilder
     /// An existing binding with the same kind, implementation, settings digest and context — the SV24 claim key — or null.
     /// Profiles with identical settings share such a binding instead of claiming the same scope twice.
     /// </summary>
-    public Binding? FindEquivalentBinding(Binding binding)
-    {
-        foreach (var existing in _bindings.Values)
-        {
-            if (existing.Kind == binding.Kind && existing.SettingsDigest == binding.SettingsDigest && ImplEquals(existing.Implementation, binding.Implementation)
-                && existing.Context.Count == binding.Context.Count
-                && existing.Context.OrderBy(c => c.Name, StringComparer.Ordinal).Select(c => c.Name + "=" + c.Value)
-                    .SequenceEqual(binding.Context.OrderBy(c => c.Name, StringComparer.Ordinal).Select(c => c.Name + "=" + c.Value), StringComparer.Ordinal))
-            {
-                return existing;
-            }
-        }
+    public Binding? FindEquivalentBinding(Binding binding) =>
+        _bindings.Values.FirstOrDefault(existing => BindingScopeComparer.Instance.Equals(existing, binding));
 
-        return null;
-
-        static bool ImplEquals(Impl a, Impl b) => (a, b) switch
-        {
-            (BuiltinImpl x, BuiltinImpl y) => x.Id == y.Id,
-            (ModuleImpl x, ModuleImpl y) => x.ModuleId == y.ModuleId && x.ExportName == y.ExportName,
-            _ => false,
-        };
-    }
     public void AddEquivalence(Equivalence equivalence) => _equivalences[equivalence.Id] = equivalence;
     public void AddProjection(Projection projection) => _projections[projection.Id] = projection;
     public void AddComparer(Contract.Comparer comparer) => _comparers[comparer.Id] = comparer;

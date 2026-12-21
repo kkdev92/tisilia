@@ -5,6 +5,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { computed, reactive } from "vue";
 import { chromium, firefox, webkit } from "@playwright/test";
 import { runHttpCases } from "../tests/http/adoption-cases.mjs";
 
@@ -69,7 +70,14 @@ try {
   await writeFile(resolve(out, "complex-form-snippet.ts"), complexFormSnippet);
   const dateSnippet = clientSnippet({ apiId: "adoption-api", operationId: "datetime.query", baseUrl, credentials: [], reveal: true, args: { at: { kind: "datetime-local-wire", ticks: 639263774451234567n, offsetMinutes: 540 } } }).replace("./api/index.js", "./generated/index.js");
   await writeFile(resolve(out, "datetime-snippet.ts"), dateSnippet);
-  await writeFile(resolve(out, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true, skipLibCheck: true, noEmit: true }, include: ["generated/**/*.ts", "upload-snippet.ts", "form-snippet.ts", "complex-form-snippet.ts", "datetime-snippet.ts"] }));
+  await writeFile(resolve(out, "query-snippet.ts"), `
+    import type { QueryRepeatedArgs } from "./generated/operations/index.js";
+    const omitted: QueryRepeatedArgs = { tag: ["sample"] };
+    const present: QueryRepeatedArgs = { tag: ["sample"], constructor: 3 };
+    type Check<T extends false> = T;
+    type RejectText = Check<{ tag: string[]; constructor: string } extends QueryRepeatedArgs ? true : false>;
+  `);
+  await writeFile(resolve(out, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true, skipLibCheck: true, noEmit: true }, include: ["generated/**/*.ts", "upload-snippet.ts", "form-snippet.ts", "complex-form-snippet.ts", "datetime-snippet.ts", "query-snippet.ts"] }));
   const checked = await processRun(process.execPath, [resolve(root, "node_modules/typescript/bin/tsc"), "-p", resolve(out, "tsconfig.json")]);
   assert.equal(checked.code, 0, checked.stdout + checked.stderr);
   await bundle("artifacts/adoption-compatibility/generated/index.ts", "generated.mjs");
@@ -79,7 +87,38 @@ try {
   const document = JSON.parse(await readFile(resolve(out, "adoption.contract.json"), "utf8"));
   const interpreted = runtime.createContractRegistry(document);
   const operations = new Map(Object.values(generated).filter(x => x && typeof x === "object" && "routePlan" in x).map(x => [x.id, x]));
-  assert.equal(operations.size, 58);
+  assert.equal(operations.size, 60);
+  assert(operations.has("json.field"));
+  assert(operations.has("query.repeated"));
+  for (const source of [operations, interpreted.operations]) {
+    const repeated = source.get("query.repeated");
+    const query = args => runtime.prepareRequest(repeated, args, { baseUrl }).url.searchParams;
+    assert.deepEqual([...query({ tag: ["one", "two"] })], [["tag", "one"], ["tag", "two"]]);
+    assert.equal(query({ tag: ["one"], constructor: 3 }).get("constructor"), "3");
+    for (const invalid of ["wrong", Object]) {
+      assert.throws(() => query({ tag: ["one"], constructor: invalid }), { code: "type-mismatch", path: "/constructor" });
+    }
+    // Re-evaluate the same request when an initially absent member is added and removed.
+    for (const [id, initial, field, value] of [
+      ["query.repeated", {}, "tag", ["one"]],
+      ["forms.values", { body: { value: "abc", id: 1n, amount: runtime.decimalFromString("1.00") } }, "tags", [1]],
+      ["json.field", { body: {} }, "item", runtime.parseJson("42")],
+    ]) {
+      const args = reactive(initial);
+      const target = args.body ?? args;
+      const encode = () => {
+        const request = runtime.prepareRequest(source.get(id), args, { baseUrl });
+        return request.url.href + "|" + request.bodyText;
+      };
+      const cached = computed(encode);
+      const empty = cached.value;
+      target[field] = value;
+      assert.notEqual(encode(), empty, id);
+      assert.equal(cached.value, encode(), id);
+      delete target[field];
+      assert.equal(cached.value, empty, id);
+    }
+  }
   await start("valid", 4178); await start("before", 4180);
   for (const path of ["/v1/optional", "/v1/default", "/v1/stars/a//b/", "/v1/file", "/v1/async", "/v1/auth", "/v1/sse", "/v1/preserve"]) {
     const before = await fetch("http://127.0.0.1:4180/base" + path, { redirect: "manual" });
@@ -202,6 +241,49 @@ try {
           URL.createObjectURL = value => { const url = create(value); window.__created.push(url); return url; };
           URL.revokeObjectURL = url => { window.__revoked.push(url); revoke(url); };
         });
+        await page.goto(baseUrl + "/__tisilia/index.html#/op/json.custom");
+        const jsonEditor = page.locator('[id="operation-json.custom"]');
+        const textArea = jsonEditor.locator("textarea.body-text");
+        const formTab = jsonEditor.getByRole("tab", { name: "Form", exact: true });
+        const parseNotice = jsonEditor.getByText("The JSON does not parse", { exact: true });
+        await textArea.fill("{");
+        await formTab.click();
+        await parseNotice.waitFor();
+        const corrected = '{"largeNumber":9007199254740993}';
+        await textArea.fill(corrected);
+        assert.equal(await parseNotice.count(), 0, "editing invalid JSON clears the prior tab error");
+        await formTab.click();
+        await jsonEditor.locator(".body-form").waitFor();
+        await jsonEditor.getByRole("tab", { name: "JSON", exact: true }).click();
+        assert((await textArea.inputValue()).includes("9007199254740993"));
+        const jsonSent = page.waitForRequest(request => request.url().endsWith("/custom-json"));
+        await jsonEditor.getByRole("button", { name: "Execute", exact: true }).click();
+        assert.equal((await jsonSent).postData(), corrected);
+        report.runs.push({ host: name, surface: "Explorer JSON editor", cases: ["invalid tab switch", "correction clears notice", "exact integer survives switching and sending"] });
+        await page.goto(baseUrl + "/__tisilia/index.html#/op/query.repeated");
+        const repeated = page.locator('[id="operation-query.repeated"]');
+        const addTag = repeated.getByRole("button", { name: "Add", exact: true });
+        const removeTag = repeated.getByRole("button", { name: "Remove this item", exact: true });
+        const tags = repeated.locator(".control-row").filter({ has: page.getByRole("button", { name: "Remove this item", exact: true }) }).locator("input");
+        const count = repeated.locator('[id="param-query.repeated-constructor"]');
+        assert.equal(await count.inputValue(), "");
+        await addTag.click();
+        assert.equal(await tags.count(), 1);
+        await tags.first().fill("one");
+        await addTag.click();
+        await tags.last().fill("two");
+        const tagRequest = page.waitForRequest(request => request.url().includes("/repeated?"));
+        await repeated.getByRole("button", { name: "Execute", exact: true }).click();
+        const params = new URL((await tagRequest).url()).searchParams;
+        assert.deepEqual(params.getAll("tag"), ["one", "two"]);
+        assert.equal(params.has("constructor"), false);
+        await removeTag.first().click();
+        assert.equal(await tags.first().inputValue(), "two");
+        await removeTag.first().click();
+        assert.equal(await tags.count(), 0);
+        await addTag.click();
+        assert.equal(await tags.count(), 1);
+        report.runs.push({ host: name, surface: "Explorer repeated query", cases: ["first empty row and removal", "ordered values reach the API", "adding again after removing every row"] });
         await page.goto(baseUrl + "/__tisilia/index.html#/op/file.post");
         const post = page.locator('[id="operation-file.post"]');
         await post.getByRole("button", { name: "Execute", exact: true }).click();
@@ -250,11 +332,20 @@ try {
         }
         report.runs.push({ host: name, surface: "Explorer UI PDF/SVG", cases: ["PDF explicit download without preview", "SVG explicit download without preview"] });
         const notes = (block, text) => block.locator(".field-hint", { hasText: text }).count();
+        const reopen = async block => {
+          await block.locator(".op-toggle").click();
+          await block.locator(".request-line").waitFor({ state: "detached" });
+          await block.locator(".op-toggle").click();
+          await block.locator(".request-line").waitFor();
+        };
+        const selectedNames = locator => locator.evaluate(input => Array.from(input.files, file => file.name));
         await page.goto(baseUrl + "/__tisilia/index.html#/op/upload.stream");
         await page.reload();
         const upload = page.locator('[id="operation-upload.stream"]');
         await upload.getByLabel("Upload file", { exact: true }).setInputFiles({ name: "test.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 255, 1, 195, 40]) });
         await upload.locator(".request-line.ok").waitFor();
+        await reopen(upload);
+        const binarySelection = await selectedNames(upload.locator('input[type="file"]'));
         assert.equal(await notes(upload, "The filename is not sent."), 1);
         const sent = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/v1/upload"));
         await upload.getByRole("button", { name: "Execute", exact: true }).click();
@@ -284,6 +375,8 @@ try {
         const files = page.locator('[id="operation-forms.files"]');
         await files.locator('input[data-form-file]').setInputFiles([{ name: "first.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 255]) }, { name: "empty.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(0) }]);
         await files.locator(".request-line.ok").waitFor();
+        await reopen(files);
+        const formSelection = await selectedNames(files.locator("input[data-form-file]"));
         assert.equal(await notes(files, "with its filename"), 1);
         assert.equal(await notes(files, "The filename is not sent."), 0);
         const fileResponse = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/v1/form-files"));
@@ -329,6 +422,75 @@ try {
         await order.getByRole("button", { name: "Add item: Lines", exact: true }).click();
         assert.equal(await order.locator('[id="form-forms.order-Lines[0].Id"]').inputValue(), "");
         report.runs.push({ host: name, surface: "Explorer complex forms", cases: ["constructor models and nested object collections", "removing rows clears values"] });
+
+        await page.goto(baseUrl + "/__tisilia/index.html#/op/json.field"); await page.reload();
+        const fieldBlock = page.locator('[id="operation-json.field"]');
+        await fieldBlock.locator("textarea.body-text").fill('{"item":1}');
+        await fieldBlock.getByRole("tab", { name: "Form", exact: true }).click();
+        const editor = fieldBlock.locator(".body-form textarea");
+        const executeField = fieldBlock.getByRole("button", { name: "Execute", exact: true });
+        const fieldPosts = [];
+        page.on("request", req => {
+          if (req.url().endsWith("/v1/json-field") && req.method() === "POST") fieldPosts.push(req.postData());
+        });
+        await fieldBlock.locator(".request-line.ok").waitFor();
+        await editor.fill("{");
+        await editor.press("Control+Enter");
+        await executeField.click();
+        const validPreview = await fieldBlock.locator(".request-line.ok").count();
+        await reopen(fieldBlock);
+        const restored = await editor.inputValue();
+        assert.deepEqual({ binarySelection, formSelection, validPreview, restored, fieldPosts }, {
+          binarySelection: ["test.bin"], formSelection: ["first.bin", "empty.bin"], validPreview: 0, restored: "{", fieldPosts: [],
+        });
+        await editor.fill('{"n":9007199254740993}');
+        await fieldBlock.locator(".request-line.ok").waitFor();
+        const fieldReceived = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/v1/json-field"));
+        await executeField.click();
+        assert.equal((await fieldReceived).status(), 200);
+        assert.deepEqual(fieldPosts, ['{"item":{"n":9007199254740993}}']);
+        // Keys used by the input method must not trigger shortcuts or discard an unfinished edit.
+        const composing = (target, key, ctrlKey = false) => target.evaluate((el, init) =>
+          el.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true, isComposing: true })), { key, ctrlKey });
+        await page.waitForFunction(() => !document.querySelector('[id="operation-json.field"] .run-button')?.disabled);
+        await editor.focus();
+        const keptEnter = await composing(editor, "Enter", true);
+        const search = page.locator(".search-input");
+        await search.fill("json.field");
+        const keptSearch = await composing(search, "Enter");
+        await composing(search, "Escape");
+        const filter = await search.inputValue();
+        assert.equal(await search.evaluate(el => el === document.activeElement), true);
+        await search.press("Escape");
+        assert.equal(await search.inputValue(), "");
+        await page.locator(".auth-button").click();
+        const dialog = page.getByRole("dialog");
+        await dialog.waitFor();
+        await composing(dialog, "Escape");
+        const keptDialog = await dialog.isVisible();
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await page.locator(".settings-button").click();
+        const settings = page.locator("#settings-panel");
+        await settings.waitFor();
+        await composing(settings, "Escape");
+        const keptSettings = await settings.isVisible();
+        await page.keyboard.press("Escape");
+        await settings.waitFor({ state: "hidden" });
+        assert.deepEqual({ keptEnter, keptSearch, filter, keptDialog, keptSettings, requests: fieldPosts.length }, {
+          keptEnter: true, keptSearch: true, filter: "json.field", keptDialog: true, keptSettings: true, requests: 1,
+        });
+        const shortcut = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/v1/json-field"));
+        await editor.press("Control+Enter");
+        assert.equal((await shortcut).status(), 200);
+        assert.deepEqual(fieldPosts, Array(2).fill('{"item":{"n":9007199254740993}}'));
+        report.runs.push({ host: name, surface: "Explorer composition", cases: [
+          "no shortcut submission", "search keeps text and focus", "authorization stays open", "settings stay open",
+        ] });
+        report.runs.push({ host: name, surface: "Explorer draft consistency", cases: [
+          "binary selection on reopen", "multiple file selection on reopen", "invalid JSON blocks both send actions",
+          "invalid field survives reopen", "corrected JSON sent once without rounding",
+        ] });
 
       }
     } finally { await browser.close(); }

@@ -12,6 +12,7 @@ import {
   formatDuration,
   formatTimeOnly,
   isDecimal,
+  isNumberLexeme,
   TisiliaMap,
   writeJson,
   type JsonValue,
@@ -59,6 +60,7 @@ export function clientFactoryName(apiId: string): string {
 }
 
 export function propertyKey(name: string): string {
+  if (name === "__proto__") return '["__proto__"]';
   return isIdentifier(name) && !reserved.has(name) ? name : JSON.stringify(name);
 }
 
@@ -74,7 +76,34 @@ const dateHelpers: Readonly<Record<string, readonly [string, (v: never) => strin
   duration: ["parseDuration", formatDuration as (v: never) => string],
 };
 
-const jsonKinds = new Set(["null", "boolean", "string", "number", "array", "object"]);
+// An application record may have a "kind" discriminator too. A helper must preserve every field.
+function isJsonNode(value: unknown): value is JsonValue {
+  if (value === null || typeof value !== "object" || !Object.hasOwn(value, "kind")) return false;
+  const node = value as JsonValue;
+  const count = Object.keys(node).length;
+  if (node.kind === "null") return count === 1;
+  if (count !== 2) return false;
+  switch (node.kind) {
+    case "boolean": return typeof node.value === "boolean";
+    case "string": return typeof node.value === "string";
+    case "number": return isNumberLexeme(node.text);
+    case "array": return Array.isArray(node.items) && node.items.every(isJsonNode);
+    case "object": return Array.isArray(node.entries) && node.entries.every(entry =>
+      entry !== null && typeof entry === "object" && Object.keys(entry).length === 2 && typeof entry.name === "string" && isJsonNode(entry.value));
+    default: return false;
+  }
+}
+
+function isDateRecord(kind: string, record: Record<string, unknown>): boolean {
+  if (!Object.hasOwn(dateHelpers, kind)) return false;
+  const count = Object.keys(record).length;
+  if (kind === "date-only") {
+    return count === 4 && ["year", "month", "day"].every(key => typeof record[key] === "number");
+  }
+  if (typeof record["ticks"] !== "bigint") return false;
+  return kind === "datetime-offset" || kind === "datetime-local-wire"
+    ? count === 3 && typeof record["offsetMinutes"] === "number" : count === 2;
+}
 
 /** A TypeScript expression that builds a public domain value, with the runtime helpers it needs. */
 export function tsLiteral(value: unknown, helpers: Set<string>, indent = ""): string {
@@ -102,7 +131,7 @@ export function tsLiteral(value: unknown, helpers: Set<string>, indent = ""): st
     helpers.add("decodeBase64");
     return `decodeBase64(${JSON.stringify(encodeBase64(value))}, "")`;
   }
-  if (isDecimal(value)) {
+  if (isDecimal(value) && Object.keys(value).length === 4) {
     helpers.add("decimalFromString");
     return `decimalFromString(${JSON.stringify(formatDecimal(value))})`;
   }
@@ -115,12 +144,12 @@ export function tsLiteral(value: unknown, helpers: Set<string>, indent = ""): st
   }
   const record = value as Record<string, unknown>;
   const kind = record["kind"];
-  if (typeof kind === "string" && kind in dateHelpers && Object.keys(record).length > 1) {
+  if (typeof kind === "string" && isDateRecord(kind, record)) {
     const [name, format] = dateHelpers[kind]!;
     helpers.add(name);
     return `${name}(${JSON.stringify(format(value as never))})`;
   }
-  if (typeof kind === "string" && jsonKinds.has(kind) && ("value" in record || "text" in record || "items" in record || "entries" in record || kind === "null")) {
+  if (isJsonNode(value)) {
     // a lossless JSON value (JsonElement, JsonNode): built from its text
     helpers.add("parseJson");
     return `parseJson(${JSON.stringify(writeJson(value as JsonValue))})`;
@@ -219,6 +248,7 @@ function formLiteral(fields: readonly ContractFormField[], value: unknown, helpe
   const inner = indent + "  ";
   const lines: string[] = [];
   for (const field of fields) {
+    if (!Object.hasOwn(body, field.name)) { continue; }
     const value = body[field.name];
     if (value === undefined) { continue; }
     // a scalar of the field's type: branded integers and Guids through their helpers, module types cast to their brands

@@ -149,6 +149,21 @@ describe("reconnecting a dropped event stream", () => {
   };
   const collect = () => { const data: unknown[] = []; return { data, sink: (e: { data: unknown }) => { data.push(e.data); } }; };
 
+  it.each([[400, "application/json"], [503, "text/event-stream"], [200, "text/plain"]] as const)(
+    "never reconnects when the body of a non-event response drops (%i %s)", async (status, media) => {
+      const fetch = vi.fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(new Response(dropping("incomplete"), { status, headers: { "content-type": media } }))
+        .mockResolvedValueOnce(new Response("data: 2\n\n", { headers: { "content-type": "text/event-stream" } }));
+      const { data, sink } = collect();
+      const result = await subscribe(resumable, {}, {
+        baseUrl: "http://api.test", transport: { fetch }, reconnect: { maxAttempts: 1, delayMs: 0 },
+      }, sink);
+      expect(result).toMatchObject({ kind: "transport-failure", reason: "read", metadata: { status } });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(data).toEqual([]);
+    },
+  );
+
   it("reconnects after the server's retry with Last-Event-ID and delivers every event once", async () => {
     const { fetch, lastEventIds } = connections(dropping("retry: 5\nid: 1\ndata: 1\n\nid: 2\ndata: 2\n\n"), "id: 3\ndata: 3\n\n");
     const { data, sink } = collect();

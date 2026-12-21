@@ -37,7 +37,7 @@ public static partial class Commands
         }
 
         var node = TisiliaSchemas.ParseStrict(File.ReadAllText(registryPath), bag);
-        if (node is not JsonObject root || !TisiliaSchemas.Instance.ValidateStructure(DocumentKind.ExplorerRegistry, root, bag))
+        if (node is null || bag.HasErrors || !TisiliaSchemas.Instance.ValidateStructure(DocumentKind.ExplorerRegistry, node, bag) || node is not JsonObject root)
         {
             Output.Report(bag, json, null);
             return ExitCodes.ConfigOrSchema;
@@ -86,7 +86,7 @@ public static partial class Commands
 
             var manifestBag = new DiagnosticBag { File = manifestPath };
             var manifestNode = TisiliaSchemas.ParseStrict(File.ReadAllText(manifestPath), manifestBag);
-            if (manifestNode is not JsonObject manifestRoot || !TisiliaSchemas.Instance.ValidateStructure(DocumentKind.CodecManifest, manifestRoot, manifestBag))
+            if (manifestNode is null || manifestBag.HasErrors || !TisiliaSchemas.Instance.ValidateStructure(DocumentKind.CodecManifest, manifestNode, manifestBag) || manifestNode is not JsonObject manifestRoot)
             {
                 bag.AddRange(manifestBag.Items);
                 continue;

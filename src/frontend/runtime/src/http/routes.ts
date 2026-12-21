@@ -1,5 +1,6 @@
 import { CodecError } from "../codec/errors.js";
-import { encodePathSegment, encodeQueryComponent, validateBaseUrl, type BuiltUrl, type QueryEntry } from "./url.js";
+import { ordinalUpper } from "../primitives/ordinalCasing.js";
+import { encodePathSegment, encodeQueryComponent, resolveEncodedUrl, validateBaseUrl, type BuiltUrl, type QueryEntry } from "./url.js";
 
 export interface RouteParameter {
   readonly kind: "parameter";
@@ -98,13 +99,16 @@ export function buildPlannedUrl(baseUrl: string, plan: RoutePlan, values: Readon
     // ASP.NET complex matching searches delimiters from right to left. Verify the recovered values, not just the URL string.
     if (active.length > 1) {
       const combined = active.map(p => p.value).join("");
+      const folded = ordinalUpper(combined);
       let end = combined.length;
       for (let i = active.length - 1; i >= 0; i--) {
         const current = active[i]!;
         if (current.part.kind === "parameter") {
           const delimiter = active[i - 1];
-          const begin = delimiter === undefined ? 0 : combined.lastIndexOf(delimiter.value, end - 1) + delimiter.value.length;
-          if (begin < 0 || combined.slice(begin, end) !== current.value) { error("complex route value is ambiguous at its separator", current.part.parameterId); }
+          // RoutePatternMatcher searches the prefix excluding the last character of the pending value.
+          const separator = delimiter === undefined ? 0 : folded.slice(0, end - 1).lastIndexOf(ordinalUpper(delimiter.value));
+          const begin = separator + (delimiter?.value.length ?? 0);
+          if (separator < 0 || combined.slice(begin, end) !== current.value) { error("complex route value is ambiguous at its separator", current.part.parameterId); }
           end = begin;
         } else {
           if (combined.slice(0, end).endsWith(current.value)) { end -= current.value.length; }
@@ -116,14 +120,5 @@ export function buildPlannedUrl(baseUrl: string, plan: RoutePlan, values: Readon
     segments.push(active.map(p => p.encoded).join(""));
   }
   for (const id of values.keys()) { if (!seen.has(id)) { error("path parameter is absent from route plan", id); } }
-  const base = validateBaseUrl(baseUrl);
-  const prefix = base.pathname.replace(/\/$/, "");
-  const path = prefix + "/" + segments.join("/");
-  const query = queryEntries.map(e => e.value === "" && e.name !== "" ? e.name : e.name + "=" + e.value).join("&");
-  const url = new URL(path + (query === "" ? "" : "?" + query), base);
-  if (url.origin !== base.origin || (prefix !== "" && url.pathname !== prefix && !url.pathname.startsWith(prefix + "/")) || url.pathname !== path) {
-    error("URL normalization left the allowed base path or changed route meaning");
-  }
-  if (url.search.slice(1) !== query) { error("URL normalization changed query meaning"); }
-  return { url, encodedPath: url.pathname, queryEntries };
+  return resolveEncodedUrl(validateBaseUrl(baseUrl), "/" + segments.join("/"), queryEntries);
 }

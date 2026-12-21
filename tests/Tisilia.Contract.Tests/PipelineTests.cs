@@ -56,6 +56,41 @@ public sealed class PipelineTests : IDisposable
         Assert.Contains(bag.Items, d => d.Severity == DiagnosticSeverity.Warning && d.Message.Contains("users.put", StringComparison.Ordinal) && d.Message.Contains("not published", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("maxBodyBytes")]
+    [InlineData("maxDepth")]
+    [InlineData("maxTokens")]
+    [InlineData("maxNumberCharacters")]
+    [InlineData("timeoutMs")]
+    [InlineData("maxDiagnosticBytes")]
+    public void Evidence_qualifies_only_under_the_observed_limits(string limit)
+    {
+        var (plan, _) = Plan(WriteConfig());
+        var closure = Generator.Closure.ContractClosure.Compute(plan!.Index, ["users.get"]);
+        var (evidence, _) = ConformanceTests.SyntheticEvidence(plan.Index, closure);
+        var path = Path.Combine(_root, "limits.evidence.json");
+        File.WriteAllText(path, evidence.ToJsonString(TisiliaJson.Options));
+
+        Pipeline.Plan? WithEvidence(DiagnosticBag bag) =>
+            Pipeline.BuildPlan(Pipeline.LoadConfig(ConfigPath, bag)!, bag, [path], new HashSet<string> { "ci" });
+
+        var matched = WithEvidence(new DiagnosticBag());
+        Assert.Equal(CoverageStatus.Qualified, matched!.Output.Manifest.Coverage.Single(c => c.OperationId == "users.get").Status);
+
+        WriteConfig(c => c["limits"]![limit] = 128);
+        var warnings = new DiagnosticBag();
+        var changed = WithEvidence(warnings);
+        var entry = changed!.Output.Manifest.Coverage.Single(c => c.OperationId == "users.get");
+        Assert.Equal(CoverageStatus.Unqualified, entry.Status);
+        Assert.Equal([Generator.Conformance.EvidenceValidator.ReasonClosureMismatch], entry.ReasonCodes);
+        Assert.Contains(warnings.Items, d => d.Rule == "SV45" && d.File == path && d.Path == "/limits" && d.Severity == DiagnosticSeverity.Warning);
+
+        WriteConfig(c => { c["limits"]![limit] = 128; c["coveragePolicy"] = "qualified-only"; });
+        var errors = new DiagnosticBag();
+        Assert.Null(WithEvidence(errors));
+        Assert.Contains(errors.Items, d => d.Code == TisiliaCodes.CoverageNotQualified && d.Severity == DiagnosticSeverity.Error);
+    }
+
     private string WriteConfig(Action<JsonObject>? change = null)
     {
         var config = JsonSerializer.SerializeToNode(new ConfigDocument
@@ -248,6 +283,47 @@ public sealed class PipelineTests : IDisposable
     }
 
     // ------------------------------------------------------------------ ownership
+
+    [Fact]
+    public void Regeneration_never_removes_a_current_file_listed_under_an_equivalent_path()
+    {
+        var (plan, bag) = Plan(WriteConfig());
+        var output = Path.Combine(_root, "web", "generated");
+        var expected = plan!.Output;
+        Assert.True(OwnedOutput.Write(output, expected, null, false, bag));
+        var path = Path.Combine(output, OutputPlan.ManifestFileName);
+        foreach (var alias in OperatingSystem.IsWindows() ? new[] { "./client.ts", "CLIENT.ts" } : new[] { "./client.ts" })
+        {
+            var manifest = JsonNode.Parse(File.ReadAllText(path))!;
+            var files = manifest["files"]!.AsArray();
+            files.Single(f => f!["path"]!.GetValue<string>() == "client.ts")!["path"] = alias;
+            File.WriteAllText(path, manifest.ToJsonString());
+            var previous = OwnedOutput.ReadManifest(output, bag);
+            Assert.NotNull(previous);
+            Assert.True(OwnedOutput.Write(output, expected, previous, false, bag));
+            Assert.Empty(OwnedOutput.Check(output, expected));
+        }
+    }
+
+    [Theory]
+    [InlineData("./client.ts")]
+    [InlineData("client.ts\0")]
+    public void A_manifest_cannot_claim_a_file_twice_or_use_an_invalid_path(string alias)
+    {
+        var (plan, bag) = Plan(WriteConfig());
+        var output = Path.Combine(_root, "web", "generated");
+        Assert.True(OwnedOutput.Write(output, plan!.Output, null, false, bag));
+        var path = Path.Combine(output, OutputPlan.ManifestFileName);
+        var manifest = JsonNode.Parse(File.ReadAllText(path))!;
+        var files = manifest["files"]!.AsArray();
+        var duplicate = files.Single(f => f!["path"]!.GetValue<string>() == "client.ts")!.DeepClone();
+        duplicate["path"] = alias;
+        files.Add(duplicate);
+        File.WriteAllText(path, manifest.ToJsonString());
+        Assert.Null(OwnedOutput.ReadManifest(output, bag));
+        Assert.Contains(bag.Items, d => d.Code == TisiliaCodes.GenerationManifest);
+        Assert.True(File.Exists(Path.Combine(output, "client.ts")));
+    }
 
     [Fact]
     public void A_generation_manifest_of_another_version_is_reported_against_itself()

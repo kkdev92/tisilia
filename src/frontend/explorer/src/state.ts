@@ -5,13 +5,14 @@ import { computed, markRaw, reactive, type Raw } from "vue";
 import { defaultLimits, isFailure, type ContractOperation, type PreparedRequest, type UploadFile } from "@kkdev92/tisilia-runtime";
 import { credentialShapes, parseAuthHints, tokenField, type AuthHint, type Credential, type CredentialShape } from "./auth.js";
 import { apiBaseOf, buildArgs, execute, executionStatus, loadExplorer, preview, summarize, type BuiltArgs, type Execution, type ExecutionStatus, type ExplorerModel, type OperationSummary } from "./explorer.js";
-import { exampleOf, FormSchema, parseFormJson, prettyJson, sanitize, type FormJson } from "./forms.js";
+import { exampleOf, formJsonErrors, FormSchema, parseFormJson, prettyJson, sanitize, type FormJson } from "./forms.js";
 import { t } from "./i18n.js";
 
 export interface Draft {
   formValues: Record<string, string>;
-  formUploads: Record<string, { files: readonly File[]; values?: readonly UploadFile[]; loading: boolean; error?: string }>;
-  binaryFile: File | undefined;
+  /** Keep the native selections so remounting an editor can restore its file inputs. */
+  formUploads: Record<string, { files: FileList; values?: readonly UploadFile[]; loading: boolean; error?: string }>;
+  binaryFiles: FileList | undefined;
   binaryBody: Uint8Array | undefined;
   binaryError: string | undefined;
   binaryLoading: boolean;
@@ -152,27 +153,33 @@ window.addEventListener("hashchange", applyHash);
 
 function freshDraft(op: ContractOperation): Draft {
   const body = (op.requestBody.kind === "json" || op.requestBody.kind === "xml") && store.schema !== undefined ? exampleOf(store.schema.body(op.requestBody.use)) : undefined;
-  return { formValues: Object.create(null) as Record<string, string>, formUploads: Object.create(null) as Draft["formUploads"], parameters: {}, body, bodyText: body === undefined ? "" : prettyJson(sanitize(body)), editor: "json", raw: false, jsonError: undefined, touched: {}, attempted: false, edited: false, binaryFile: undefined, binaryBody: undefined, binaryError: undefined, binaryLoading: false };
+  return { formValues: Object.create(null) as Record<string, string>, formUploads: Object.create(null) as Draft["formUploads"], parameters: Object.create(null) as Record<string, string>, body, bodyText: body === undefined ? "" : prettyJson(sanitize(body)), editor: "json", raw: false, jsonError: undefined, touched: {}, attempted: false, edited: false, binaryFiles: undefined, binaryBody: undefined, binaryError: undefined, binaryLoading: false };
 }
 
-export async function selectFormFiles(draft: Draft, name: string, files: readonly File[]): Promise<void> {
-  draft.formUploads[name] = { files, loading: files.length > 0 };
-  const selection = draft.formUploads[name]!;
+export async function selectFormFiles(draft: Draft, name: string, files: FileList | null): Promise<void> {
   draft.edited = true;
   draft.touched["/body"] = true;
+  if (!files?.length) { delete draft.formUploads[name]; return; }
+  draft.formUploads[name] = { files, loading: true };
+  const selection = draft.formUploads[name]!;
   try {
-    const total = Object.values(draft.formUploads).reduce((n, s) => n + s.files.reduce((m, f) => m + f.size, 0), 0);
+    const total = Object.values(draft.formUploads).reduce((n, s) => n + Array.from(s.files).reduce((m, f) => m + f.size, 0), 0);
     if (total > defaultLimits.maxBodyBytes) { selection.error = t().uploadTooLarge; return; }
     const values: UploadFile[] = [];
-    for (const file of files) { values.push({ fileName: file.name, bytes: new Uint8Array(await file.arrayBuffer()) }); }
+    for (const file of files) {
+      if (draft.formUploads[name] !== selection) { return; }
+      values.push({ fileName: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+    }
     if (draft.formUploads[name] === selection) { selection.values = values; }
   } catch { if (draft.formUploads[name] === selection) { selection.error = t().uploadReadFailed; } }
   finally { selection.loading = false; }
 }
 
 /** Read a selected finite file in memory, rejecting oversized inputs before allocating their bytes. */
-export async function selectBinaryFile(draft: Draft, file: File | undefined): Promise<void> {
-  draft.binaryFile = file;
+export async function selectBinaryFile(draft: Draft, files: FileList | null): Promise<void> {
+  draft.binaryFiles = files?.length ? files : undefined;
+  const selection = draft.binaryFiles;
+  const file = selection?.[0];
   draft.binaryBody = undefined;
   draft.binaryError = undefined;
   draft.binaryLoading = file !== undefined;
@@ -182,11 +189,11 @@ export async function selectBinaryFile(draft: Draft, file: File | undefined): Pr
   try {
     if (file.size > defaultLimits.maxBodyBytes) { draft.binaryError = t().uploadTooLarge; return; }
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (draft.binaryFile === file) { draft.binaryBody = bytes; }
+    if (draft.binaryFiles === selection) { draft.binaryBody = bytes; }
   } catch {
-    if (draft.binaryFile === file) { draft.binaryError = t().uploadReadFailed; }
+    if (draft.binaryFiles === selection) { draft.binaryError = t().uploadReadFailed; }
   } finally {
-    if (draft.binaryFile === file) { draft.binaryLoading = false; }
+    if (draft.binaryFiles === selection) { draft.binaryLoading = false; }
   }
 }
 
@@ -210,6 +217,7 @@ export function switchEditor(draft: Draft, editor: "form" | "json"): void {
     return;
   }
   if (editor === "json") {
+    if (formJsonErrors(draft.body).length > 0) { return; }
     draft.bodyText = draft.body === undefined ? "" : prettyJson(sanitize(draft.body));
     draft.editor = "json";
     return;
@@ -227,6 +235,18 @@ export function switchEditor(draft: Draft, editor: "form" | "json"): void {
 /** The arguments the draft stands for, with every input error (built by the codecs, never by the page). */
 export function argsOf(op: ContractOperation, draft: Draft): BuiltArgs {
   const model = store.model!;
+  if (draft.editor === "form") {
+    const errors = formJsonErrors(draft.body);
+    if (errors.length > 0) {
+      const built = buildArgs(model, op, { parameters: draft.parameters, body: "" });
+      return { args: built.args, errors: [...built.errors.filter(e => e.code !== "body-required"), ...errors] };
+    }
+  }
+  if (draft.raw && op.requestBody.kind === "json") {
+    // Raw JSON bypasses just the body codec. Parameter errors must still block execution.
+    const built = buildArgs(model, op, { parameters: draft.parameters, body: "" });
+    return { args: built.args, errors: built.errors.filter(e => e.code !== "body-required") };
+  }
   if (op.requestBody.kind === "form") {
     const built = buildArgs(model, op, { parameters: draft.parameters, body: "", formValues: draft.formValues, formFiles: Object.fromEntries(Object.entries(draft.formUploads).filter(([, s]) => s.values !== undefined).map(([name, s]) => [name, s.values!])) });
     const errors = Object.entries(draft.formUploads).flatMap(([name, s]) => s.loading || s.error !== undefined ? [{ path: "/body/" + name, message: s.loading ? t().uploadReading : s.error! }] : []);
@@ -258,7 +278,7 @@ export function previewOf(op: ContractOperation, draft: Draft, built: BuiltArgs)
   if (operation === undefined) {
     return { error: "operation not in the registry" };
   }
-  if (!draft.raw && built.errors.length > 0) {
+  if (built.errors.length > 0) {
     return { error: built.errors[0]!.path + ": " + built.errors[0]!.message };
   }
   try {
@@ -277,12 +297,13 @@ export async function send(op: ContractOperation): Promise<SendOutcome> {
   }
   const draft = draftOf(op);
   const built = argsOf(op, draft);
-  if (!draft.raw && built.errors.length > 0) {
+  if (built.errors.length > 0) {
     // the fields say what is wrong, the first one gets the focus, and the request line counts them: no toast on top
     draft.attempted = true;
     return "invalid";
   }
   const credentials = store.credentials;
+  const raw = draft.raw;
   const controller = new AbortController();
   controllers.set(op.id, controller);
   store.running[op.id] = true;
@@ -293,17 +314,22 @@ export async function send(op: ContractOperation): Promise<SendOutcome> {
       expectedSemanticHash: store.model!.document.semanticHash,
       semanticHashHeader: store.semanticHashHeader,
       signal: controller.signal,
-      ...(draft.raw ? { rawBody: rawBodyOf(draft) } : {}),
+      ...(raw ? { rawBody: rawBodyOf(draft) } : {}),
     });
+    if (controllers.get(op.id) !== controller) {
+      return "skipped";
+    }
     const result = execution.result;
     const data = result !== undefined && !isFailure(result) && "data" in result ? (result as { data?: unknown }).data : undefined;
     runs.set(
       op.id,
-      markRaw({ operationId: op.id, at: new Date(), execution, status: executionStatus(execution), args: draft.raw ? undefined : built.args, credentials: credentialShapes(credentials), token: tokenField(data) }),
+      markRaw({ operationId: op.id, at: new Date(), execution, status: executionStatus(execution), args: raw ? undefined : built.args, credentials: credentialShapes(credentials), token: tokenField(data) }),
     );
   } finally {
-    store.running[op.id] = false;
-    controllers.delete(op.id);
+    if (controllers.get(op.id) === controller) {
+      store.running[op.id] = false;
+      controllers.delete(op.id);
+    }
   }
   return "sent";
 }
@@ -326,6 +352,11 @@ export function authorize(credentials: Credential[]): void {
 /** Sign out: credentials and every response are forgotten together. */
 export function signOut(): void {
   store.credentials = [];
+  for (const [id, controller] of controllers) {
+    controllers.delete(id);
+    store.running[id] = false;
+    controller.abort();
+  }
   runs.clear();
   notify(t().signedOut);
 }

@@ -403,10 +403,7 @@ function boundContext({ bindings }: ContractLookup, codec: ContractCodec): (cont
   if (entries.length === 0) {
     return (context) => context;
   }
-  const record: Record<string, string> = {};
-  for (const entry of entries) {
-    record[entry.name] = entry.value;
-  }
+  const record = Object.fromEntries(entries.map(entry => [entry.name, entry.value]));
   return (context) => withContext(context, record);
 }
 
@@ -662,7 +659,7 @@ function parameterDescriptor({ types, binders, registry }: ContractLookup, op: C
           : codecBinder(() => registry.get(valueCodec), p.location, binderOptions),
     presence: p.presence,
     nullable: p.use.semanticNullable,
-    get: (args) => (args as Readonly<Record<string, unknown>>)[p.name],
+    get: (args) => p.name in (args as object) && Object.hasOwn(args as object, p.name) ? (args as Readonly<Record<string, unknown>>)[p.name] : undefined,
   };
 }
 

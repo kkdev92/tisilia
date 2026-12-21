@@ -10,6 +10,63 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ### Fixed
 
+- Route construction preserves leading slashes in a root catch-all, encodes literal
+  percent signs once and rejects path changes during URL normalization. Base URLs
+  with an empty query or fragment are rejected too.
+- Hydration rejects incomplete records and checks the response body kind and media
+  type before reusing a cached case. XML stays server-only. Decoding a response
+  no longer reports success when its status or body contradicts the selected case.
+- XML parsing now agrees on a single byte order mark for text and bytes. It accepts
+  leading zeros in character references and rejects unknown entity names and invalid
+  white space in declarations.
+- Reactive request previews and cache keys update when an optional parameter or
+  body member is added after the first read.
+- Binding scope checks distinguish settings that contain delimiters. A repeated
+  setting name reports an error at the second declaration.
+- Generated and interpreted clients keep codec settings named `__proto__` and
+  read only supplied parameters. TypeScript callers can omit optional properties
+  named after object methods such as `constructor`. Explorer preserves these names in form input
+  and code samples and keeps ordinary fields alongside a `kind` discriminator.
+- Explorer leaves shortcut keys to the input method while text composition is active.
+- JSON encoding rejects malformed nodes and cycles before sending a request. Repeated
+  fields and arrays reject missing entries even when an inherited value exists at
+  that index. Form members set to `undefined` now report the offending field.
+- Conformance validation rejects evidence for different limits and inconsistent passing case counts.
+- Explorer keeps file selections and invalid JSON edits when reopening an operation and blocks submission of stale values.
+- Downloads preserve received bytes when a transport reuses its read buffer.
+- Nuxt refetches cached responses that do not match the declared case and exposes request preparation failures through the server result.
+- Regeneration keeps current files when the previous manifest uses an equivalent path.
+  Portable projects report conflicting converter names before writing any files, and module
+  imports get distinct TypeScript identifiers even when their ids differ only by separators.
+- Typed input now checks duplicate JSON and XML fields, retains extension data and accepts
+  JSON null tokens for non-nullable JSON values. A union rejects conflicting discriminators
+  that would change the selected variant during reading.
+- The CLI now diagnoses duplicate output paths, invalid portable ownership entries and control
+  numbers at the lower bound of Int64. Invalid document roots produce error diagnostics.
+  A hash preview uses the same updated profile fingerprints as a write.
+- Complex route parameters follow the server's case-insensitive delimiter search, including
+  the final character of the parameter value.
+- Explorer clears a failed form switch notice when the JSON is edited and accepts the first
+  empty row in a repeated query field. Raw JSON preview and execution
+  preserve the edited text while still checking the URL, headers and byte limit. Signing out
+  cancels pending calls so their responses cannot reappear.
+- Nuxt reuses the server-rendered envelope during hydration when the server forwards an
+  allowlisted header that the browser does not have.
+- Dictionary keys now compare equal for decimal values with different scales, offset timestamps for the
+  same instant and signed floating-point zeros. Numeric keys accept missing digits on one side of a
+  decimal point. Keys and editor input reject doubled signs.
+- Repeated request parameters reject missing array entries before sending. Streamed uploads release
+  the source reader when the request ends and report read errors even when a fetch adapter handles them.
+- Resetting the Nuxt scope clears pending operations and cached envelopes with explicit keys.
+- Numeric codecs now read zero-padded exponents and preserve zero at extreme exponents. Decimal values
+  with redundant fractional zeros are accepted when they fit exactly. Single-precision formatting now
+  matches the shortest round trip at powers of two and rounds decimal ties to even.
+- Unsigned integers reject signed dictionary keys and negative zero on the wire. Enum codecs reject
+  unsafe 64-bit number inputs and report malformed numeric input through `CodecError`.
+- Date, time, duration and offset records are checked against their declared `kind` before encoding.
+- Streaming requests release completed waits as they go. A failed provider, fetch or read that crosses
+  the deadline now reports a timeout. Subscriptions no longer retry a failed read of an HTTP error
+  or another response that was not selected as a resumable event stream.
 - Schema validation now reports a `TIS1002` diagnostic if a pattern match times out. Previously the exception could
   interrupt contract loading.
 - Event subscriptions honor a complete `retry:` line even if the connection drops before the next event.

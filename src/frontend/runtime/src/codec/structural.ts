@@ -4,6 +4,7 @@ import { CodecError } from "./errors.js";
 import { carrier, inGraph, registerDecoded, resolveDecoded, validatedCopy, withoutUnusedIds, writeReference } from "./graph.js";
 import { TisiliaMap, type KeyComparer } from "./map.js";
 import { ordinalEqualsIgnoreCase, ordinalUpper } from "../primitives/ordinalCasing.js";
+import { integerRanges, isCanonicalIntegerLexeme } from "../primitives/integers.js";
 
 /** Lazy codec reference so that recursive types do not recurse at module initialization. */
 export type CodecRef<T> = Codec<T> | (() => Codec<T>);
@@ -120,7 +121,8 @@ export function objectCodec<T extends object>(d: ObjectCodecDescriptor): Codec<T
   };
   const fill = (source: Record<string, unknown>, out: Record<string, unknown>, ctx: CodecContext): void => {
     for (const p of props) {
-      const has = Object.prototype.hasOwnProperty.call(source, p.name);
+      // A reactive consumer tracks the presence of an optional field before it is added.
+      const has = p.name in source && Object.hasOwn(source, p.name);
       if (!has) {
         if (p.presence === "required") {
           throw new CodecError("missing-required", ctx.child(p.name).path, `required property '${p.name}' is missing`, d.id);
@@ -140,7 +142,7 @@ export function objectCodec<T extends object>(d: ObjectCodecDescriptor): Codec<T
       }
       out[p.name] = resolve(p.codec).validateDomain(v, ctx.child(p.name));
     }
-    if (d.extensionProperty !== undefined && d.extension !== undefined && Object.prototype.hasOwnProperty.call(source, d.extensionProperty)) {
+    if (d.extensionProperty !== undefined && d.extension !== undefined && d.extensionProperty in source && Object.hasOwn(source, d.extensionProperty)) {
       const ext = source[d.extensionProperty];
       if (!(ext instanceof Map)) {
         throw new CodecError("type-mismatch", ctx.child(d.extensionProperty).path, "extension data must be a Map", d.id);
@@ -148,6 +150,9 @@ export function objectCodec<T extends object>(d: ObjectCodecDescriptor): Codec<T
       const extCodec = resolve(d.extension);
       const copy = new Map<string, unknown>();
       for (const [k, v] of ext) {
+        if (typeof k !== "string") {
+          throw new CodecError("type-mismatch", ctx.child(d.extensionProperty).path, "extension names must be strings", d.id);
+        }
         if (props.some((p) => matchesName(d.nameMatching, p.name, k))) {
           throw new CodecError("unexpected-property", ctx.child(k).path, `extension entry '${k}' collides with a known property`, d.id);
         }
@@ -317,20 +322,43 @@ export function objectCodec<T extends object>(d: ObjectCodecDescriptor): Codec<T
       throw new CodecError("type-mismatch", ctx.path, "object required", d.id);
     }
     const out = createRecord();
+    let extension: Map<string, unknown> | undefined;
     for (const entry of input.entries) {
       const p = props.find((x) => matchesName(d.nameMatching, x.name, entry.name));
       if (p === undefined) {
-        throw new CodecError("unexpected-property", ctx.child(entry.name).path, `unknown property '${entry.name}'`, d.id);
+        const path = ctx.child(entry.name);
+        if (d.readAdditional !== "capture") {
+          throw new CodecError("unexpected-property", path.path, `unknown property '${entry.name}'`, d.id);
+        }
+        if (d.extension === undefined || d.extensionProperty === undefined) {
+          throw new CodecError("unsupported", path.path, "capture policy without extension codec or property", d.id);
+        }
+        extension ??= new Map();
+        if (d.duplicates === "reject" && extension.has(entry.name)) {
+          throw new CodecError("duplicate-property", path.path, `duplicate property '${entry.name}'`, d.id);
+        }
+        const codec = resolve(d.extension);
+        if (codec.parseRequestInput === undefined) {
+          throw new CodecError("unsupported", path.path, `extension codec '${codec.id}' has no request input capability`, codec.id);
+        }
+        extension.set(entry.name, codec.parseRequestInput(entry.value, path));
+        continue;
       }
-      if (entry.value.kind === "null") {
+      if (d.duplicates === "reject" && Object.hasOwn(out, p.name)) {
+        throw new CodecError("duplicate-property", ctx.child(entry.name).path, `duplicate property '${entry.name}'`, d.id);
+      }
+      const codec = resolve(p.codec);
+      if (entry.value.kind === "null" && !(codec.ownsNullToken === true && !p.nullable)) {
         out[p.name] = null;
         continue;
       }
-      const codec = resolve(p.codec);
       if (codec.parseRequestInput === undefined) {
         throw new CodecError("unsupported", ctx.child(p.name).path, `codec '${codec.id}' has no request input capability`, codec.id);
       }
       out[p.name] = codec.parseRequestInput(entry.value, ctx.child(p.name));
+    }
+    if (extension !== undefined && d.extensionProperty !== undefined) {
+      out[d.extensionProperty] = extension;
     }
     return out;
   }
@@ -360,8 +388,8 @@ export function arrayCodec<E>(d: ArrayCodecDescriptor): Codec<readonly (E | null
       const element = resolve(d.element);
       // an index loop (not Array#map) so that holes are seen instead of skipped
       for (let i = 0; i < value.length; i++) {
-        const item: unknown = value[i];
-        if (!(i in value) || item === undefined) {
+        const item: unknown = Object.hasOwn(value, i) ? value[i] : undefined;
+        if (item === undefined) {
           throw new CodecError("undefined-not-allowed", ctx.child(i).path, "array holes and undefined are not JSON", d.id);
         }
         if (item === null) {
@@ -679,17 +707,6 @@ export interface EnumCodecDescriptor {
   readonly stringForm: boolean;
 }
 
-const enumRanges: Record<EnumCodecDescriptor["underlying"], readonly [bigint, bigint]> = {
-  int8: [-128n, 127n],
-  uint8: [0n, 255n],
-  int16: [-32768n, 32767n],
-  uint16: [0n, 65535n],
-  int32: [-2147483648n, 2147483647n],
-  uint32: [0n, 4294967295n],
-  int64: [-9223372036854775808n, 9223372036854775807n],
-  uint64: [0n, 18446744073709551615n],
-};
-
 /** An enum's number in a string: a sign and digits, as System.Text.Json's enum converter reads one. */
 const integerText = /^[+-]?[0-9]+$/;
 
@@ -699,7 +716,7 @@ const integerText = /^[+-]?[0-9]+$/;
  * names (case-insensitive on read), integer strings, integers; Flags written as "A, B"; undefined values as numbers.
  */
 export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
-  const [min, max] = enumRanges[d.underlying];
+  const [min, max] = integerRanges[d.underlying];
   const big = d.underlying === "int64" || d.underlying === "uint64";
   const toDomain = (v: bigint): number | bigint => (big ? v : Number(v));
   const byValue = new Map<bigint, EnumMember>();
@@ -718,6 +735,9 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     if (typeof v === "bigint") {
       value = v;
     } else if (typeof v === "number" && Number.isInteger(v)) {
+      if (big && !Number.isSafeInteger(v)) {
+        throw new CodecError("precision", ctx.path, "a 64-bit enum outside the safe integer range requires a bigint", d.id);
+      }
       value = BigInt(v);
     } else {
       throw new CodecError("type-mismatch", ctx.path, "enum requires an integer value", d.id);
@@ -763,6 +783,12 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     }
     return rest === 0n ? names.join(", ") : undefined;
   };
+  const parseNumber = (text: string, ctx: CodecContext): number | bigint => {
+    if (!isCanonicalIntegerLexeme(text, d.underlying)) {
+      throw new CodecError("grammar", ctx.path, "enum requires an integer lexeme", d.id);
+    }
+    return toDomain(validate(BigInt(text), ctx));
+  };
   const parseName = (text: string, ctx: CodecContext): bigint => {
     if (integerText.test(text)) {
       return validate(BigInt(text), ctx);
@@ -796,10 +822,7 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     },
     decodeResponse: (w, ctx) => {
       if (w.kind === "number") {
-        if (!/^-?(?:0|[1-9][0-9]*)$/.test(w.text)) {
-          throw new CodecError("grammar", ctx.path, "enum requires an integer lexeme", d.id);
-        }
-        return toDomain(validate(BigInt(w.text), ctx));
+        return parseNumber(w.text, ctx);
       }
       if (w.kind === "string" && d.stringForm) {
         return toDomain(parseName(written(w.value, ctx), ctx));
@@ -817,7 +840,7 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
         return toDomain(parseName(input.trim(), ctx));
       }
       if (input.kind === "number") {
-        return toDomain(validate(BigInt(input.text), ctx));
+        return parseNumber(input.text, ctx);
       }
       if (input.kind === "string") {
         return toDomain(parseName(input.value, ctx));
@@ -908,6 +931,14 @@ export function taggedUnionCodec<T extends object>(d: TaggedUnionDescriptor): Co
     }
     return variant;
   };
+  // The selected object codec can match names case-insensitively and keep the last value.
+  // Its result must still belong to the variant that actually read the payload.
+  const checkedVariant = (value: unknown, selected: TaggedUnionVariant, ctx: CodecContext): T => {
+    if (tagOf(value, ctx) !== selected) {
+      throw new CodecError("duplicate-property", ctx.child(d.discriminator).path, "conflicting discriminator values", d.id);
+    }
+    return value as T;
+  };
   return {
     id: d.id,
     typeId: d.typeId,
@@ -944,7 +975,7 @@ export function taggedUnionCodec<T extends object>(d: TaggedUnionDescriptor): Co
       if (codec.decodeResponse === undefined) {
         throw new CodecError("unsupported", ctx.path, `codec '${codec.id}' has no response capability`, codec.id);
       }
-      return codec.decodeResponse(w, ctx) as T;
+      return checkedVariant(codec.decodeResponse(w, ctx), variant, ctx);
     },
     // Explorer typed input: the discriminator picks the variant as on the wire, and the variant reads the whole object
     // (the tag is one of its properties); the contract declares this capability for every union codec
@@ -968,7 +999,7 @@ export function taggedUnionCodec<T extends object>(d: TaggedUnionDescriptor): Co
       if (codec.parseRequestInput === undefined) {
         throw new CodecError("unsupported", ctx.path, `codec '${codec.id}' has no request input capability`, codec.id);
       }
-      return codec.parseRequestInput(input, ctx) as T;
+      return checkedVariant(codec.parseRequestInput(input, ctx), variant, ctx);
     },
   };
 }

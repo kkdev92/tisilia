@@ -1,4 +1,5 @@
 import { isRequestIdentity } from "./identity.js";
+import { isWellFormedUnicode } from "./primitives/text.js";
 
 /**
  * Hydration envelopes. JSON bodies stay as `bodyText` so that no number precision is lost in the Nuxt
@@ -73,17 +74,29 @@ function requireString(o: Record<string, unknown>, key: string, pattern?: RegExp
   return v;
 }
 
+function requireBodyText(o: Record<string, unknown>): string {
+  const text = requireString(o, "bodyText");
+  if (!isWellFormedUnicode(text)) {
+    throw new EnvelopeError("/bodyText", "envelope.bodyText cannot be encoded as UTF-8 without replacement");
+  }
+  return text;
+}
+
 function requireHeaders(o: Record<string, unknown>): { name: string; value: string }[] {
   const v = o["headers"];
   if (!Array.isArray(v)) {
     throw new EnvelopeError("/headers", "envelope.headers must be an array");
   }
-  return v.map((h, i) => {
-    if (!isRecord(h) || typeof h["name"] !== "string" || h["name"].length === 0 || typeof h["value"] !== "string" || Object.keys(h).length !== 2) {
+  const headers: { name: string; value: string }[] = [];
+  for (let i = 0; i < v.length; i++) {
+    const h: unknown = Object.hasOwn(v, i) ? v[i] : undefined;
+    if (!isRecord(h) || !Object.hasOwn(h, "name") || !Object.hasOwn(h, "value") ||
+        typeof h["name"] !== "string" || h["name"].length === 0 || typeof h["value"] !== "string" || Object.keys(h).length !== 2) {
       throw new EnvelopeError(`/headers/${i}`, "invalid header entry");
     }
-    return { name: h["name"], value: h["value"] };
-  });
+    headers.push({ name: h["name"], value: h["value"] });
+  }
+  return headers;
 }
 
 function requireStatus(o: Record<string, unknown>): number {
@@ -95,6 +108,11 @@ function requireStatus(o: Record<string, unknown>): number {
 }
 
 function checkKeys(o: Record<string, unknown>, allowed: readonly string[]): void {
+  for (const k of allowed) {
+    if (!Object.hasOwn(o, k)) {
+      throw new EnvelopeError("/" + k, `missing envelope field '${k}'`);
+    }
+  }
   for (const k of Object.keys(o)) {
     if (!allowed.includes(k)) {
       throw new EnvelopeError("/" + k, `unknown envelope field '${k}'`);
@@ -123,19 +141,23 @@ export function parseHydrationEnvelope(value: unknown): HydrationEnvelope {
   if (!isRequestIdentity(base.requestIdentity)) {
     throw new EnvelopeError("/requestIdentity", "invalid request identity");
   }
-  if (base.scopeNonce.length < 16) {
+  // JSON Schema minLength counts code points. At 32 code units there are at least 16.
+  if (base.scopeNonce.length < 32 && Array.from(base.scopeNonce).length < 16) {
     throw new EnvelopeError("/scopeNonce", "scopeNonce too short");
   }
   switch (value["kind"]) {
     case "json":
+    case "text": {
       checkKeys(value, [...baseKeys, "responseCaseId", "status", "mediaType", "bodyText", "headers"]);
-      return { ...base, kind: "json", responseCaseId: requireString(value, "responseCaseId", idPattern), status: requireStatus(value), mediaType: requireString(value, "mediaType"), bodyText: requireString(value, "bodyText"), headers: requireHeaders(value) };
+      const mediaType = requireString(value, "mediaType");
+      if (mediaType.length === 0) {
+        throw new EnvelopeError("/mediaType", "envelope.mediaType cannot be empty");
+      }
+      return { ...base, kind: value["kind"], responseCaseId: requireString(value, "responseCaseId", idPattern), status: requireStatus(value), mediaType, bodyText: requireBodyText(value), headers: requireHeaders(value) };
+    }
     case "bodyless":
       checkKeys(value, [...baseKeys, "responseCaseId", "status", "headers"]);
       return { ...base, kind: "bodyless", responseCaseId: requireString(value, "responseCaseId", idPattern), status: requireStatus(value), headers: requireHeaders(value) };
-    case "text":
-      checkKeys(value, [...baseKeys, "responseCaseId", "status", "mediaType", "bodyText", "headers"]);
-      return { ...base, kind: "text", responseCaseId: requireString(value, "responseCaseId", idPattern), status: requireStatus(value), mediaType: requireString(value, "mediaType"), bodyText: requireString(value, "bodyText"), headers: requireHeaders(value) };
     case "failure": {
       checkKeys(value, [...baseKeys, "code", "safeMessageId"]);
       const code = requireString(value, "code");

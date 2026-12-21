@@ -86,6 +86,10 @@ export async function runHttpCases(runtime, operations, client, baseUrl, browser
   }
   const customJson = client ? await client.jsonCustom({ body: { largeNumber: 9007199254740993n } }) : await runtime.execute(operations.get("json.custom"), { body: { largeNumber: 9007199254740993n } }, { baseUrl });
   equal(customJson.kind, "response", "endpoint JSON options"); check(customJson.data.large_number === 9007199254740993n, "request and response JSON profiles are distinct"); results.push("json.custom");
+  const jsonFieldArgs = { body: { item: runtime.parseJson('{"n":9007199254740993,"empty":null}') } };
+  const jsonField = client ? await client.jsonField(jsonFieldArgs) : await runtime.execute(operations.get("json.field"), jsonFieldArgs, { baseUrl });
+  equal(jsonField.kind, "response", "JSON field");
+  equal(runtime.writeJson(jsonField.data.item), '{"n":9007199254740993,"empty":null}', "JSON field preserves values"); results.push("json.field");
   const mvcJson = client ? await client.mvcJson({ body: { largeNumber: 9007199254740993n } }) : await runtime.execute(operations.get("mvc.json"), { body: { largeNumber: 9007199254740993n } }, { baseUrl });
   equal(mvcJson.kind, "response", "MVC declared JSON"); check(mvcJson.data.large_number === 9007199254740993n, "MVC response options"); results.push("mvc.json");
   const nestedArgs = { body: { "title_text": "日本😀", "Details.Id": 9007199254740993n, "Details.Tags": ["one", "日本😀"], Mode: 9007199254740993n } };
@@ -163,10 +167,14 @@ export async function runHttpCases(runtime, operations, client, baseUrl, browser
   const calls = async () => (await (await fetch(new URL("/counts", baseUrl))).json()).calls;
   for (const id of ["upload.stream", "upload.pipe"]) {
     if (!browser) {
-      const result = await call(id, { body: streamOf(new Uint8Array(known)) });
+      const body = streamOf(new Uint8Array(known));
+      const result = await call(id, { body });
       equal(result.kind, "response", id + " streamed");
       equal([...result.data.bytes], known, id + " streamed bytes");
-      equal((await call(id, { body: streamOf(new Uint8Array(known)) }, { limits: { maxBodyBytes: 4 } })).kind, "limit-failure", id + " streamed limit");
+      equal(body.locked, false, id + " source released");
+      const oversized = streamOf(new Uint8Array(known));
+      equal((await call(id, { body: oversized }, { limits: { maxBodyBytes: 4 } })).kind, "limit-failure", id + " streamed limit");
+      equal(oversized.locked, false, id + " oversized source released");
     } else {
       const before = await calls();
       let refused;
@@ -199,6 +207,7 @@ export async function runHttpCases(runtime, operations, client, baseUrl, browser
     ["route.default", {}, "1", null], ["route.default", { page: 1 }, "1", null], ["route.default", { page: 2 }, "2", null],
     ["route.complex", { filename: "report" }, "report", null],
     ["route.complex", { filename: "report.v1", ext: "pdf" }, "report.v1", "pdf"],
+    ["route.complex", { filename: "report", ext: "v1." }, "report", "v1."],
     ["route.star", { path: "file" }, "file", null], ["route.stars", { path: "a/b" }, "a/b", null],
     ...["/a", "a//b/", "a b/日本😀/%2e/%252e/a+b", ".well-known", "https://example?x#fragment"].map(path => ["route.stars", { path }, path, null]),
     ["route.incoming", { id: "xyz" }, "xyz", null], ["route.name", { 名前: "日本😀" }, "日本😀", null], ["route.casing", { id: "case" }, "case", null],

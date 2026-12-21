@@ -141,13 +141,17 @@ export function hiddenGuardHeader(raw: RawOutcome, header: string | undefined): 
     + `(Access-Control-Expose-Headers; ASP.NET Core: WithExposedHeaders("${header}")), otherwise the guard does not run in the browser`;
 }
 
-/** Whether a cached envelope may be reused in the current scope (scope changes discard everything; SV47 scope/contract/operation correspondence). */
-export function envelopeMatchesScope(value: unknown, expected: EnvelopeCheck): value is HydrationEnvelope {
+/** With an operation, also check the declared browser-safe case and status before reusing the envelope. */
+export function envelopeMatchesScope(value: unknown, expected: EnvelopeCheck, operation?: OperationDescriptor): value is HydrationEnvelope {
   try {
     const envelope = parseHydrationEnvelope(value);
+    if (operation !== undefined) {
+      return checkHydrationEnvelope(operation, envelope, expected) === undefined;
+    }
     return envelope.semanticHash === expected.semanticHash && envelope.operationId === expected.operationId && envelope.scopeNonce === expected.scopeNonce;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof EnvelopeError) { return false; }
+    throw error;
   }
 }
 

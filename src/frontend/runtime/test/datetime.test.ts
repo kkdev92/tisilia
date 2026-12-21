@@ -7,6 +7,26 @@ import { mapCodec } from "../src/codec/structural.js";
 import { TisiliaMap } from "../src/codec/map.js";
 
 const context = createCodecContext({ profileId: "test" });
+describe("temporal domain validation", () => {
+  it.each([
+    ["date-only", "2024-02-29", "time-only"],
+    ["time-only", "12:34:56", "duration"],
+    ["duration", "12:34:56", "time-only"],
+    ["datetime-offset", "2024-02-29T12:34:56+09:00", "datetime-local-wire"],
+  ] as const)("requires a %s record even when the fields overlap", (name, text, other) => {
+    const codec = scalarCodec<Record<string, unknown>>(name);
+    const valid = codec.decodeResponse!({ kind: "string", value: text }, context);
+    expect(codec.encodeRequest!(valid, context)).toEqual({ kind: "string", value: text });
+    const { kind, ...fields } = valid;
+    expect(kind).toBe(name);
+    for (const value of [fields, { ...fields, kind: other }]) {
+      expect(() => codec.validateDomain(value, context)).toThrow(CodecError);
+      expect(() => codec.encodeRequest!(value, context)).toThrow(CodecError);
+      expect(() => codec.encodeKey!(value, context)).toThrow(CodecError);
+    }
+  });
+});
+
 describe("mixed DateTime", () => {
   it.each([
     ["2026-09-30T06:04:05.1234567Z", "datetime-utc"],

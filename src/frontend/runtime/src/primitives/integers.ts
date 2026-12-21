@@ -24,13 +24,14 @@ export const integerRanges: Readonly<Record<IntegerScalarName, readonly [bigint,
 /** Canonical integer grammar `-?(0|[1-9][0-9]*)` (unsigned scalars additionally forbid the sign). */
 const canonicalInteger = /^-?(?:0|[1-9][0-9]*)$/;
 
-export function isCanonicalIntegerLexeme(text: string): boolean {
-  return canonicalInteger.test(text);
+export function isCanonicalIntegerLexeme(text: string, name?: IntegerScalarName): boolean {
+  // Negative integers fail the unsigned range check, but BigInt would erase the sign on -0.
+  return canonicalInteger.test(text) && !(text === "-0" && name !== undefined && integerRanges[name][0] === 0n);
 }
 
 /** Parses a JSON number lexeme as an integer scalar. Fractions and exponents are rejected like System.Text.Json does for integer types. */
 export function parseIntegerLexeme(name: IntegerScalarName, text: string, path: string): bigint {
-  if (!canonicalInteger.test(text)) {
+  if (!isCanonicalIntegerLexeme(text, name)) {
     throw new CodecError("grammar", path, `${name} requires an integer lexeme without fraction or exponent`);
   }
   const value = BigInt(text);
@@ -38,8 +39,7 @@ export function parseIntegerLexeme(name: IntegerScalarName, text: string, path: 
 }
 
 /**
- * Parses the string form accepted by JsonNumberHandling.AllowReadingFromString / dictionary keys: an optional sign
- * and digits, leading zeros allowed (observed on .NET 11: "012" and "+12" accepted, " 1" and "1e1" rejected).
+ * Parses form text with an optional sign and leading zeros. Unsigned dictionary keys disallow both signs.
  */
 export function parseIntegerString(name: IntegerScalarName, text: string, path: string): bigint {
   if (!/^[+-]?[0-9]+$/.test(text)) {

@@ -45,7 +45,7 @@ function resize(field: ContractFormField, count: number): void {
       <div class="form-actions"><button type="button" class="btn small" :aria-label="t().formAddItem + ': ' + keyOf(field)" :disabled="countOf(field) >= 1024" @click="resize(field, countOf(field) + 1)">{{ t().formAddItem }}</button>
       <button v-if="countOf(field) > 0" type="button" class="btn small" :aria-label="t().formRemoveItem + ': ' + keyOf(field)" @click="resize(field, countOf(field) - 1)">{{ t().formRemoveItem }}</button></div>
     </div>
-    <input v-else-if="field.kind === 'file'" :id="'form-' + domKey + '-' + keyOf(field)" data-form-file class="input" type="file" :multiple="field.repeated" @change="selectFormFiles(draft, keyOf(field), Array.from(($event.target as HTMLInputElement).files ?? []))" />
+    <input v-else-if="field.kind === 'file'" :id="'form-' + domKey + '-' + keyOf(field)" data-form-file class="input" type="file" :multiple="field.repeated" :files="draft.formUploads[keyOf(field)]?.files" @change="selectFormFiles(draft, keyOf(field), ($event.target as HTMLInputElement).files)" />
     <div v-else class="field-control">
       <label v-if="field.presence === 'optional'" class="field-hint"><input type="checkbox" :checked="draft.formValues[keyOf(field)] !== undefined" @change="($event.target as HTMLInputElement).checked ? draft.formValues[keyOf(field)] = '' : delete draft.formValues[keyOf(field)]; draft.edited = true" />{{ t().sendField }}</label>
       <textarea :id="'form-' + domKey + '-' + keyOf(field)" class="input" :rows="field.repeated ? 3 : 1" :value="draft.formValues[keyOf(field)] ?? ''" @input="draft.formValues[keyOf(field)] = ($event.target as HTMLTextAreaElement).value; draft.edited = true; draft.touched['/body'] = true" />

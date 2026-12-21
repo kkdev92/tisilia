@@ -43,6 +43,22 @@ public static class PortableCodegen
             return null;
         }
 
+        // Both generators derive public names from the final id component. C# converter filenames
+        // must also stay distinct when a project is checked out on a case-insensitive filesystem.
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var definition in project.Definitions)
+        {
+            var id = definition.Definition.Id;
+            var name = PortableModel.Pascal(id.Split('.').Last());
+            if (!names.TryAdd(name, id))
+            {
+                bag.Error(TisiliaCodes.PortableProject, "SV40", "/definitions",
+                    $"definitions '{names[name]}' and '{id}' generate conflicting converter names",
+                    fix: "give the definitions distinct final id components after conversion to PascalCase");
+                return null;
+            }
+        }
+
         var csharp = PortableCSharpGenerator.Generate(project, tsArtifact, bag);
         var typescript = PortableTsGenerator.Generate(project, bag);
         if (bag.HasErrors)
@@ -119,6 +135,11 @@ public static class PortableCodegen
         var tsRoot = plan.Project.TypescriptOutput;
         var manifestPath = Path.Combine(csRoot, PortableOwnership.FileName);
         var previous = ReadOwnership(manifestPath, bag);
+        if (bag.HasErrors)
+        {
+            return false;
+        }
+
         var owned = previous?.Files.ToDictionary(f => f.Path, f => f.Digest, StringComparer.Ordinal) ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var outputs = new List<(string Full, string Relative, string Content)>();
         foreach (var f in plan.CsharpFiles)
@@ -196,7 +217,10 @@ public static class PortableCodegen
         try
         {
             var ownership = JsonSerializer.Deserialize<PortableOwnership>(File.ReadAllText(path), TisiliaJson.Options);
-            if (ownership?.Format != PortableOwnership.FormatId)
+            var paths = new HashSet<string>(StringComparer.Ordinal);
+            if (ownership?.Format != PortableOwnership.FormatId || ownership.Version != TisiliaJson.DraftVersion
+                || ownership.Files is null || ownership.Files.Any(f => f is null || string.IsNullOrEmpty(f.Path)
+                    || string.IsNullOrEmpty(f.Digest) || !paths.Add(f.Path)))
             {
                 bag.Error(TisiliaCodes.OwnershipConflict, "SV38", "/output", $"'{path}' is not a tisilia.portable-ownership record");
                 return null;
