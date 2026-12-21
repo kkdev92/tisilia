@@ -149,6 +149,9 @@ export function objectCodec<T extends object>(d: ObjectCodecDescriptor): Codec<T
       const extCodec = resolve(d.extension);
       const copy = new Map<string, unknown>();
       for (const [k, v] of ext) {
+        if (typeof k !== "string") {
+          throw new CodecError("type-mismatch", ctx.child(d.extensionProperty).path, "extension names must be strings", d.id);
+        }
         if (props.some((p) => matchesName(d.nameMatching, p.name, k))) {
           throw new CodecError("unexpected-property", ctx.child(k).path, `extension entry '${k}' collides with a known property`, d.id);
         }
@@ -384,8 +387,8 @@ export function arrayCodec<E>(d: ArrayCodecDescriptor): Codec<readonly (E | null
       const element = resolve(d.element);
       // an index loop (not Array#map) so that holes are seen instead of skipped
       for (let i = 0; i < value.length; i++) {
-        const item: unknown = value[i];
-        if (!(i in value) || item === undefined) {
+        const item: unknown = Object.hasOwn(value, i) ? value[i] : undefined;
+        if (item === undefined) {
           throw new CodecError("undefined-not-allowed", ctx.child(i).path, "array holes and undefined are not JSON", d.id);
         }
         if (item === null) {

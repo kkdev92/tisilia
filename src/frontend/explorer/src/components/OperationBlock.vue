@@ -199,7 +199,7 @@ async function execute(): Promise<void> {
 }
 
 function onKey(event: KeyboardEvent): void {
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+  if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key === "Enter") {
     event.preventDefault();
     void execute();
   }

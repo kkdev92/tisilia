@@ -1,4 +1,4 @@
-import type { JsonValue } from "../json/ast.js";
+import { inspectJson, type JsonValue } from "../json/ast.js";
 import { parseJson } from "../json/parser.js";
 import { numberText, type Codec, type CodecContext } from "./abi.js";
 import { CodecError } from "./errors.js";
@@ -227,20 +227,10 @@ export function scalarCodec<T = unknown>(name: ScalarName, options: ScalarOption
       return {
         ...base,
         ownsNullToken: true,
-        validateDomain: (v, ctx) => {
-          if (!isJsonValue(v)) {
-            throw new CodecError("type-mismatch", ctx.path, "lossless JsonValue required");
-          }
-          return v;
-        },
-        encodeRequest: (v, ctx) => {
-          if (!isJsonValue(v)) {
-            throw new CodecError("type-mismatch", ctx.path, "lossless JsonValue required");
-          }
-          return v;
-        },
-        decodeResponse: (w) => w,
-        parseRequestInput: (input, ctx) => (typeof input === "string" ? parseJson(input, { limits: ctx.limits, checkpoint: ctx.checkpoint }) : input),
+        validateDomain: validateJsonValue,
+        encodeRequest: validateJsonValue,
+        decodeResponse: validateJsonValue,
+        parseRequestInput: (input, ctx) => (typeof input === "string" ? parseJson(input, { limits: ctx.limits, checkpoint: ctx.checkpoint }) : validateJsonValue(input, ctx)),
       } as Codec<JsonValue> as Codec<T, T>;
     case "int8":
     case "uint8":
@@ -321,12 +311,13 @@ function numberSuffix(name: ScalarName, numbers: NumberProfile): string {
   return "." + (r ? "r" : "") + (w ? "w" : "") + (n ? "n" : "");
 }
 
-function isJsonValue(v: unknown): v is JsonValue {
-  if (typeof v !== "object" || v === null) {
-    return false;
+function validateJsonValue(value: unknown, ctx: CodecContext): JsonValue {
+  const tree = inspectJson(value);
+  if ("invalid" in tree) {
+    for (const segment of tree.invalid) ctx = ctx.child(segment);
+    throw new CodecError("type-mismatch", ctx.path, "lossless JsonValue required");
   }
-  const kind = (v as { kind?: unknown }).kind;
-  return kind === "null" || kind === "boolean" || kind === "string" || kind === "number" || kind === "array" || kind === "object";
+  return value as JsonValue;
 }
 
 function stringScalar<T>(base: { id: string; typeId: string }, validate: (v: unknown, path: string) => T, parse: (s: string, path: string) => T, format: (v: T) => string): Codec<T, T> {

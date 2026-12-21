@@ -1,10 +1,48 @@
 import { describe, expect, it } from "vitest";
-import { fromNative, jsonEquals } from "../src/json/ast.js";
+import { fromNative, jsonEquals, jsonNumber, type JsonValue } from "../src/json/ast.js";
 import { canonicalize } from "../src/json/jcs.js";
 import { JsonParseError, parseJson, parseJsonBytes } from "../src/json/parser.js";
 import { writeJson } from "../src/json/writer.js";
 
 describe("lossless parser", () => {
+  it("preserves nested values while rejecting malformed siblings at any position", () => {
+    for (let depth = 0; depth <= 32; depth++) {
+      let text = '9007199254740993.0100';
+      let invalid: JsonValue = { kind: "number", text: "1,2" };
+      for (let i = 0; i < depth; i++) {
+        const first = i % 4 < 2;
+        const children: JsonValue[] = first ? [invalid, parseJson("false")] : [parseJson("false"), invalid];
+        if (i % 2 === 0) {
+          invalid = { kind: "array", items: children };
+          text = first ? `[${text},false]` : `[false,${text}]`;
+        } else {
+          invalid = { kind: "object", entries: children.map(value => ({ name: "key", value })) };
+          text = first ? `{"key":${text},"key":false}` : `{"key":false,"key":${text}}`;
+        }
+      }
+      expect(writeJson(parseJson(text))).toBe(text);
+      expect(() => writeJson(invalid)).toThrow(TypeError);
+    }
+  });
+
+  it("rejects holes instead of equating them to arbitrary array entries or shortening a document", () => {
+    const items = new Array<JsonValue>(2);
+    items[0] = { kind: "null" };
+    const sparse = { kind: "array", items } as const;
+    expect.soft(() => fromNative(items)).toThrow(TypeError);
+    expect.soft(() => canonicalize(sparse)).toThrow();
+    expect.soft(jsonEquals(sparse, parseJson("[null,1]"))).toBe(false);
+    expect.soft(jsonEquals(parseJson("[null,1]"), sparse)).toBe(false);
+  });
+
+  it("does not coerce non-string number lexemes or write malformed nodes", () => {
+    expect.soft(() => jsonNumber(1 as unknown as string)).toThrow(TypeError);
+    for (const invalid of [{ kind: "number", text: "01" }, { kind: "boolean", value: "false" }, { kind: "other" }]) {
+      expect.soft(() => writeJson(invalid as JsonValue)).toThrow(TypeError);
+      expect.soft(() => canonicalize(invalid as JsonValue)).toThrow();
+    }
+  });
+
   it("keeps number lexemes and duplicate entries", () => {
     const v = parseJson('{"a":9007199254740993,"a":1.2300e+2,"b":[-0,0.10]}');
     expect(v).toEqual({

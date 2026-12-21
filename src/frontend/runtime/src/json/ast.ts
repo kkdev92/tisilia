@@ -58,14 +58,69 @@ const numberLexeme = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
 
 /** Creates a number node after checking the RFC 8259 grammar; throws on an invalid lexeme. */
 export function jsonNumber(text: string): JsonNumber {
-  if (!numberLexeme.test(text)) {
+  if (!isNumberLexeme(text)) {
     throw new TypeError("invalid JSON number lexeme");
   }
   return { kind: "number", text };
 }
 
 export function isNumberLexeme(text: string): boolean {
-  return numberLexeme.test(text);
+  return typeof text === "string" && numberLexeme.test(text);
+}
+
+/** Validate a caller-built tree without converting numbers or collapsing duplicate entries.
+ * Track only active containers so that the same child can occur at multiple paths. */
+export function inspectJson(root: unknown): { depth: number } | { invalid: (string | number)[] } {
+  const active = new Set<JsonArray | JsonObject>();
+  const stack: { node: JsonArray | JsonObject; index: number }[] = [];
+  const path: (string | number)[] = [];
+  let depth = 0;
+  let value = root as JsonValue;
+  for (;;) {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return { invalid: path };
+    switch (value.kind) {
+      case "null": break;
+      case "boolean":
+        if (typeof value.value !== "boolean") return { invalid: path };
+        break;
+      case "string":
+        if (typeof value.value !== "string") return { invalid: path };
+        break;
+      case "number":
+        if (!isNumberLexeme(value.text)) return { invalid: path };
+        break;
+      case "array":
+      case "object":
+        if (active.has(value) || !Array.isArray(value.kind === "array" ? value.items : value.entries)) return { invalid: path };
+        active.add(value);
+        stack.push({ node: value, index: 0 });
+        depth = Math.max(depth, stack.length);
+        break;
+      default: return { invalid: path };
+    }
+    for (;;) {
+      const frame = stack.at(-1);
+      if (frame === undefined) return { depth };
+      path.length = stack.length - 1;
+      const { node, index } = frame;
+      if (node.kind === "array" && index < node.items.length) {
+        path.push(index);
+        if (!Object.hasOwn(node.items, index)) return { invalid: path };
+        value = node.items[index]!;
+      } else if (node.kind === "object" && index < node.entries.length) {
+        const entry = node.entries[index];
+        if (!Object.hasOwn(node.entries, index) || typeof entry?.name !== "string") return { invalid: path };
+        path.push(entry.name);
+        value = entry.value;
+      } else {
+        active.delete(node);
+        stack.pop();
+        continue;
+      }
+      frame.index++;
+      break;
+    }
+  }
 }
 
 export function jsonArray(items: readonly JsonValue[]): JsonArray {
@@ -92,6 +147,10 @@ export function findEntry(object: JsonObject, name: string): JsonEntry | undefin
 
 /** Structural equality of two AST values (lexeme-exact for numbers, entry-order-sensitive for objects). */
 export function jsonEquals(a: JsonValue, b: JsonValue): boolean {
+  return "depth" in inspectJson(a) && "depth" in inspectJson(b) && equalNodes(a, b);
+}
+
+function equalNodes(a: JsonValue, b: JsonValue): boolean {
   if (a.kind !== b.kind) {
     return false;
   }
@@ -106,13 +165,13 @@ export function jsonEquals(a: JsonValue, b: JsonValue): boolean {
       return a.text === (b as JsonNumber).text;
     case "array": {
       const other = b as JsonArray;
-      return a.items.length === other.items.length && a.items.every((item, i) => jsonEquals(item, other.items[i]!));
+      return a.items.length === other.items.length && a.items.every((item, i) => equalNodes(item, other.items[i]!));
     }
     case "object": {
       const other = b as JsonObject;
       return (
         a.entries.length === other.entries.length &&
-        a.entries.every((entry, i) => entry.name === other.entries[i]!.name && jsonEquals(entry.value, other.entries[i]!.value))
+        a.entries.every((entry, i) => entry.name === other.entries[i]!.name && equalNodes(entry.value, other.entries[i]!.value))
       );
     }
   }
@@ -140,7 +199,12 @@ export function fromNative(value: unknown): JsonValue {
       return { kind: "number", text: value.toString() };
     case "object":
       if (Array.isArray(value)) {
-        return jsonArray(value.map(fromNative));
+        const items: JsonValue[] = [];
+        for (let i = 0; i < value.length; i++) {
+          if (!Object.hasOwn(value, i)) throw new TypeError("array holes are not JSON");
+          items.push(fromNative(value[i]));
+        }
+        return jsonArray(items);
       }
       if (value instanceof Map) {
         const entries: JsonEntry[] = [];

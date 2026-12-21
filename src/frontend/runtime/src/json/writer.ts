@@ -1,4 +1,4 @@
-import type { JsonValue } from "./ast.js";
+import { inspectJson, type JsonValue } from "./ast.js";
 
 /**
  * Serializes an AST to compact RFC 8259 text. Only the escapes required by the grammar are emitted (`"`, `\`, and
@@ -6,6 +6,7 @@ import type { JsonValue } from "./ast.js";
  * so that the output stays valid UTF-8 (no content normalization).
  */
 export function writeJson(value: JsonValue): string {
+  if ("invalid" in inspectJson(value)) throw new TypeError("invalid JSON value");
   const parts: string[] = [];
   write(value, parts);
   return parts.join("");

@@ -260,7 +260,7 @@ export function xmlElementCodec<T extends object>(d: XmlElementCodecDescriptor):
             }
             const items: unknown[] = [];
             for (let i = 0; i < v.length; i++) {
-              items.push(validateValue(m, i in v ? v[i] : undefined, path.child(i)));
+              items.push(validateValue(m, Object.hasOwn(v, i) ? v[i] : undefined, path.child(i)));
             }
             out[m.property] = items;
             continue;
@@ -498,8 +498,8 @@ export function xmlItemsCodec<E>(d: XmlItemsCodecDescriptor): XmlCodec<readonly 
         const element = resolve(d.element);
         const out: (E | null)[] = [];
         for (let i = 0; i < value.length; i++) {
-          const item: unknown = value[i];
-          if (!(i in value) || item === undefined) {
+          const item: unknown = Object.hasOwn(value, i) ? value[i] : undefined;
+          if (item === undefined) {
             throw new CodecError("undefined-not-allowed", ctx.child(i).path, "array holes and undefined are not values", d.id);
           }
           if (item === null) {

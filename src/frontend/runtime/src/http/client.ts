@@ -2,7 +2,7 @@ import { createCodecContext, type Codec, type CodecContext } from "../codec/abi.
 import { asCodecError, CodecError } from "../codec/errors.js";
 import type { CodecRef } from "../codec/structural.js";
 import { decodeUtf8Strict, JsonParseError, parseJsonBytes } from "../json/parser.js";
-import type { JsonValue } from "../json/ast.js";
+import { inspectJson, type JsonValue } from "../json/ast.js";
 import { writeJsonBytes } from "../json/writer.js";
 import { resolveLimits, type Limits } from "../json/limits.js";
 import type { Binder } from "./binders.js";
@@ -220,11 +220,11 @@ export function prepareRequest(operation: OperationDescriptor, args: unknown, op
       if (!Array.isArray(raw)) {
         throw new CodecError("type-mismatch", pctx.path, `parameter '${p.name}' must be an array`);
       }
-      // Array.forEach skips holes and would silently send a shorter list.
+      // Check every index so a missing entry cannot shorten the list.
       for (let i = 0; i < raw.length; i++) {
         const itemContext = pctx.child(i);
-        const item: unknown = raw[i];
-        if (!Object.hasOwn(raw, i) || item === undefined) {
+        const item: unknown = Object.hasOwn(raw, i) ? raw[i] : undefined;
+        if (item === undefined) {
           throw new CodecError("undefined-not-allowed", itemContext.path, "repeated parameters cannot contain holes or undefined");
         }
         values.push(p.binder.format(item, itemContext));
@@ -330,7 +330,7 @@ export function prepareRequest(operation: OperationDescriptor, args: unknown, op
       // The depth and byte limits bound the request as well as the response; the server profile's MaxDepth is part of the
       // contract, so a body the server would refuse is reported here instead of being sent
       const maxDepth = Math.min(context.limits.maxDepth, operation.requestBody.maxDepth ?? Number.POSITIVE_INFINITY);
-      const depth = jsonDepth(wire);
+      const depth = jsonDepth(wire, bctx.path);
       if (depth > maxDepth) {
         throw new RequestLimitError("maxDepth", bctx.path, `request body nests ${depth} containers; the limit is ${maxDepth}`);
       }
@@ -706,24 +706,10 @@ export class RequestLimitError extends CodecError {
 }
 
 /** Container nesting of a JSON value, counted like System.Text.Json's MaxDepth (a scalar is 0, `{}` and `[]` are 1). */
-export function jsonDepth(value: JsonValue): number {
-  let max = 0;
-  const stack: [JsonValue, number][] = [[value, 0]];
-  while (stack.length > 0) {
-    const [v, d] = stack.pop()!;
-    if (v.kind === "array") {
-      max = Math.max(max, d + 1);
-      for (const item of v.items) {
-        stack.push([item, d + 1]);
-      }
-    } else if (v.kind === "object") {
-      max = Math.max(max, d + 1);
-      for (const entry of v.entries) {
-        stack.push([entry.value, d + 1]);
-      }
-    }
-  }
-  return max;
+export function jsonDepth(value: JsonValue, path = ""): number {
+  const tree = inspectJson(value);
+  if ("invalid" in tree) throw new CodecError("type-mismatch", path, "the request codec returned an invalid JSON value");
+  return tree.depth;
 }
 
 /** Executes one operation end to end: encode → send → case dispatch → decode. Never throws for classified outcomes. */

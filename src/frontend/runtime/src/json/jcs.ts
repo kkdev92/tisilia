@@ -1,4 +1,4 @@
-import type { JsonValue } from "./ast.js";
+import { inspectJson, type JsonValue } from "./ast.js";
 
 /**
  * RFC 8785 JSON Canonicalization Scheme for control documents only (request identity records, envelopes, contract
@@ -6,6 +6,7 @@ import type { JsonValue } from "./ast.js";
  * Number::toString, object members are sorted by UTF-16 code units, lone surrogates and non-finite numbers are errors.
  */
 export function canonicalize(value: JsonValue): string {
+  if ("invalid" in inspectJson(value)) throw new JcsError("invalid JSON value");
   const parts: string[] = [];
   write(value, parts);
   return parts.join("");

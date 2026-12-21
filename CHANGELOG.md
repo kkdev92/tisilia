@@ -10,6 +10,10 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ### Fixed
 
+- Explorer leaves shortcut keys to the input method while text composition is active.
+- JSON encoding rejects malformed nodes and cycles before sending a request. Repeated
+  fields and arrays reject missing entries even when an inherited value exists at
+  that index. Form members set to `undefined` now report the offending field.
 - Conformance validation rejects evidence for different limits and inconsistent passing case counts.
 - Explorer keeps file selections and invalid JSON edits when reopening an operation and blocks submission of stale values.
 - Downloads preserve received bytes when a transport reuses its read buffer.

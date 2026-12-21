@@ -26,6 +26,16 @@ describe("encoded forms", () => {
       ] },
     ] },
   ] } };
+  it("distinguishes omitted form members from explicit undefined in nested objects", () => {
+    expect(() => prepareRequest(grouped, { Items: [{ Id: 1n }] }, base)).not.toThrow();
+    expect(() => prepareRequest(grouped, { Items: [{ Id: 1n, Tags: undefined }] }, base)).toThrow(
+      expect.objectContaining({ code: "undefined-not-allowed", path: "/body/Items/0/Tags" }));
+  });
+  it("rejects inherited values in repeated form fields", () => {
+    const tags = Object.setPrototypeOf(new Array<string>(1), ["inherited"]);
+    expect(() => prepareRequest(grouped, { Items: [{ Tags: tags }] }, base)).toThrow(
+      expect.objectContaining({ code: "undefined-not-allowed", path: "/body/Items/0/Tags/0" }));
+  });
   it("encodes complex collections, nested collections and files with one shared byte budget", async () => {
     const args = { Items: [{ Id: 9007199254740993n, Tags: ["日本", "two"], File: { bytes: new Uint8Array([0, 255]), fileName: "x.bin" }, Children: [{ Name: "first" }, { Name: "second" }] }, { Id: -9007199254740993n }] };
     const prepared = prepareRequest(grouped, args, base);

@@ -11,6 +11,21 @@ import { decimalFromString } from "../src/primitives/decimal.js";
 const ctx = createCodecContext({ profileId: "test" });
 
 describe("scalar codecs", () => {
+  it("validates every nested JSON node without losing duplicate entries or rejecting shared values", () => {
+    const codec = scalarCodec("json-value");
+    const child = parseJson('{"a":9007199254740993,"a":-0}');
+    const wrap = (value: unknown) => ({ kind: "object", entries: [{ name: "x/y", value: { kind: "array", items: [child, value] } }] });
+    expect(writeJson(codec.encodeRequest!(wrap(child), ctx))).toBe('{"x/y":[{"a":9007199254740993,"a":-0},{"a":9007199254740993,"a":-0}]}');
+    for (const invalid of [undefined, { kind: "array" }, { kind: "string", value: 0 }, { kind: "number", text: "01" },
+      { kind: "boolean", value: 1 }, { kind: "object", entries: [{ name: 1, value: child }] }]) {
+      expect.soft(() => codec.validateDomain(wrap(invalid), ctx)).toThrow(expect.objectContaining({ code: "type-mismatch", path: "/x~1y/1" }));
+      expect.soft(() => codec.encodeRequest!(wrap(invalid), ctx)).toThrow(CodecError);
+    }
+    const cycle: { kind: "array"; items: unknown[] } = { kind: "array", items: [] };
+    cycle.items.push(cycle);
+    expect(() => codec.validateDomain(cycle, ctx)).toThrow(CodecError);
+  });
+
   it.each(["uint8", "uint16", "uint32", "uint64"] as const)("%s rejects signed wire values and keys, including negative zero", (name) => {
     const c = scalarCodec(name);
     expect(() => c.decodeResponse!(parseJson("-0"), ctx)).toThrow(CodecError);
@@ -188,6 +203,7 @@ describe("object codec", () => {
       response: true,
     });
     const decoded = problem.decodeResponse!(parseJson('{"title":"x","traceId":"abc","n":9007199254740993.0000}'), ctx);
+    expect(() => problem.validateDomain({ extensions: new Map([[1, parseJson("null")]]) }, ctx)).toThrow(CodecError);
     expect(decoded.extensions?.get("n")).toEqual({ kind: "number", text: "9007199254740993.0000" });
     expect(problem.encodeRequest).toBeUndefined();
     try {
@@ -206,6 +222,8 @@ describe("collections", () => {
     expect(arr.decodeResponse!(parseJson("[1,2,3]"), ctx)).toEqual([1n, 2n, 3n]);
     expect(() => arr.decodeResponse!(parseJson("[1,null]"), ctx)).toThrow(/null/);
     expect(() => arr.encodeRequest!([1n, , 3n] as never, ctx)).toThrow(/holes/);
+    const inherited = Object.setPrototypeOf(new Array<bigint>(1), [1n]);
+    expect(() => arr.encodeRequest!(inherited, ctx)).toThrow(/holes/);
     const nullable = arrayCodec<bigint>({ id: "b", typeId: "b", element: scalarCodec("int64"), elementNullable: true });
     expect(writeJson(nullable.encodeRequest!([1n, null], ctx))).toBe("[1,null]");
   });

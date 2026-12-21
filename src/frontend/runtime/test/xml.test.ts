@@ -331,6 +331,16 @@ function body(xml: string): unknown {
 }
 
 describe("XML codecs", () => {
+  it("ignores inherited array indexes when checking for missing XML items", () => {
+    const value = { id: 1, Note: null, Lines: [], flat: ["own"], Count: 7 };
+    expect(() => order.validateDomain(value, ctx)).not.toThrow();
+    const sparse = (item: unknown) => Object.setPrototypeOf(new Array(1), [item]);
+    expect.soft(() => order.validateDomain({ ...value, flat: sparse("inherited") }, ctx)).toThrow(
+      expect.objectContaining({ code: "undefined-not-allowed", path: "/flat/0" }));
+    expect.soft(() => order.validateDomain({ ...value, Lines: sparse(null) }, ctx)).toThrow(
+      expect.objectContaining({ code: "undefined-not-allowed", path: "/Lines/0" }));
+  });
+
   it("reject duplicate editor properties even when one property represents repeated elements", () => {
     const fields = '"id":7,"Note":null,"Lines":[],"flat":["x","y"],"Count":2';
     const input = order.parseRequestInput!(parseJson("{" + fields + "}"), ctx);

@@ -408,6 +408,44 @@ try {
         await executeField.click();
         assert.equal((await fieldReceived).status(), 200);
         assert.deepEqual(fieldPosts, ['{"item":{"n":9007199254740993}}']);
+        // Keys used by the input method must not trigger shortcuts or discard an unfinished edit.
+        const composing = (target, key, ctrlKey = false) => target.evaluate((el, init) =>
+          el.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true, isComposing: true })), { key, ctrlKey });
+        await page.waitForFunction(() => !document.querySelector('[id="operation-json.field"] .run-button')?.disabled);
+        await editor.focus();
+        const keptEnter = await composing(editor, "Enter", true);
+        const search = page.locator(".search-input");
+        await search.fill("json.field");
+        const keptSearch = await composing(search, "Enter");
+        await composing(search, "Escape");
+        const filter = await search.inputValue();
+        assert.equal(await search.evaluate(el => el === document.activeElement), true);
+        await search.press("Escape");
+        assert.equal(await search.inputValue(), "");
+        await page.locator(".auth-button").click();
+        const dialog = page.getByRole("dialog");
+        await dialog.waitFor();
+        await composing(dialog, "Escape");
+        const keptDialog = await dialog.isVisible();
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await page.locator(".settings-button").click();
+        const settings = page.locator("#settings-panel");
+        await settings.waitFor();
+        await composing(settings, "Escape");
+        const keptSettings = await settings.isVisible();
+        await page.keyboard.press("Escape");
+        await settings.waitFor({ state: "hidden" });
+        assert.deepEqual({ keptEnter, keptSearch, filter, keptDialog, keptSettings, requests: fieldPosts.length }, {
+          keptEnter: true, keptSearch: true, filter: "json.field", keptDialog: true, keptSettings: true, requests: 1,
+        });
+        const shortcut = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/v1/json-field"));
+        await editor.press("Control+Enter");
+        assert.equal((await shortcut).status(), 200);
+        assert.deepEqual(fieldPosts, Array(2).fill('{"item":{"n":9007199254740993}}'));
+        report.runs.push({ host: name, surface: "Explorer composition", cases: [
+          "no shortcut submission", "search keeps text and focus", "authorization stays open", "settings stay open",
+        ] });
         report.runs.push({ host: name, surface: "Explorer draft consistency", cases: [
           "binary selection on reopen", "multiple file selection on reopen", "invalid JSON blocks both send actions",
           "invalid field survives reopen", "corrected JSON sent once without rounding",

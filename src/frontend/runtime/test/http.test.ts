@@ -272,6 +272,10 @@ describe("execute", () => {
         delete tags[missing];
         const result = await execute(getUser, { id, tags }, { baseUrl, transport });
         expect(result).toMatchObject({ kind: "transport-failure", reason: "request-encoding", message: expect.stringContaining(`/tags/${missing}`) });
+        Object.setPrototypeOf(tags, Array<string>(length).fill("inherited"));
+        await expect(execute(getUser, { id, tags }, { baseUrl, transport })).resolves.toMatchObject({
+          kind: "transport-failure", reason: "request-encoding", message: expect.stringContaining(`/tags/${missing}`),
+        });
       }
     }
     expect(sent).toBe(0);
@@ -469,6 +473,19 @@ describe("execute", () => {
     expect(() => prepareRequest({ ...getUser, requestBody: putUser.requestBody! }, { id, mode: "echo", body: {} }, { baseUrl })).toThrow(CodecError);
     expect(() => prepareRequest(getUser, { id: "not a guid" }, { baseUrl })).toThrow(CodecError);
     expect(() => prepareRequest(getUser, {}, { baseUrl })).toThrow(/required/);
+  });
+
+  it("refuses a malformed JSON value before a request can reach the transport", async () => {
+    const op: OperationDescriptor = { ...putUser, requestBody: { mediaType: "application/json", codec: scalarCodec("json-value"), presence: "required", nullable: false, get: a => a } };
+    let sent = 0;
+    const transport = { fetch: async () => { sent++; return new Response(null, { status: 204 }); } };
+    for (const bad of [{ kind: "number", text: "1,2" }, { kind: "boolean", value: "false" }, { kind: "number", text: 4 }]) {
+      const args = { id, kind: "array", items: [bad] };
+      await expect.soft(execute(op, args, { baseUrl, transport })).resolves.toMatchObject({ kind: "transport-failure", reason: "request-encoding" });
+    }
+    expect(sent).toBe(0);
+    await execute(op, { id, kind: "array", items: [{ kind: "number", text: "1.20" }] }, { baseUrl, transport });
+    expect(sent).toBe(1);
   });
 
   it("applies the depth and byte limits to request bodies, including the server profile's MaxDepth", async () => {

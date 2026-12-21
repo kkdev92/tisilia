@@ -69,11 +69,12 @@ export function encodeForm(fields: readonly FormFieldDescriptor[], mediaType: st
       const key = safeName(field.name, ctx.path, false);
       if (field.wireName !== undefined && (field.wireName !== "" || depth !== 0 || (field.indexed !== true && field.kind !== "map"))) { throw new CodecError("unsupported", ctx.path, "invalid root collection wire name"); }
       const name = prefix + (field.wireName ?? key);
-      const value = Object.hasOwn(body, key) ? body[key] : undefined;
-      if (value === undefined) {
+      if (!Object.hasOwn(body, key)) {
         if (field.presence === "required") { throw new CodecError("missing-required", ctx.path, "form field is required"); }
         continue;
       }
+      const value = body[key];
+      if (value === undefined) { throw new CodecError("undefined-not-allowed", ctx.path, "omit an absent form field instead of setting it to undefined"); }
       if (field.repeated && !Array.isArray(value)) { throw new CodecError("type-mismatch", ctx.path, "repeated form field requires an array"); }
       if (field.indexed === true && (!field.repeated || (value as unknown[]).length === 0)) { throw new CodecError("grammar", ctx.path, "indexed form collections require at least one item; omit an optional collection instead"); }
       // each item with its wire name, and the path that owns that name (a repeated name has one owner; each map key owns its own)
@@ -96,10 +97,11 @@ export function encodeForm(fields: readonly FormFieldDescriptor[], mediaType: st
           items.push({ item, wireName, itemContext, owner: itemContext.path });
         }
       } else {
-        let itemIndex = 0;
-        for (const item of field.repeated ? value as unknown[] : [value]) {
+        const values = field.repeated ? value as unknown[] : [value];
+        for (let itemIndex = 0; itemIndex < values.length; itemIndex++) {
+          const item = Object.hasOwn(values, itemIndex) ? values[itemIndex] : undefined;
+          if (item === undefined) { throw new CodecError("undefined-not-allowed", ctx.child(itemIndex).path, "repeated fields cannot contain holes or undefined"); }
           items.push({ item, wireName: field.indexed === true ? `${name}[${itemIndex}]` : name, itemContext: field.repeated ? ctx.child(itemIndex) : ctx, owner: ctx.path });
-          itemIndex++;
         }
       }
       for (const { item, wireName, itemContext, owner: itemOwner } of items) {
