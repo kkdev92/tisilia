@@ -10,6 +10,12 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ### Fixed
 
+- Route construction preserves leading slashes in a root catch-all, encodes literal
+  percent signs once and rejects path changes during URL normalization. Base URLs
+  with an empty query or fragment are rejected too.
+- Hydration rejects incomplete records and checks the response body kind and media
+  type before reusing a cached case. XML stays server-only. Decoding a response
+  no longer reports success when its status or body contradicts the selected case.
 - XML parsing now agrees on a single byte order mark for text and bytes. It accepts
   leading zeros in character references and rejects unknown entity names and invalid
   white space in declarations.

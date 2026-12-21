@@ -600,6 +600,15 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
   return { kind: "raw", caseId: selected.caseId, status: response.status, mediaType: response.mediaType, headers: exposed(selected), bodyKind: selected.body.kind, body: response.body, metadata: response.metadata, ...(response.streamed === true ? { streamed: true as const } : {}) };
 }
 
+/** A stored or caller-supplied response must select the same representation as a live response. */
+export function matchesResponseBody(body: ResponseBodyDescriptor, kind: RawResponse["bodyKind"], mediaType: string | undefined): boolean {
+  if (body.kind !== kind) { return false; }
+  if (body.kind === "none") { return true; }
+  const media = mediaType === undefined ? undefined : parseMediaType(mediaType);
+  return media !== undefined && media.essence === parseMediaType(body.mediaType)?.essence &&
+    (body.kind === "binary" || isUtf8OrUnspecified(media));
+}
+
 /** Decodes a selected case with the case codec. Failures pass through unchanged. */
 export function decodeResponse(operation: OperationDescriptor, raw: RawOutcome, options: ClientOptions, budget?: ExecutionBudget): OperationResult {
   if (raw.kind !== "raw") {
@@ -607,14 +616,20 @@ export function decodeResponse(operation: OperationDescriptor, raw: RawOutcome, 
   }
   const limits: Limits = resolveLimits(options.limits);
   const selected = operation.responses.find((c) => c.caseId === raw.caseId);
-  if (selected === undefined) {
+  if (selected === undefined || raw.status !== selected.status) {
     return { kind: "unexpected-response", operationId: operation.id, metadata: raw.metadata, reason: "undeclared-status" };
+  }
+  if (!matchesResponseBody(selected.body, raw.bodyKind, raw.mediaType)) {
+    return { kind: "unexpected-response", operationId: operation.id, metadata: raw.metadata, reason: "undeclared-media" };
   }
   const context = codecContextFor((selected.body.kind === "json" || selected.body.kind === "sse") && selected.body.profileId !== undefined ? { ...operation, profileId: selected.body.profileId } : operation, options, limits, budget);
   const retained = options.retainRawBody === true ? { rawBody: raw.body } : {};
   // The raw response can also come from a hydration envelope or a caller of this public decoder.
   const headers = exposedResponseHeaders(raw.headers, selected.exposedHeaders);
-  if (raw.bodyKind === "none" || selected.body.kind === "none") {
+  if (selected.body.kind === "none") {
+    if (raw.body.byteLength !== 0) {
+      return { kind: "codec-failure", operationId: operation.id, caseId: selected.caseId, metadata: raw.metadata, code: "unexpected-body", path: "", message: "declared bodyless case received a body", ...retained };
+    }
     return { kind: "response", caseId: selected.caseId, status: raw.status, headers };
   }
   try {

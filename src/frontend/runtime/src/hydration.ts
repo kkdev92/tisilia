@@ -1,5 +1,5 @@
 import { decodeUtf8Strict, JsonParseError } from "./json/parser.js";
-import type { OperationDescriptor, RawOutcome, RawResponse } from "./http/client.js";
+import { matchesResponseBody, type OperationDescriptor, type RawOutcome, type RawResponse } from "./http/client.js";
 import type { RuntimeFailure } from "./http/result.js";
 import type { BodylessEnvelope, EnvelopeFailureCode, FailureEnvelope, HydrationEnvelope, JsonEnvelope, TextEnvelope } from "./envelope.js";
 import { exposedResponseHeaders } from "./http/responseHeaders.js";
@@ -41,6 +41,10 @@ export function failureEnvelopeOf(ctx: EnvelopeContext, result: RuntimeFailure):
   }
 }
 
+function serverOnly(kind: RawResponse["bodyKind"]): boolean {
+  return kind === "binary" || kind === "sse" || kind === "xml";
+}
+
 /**
  * Envelope for a raw outcome. A case whose hydration is `server-only` yields `failure/server-only` without a body
  * (the server may still consume the decoded value itself).
@@ -53,12 +57,18 @@ export function createHydrationEnvelope(operation: OperationDescriptor, raw: Raw
   if (declared === undefined) {
     return failure(ctx, "unexpected-response", "unexpected-response.undeclared-case");
   }
-  if (declared.hydration !== "browser-safe" || declared.body.kind === "binary" || raw.bodyKind === "binary" || declared.body.kind === "sse" || raw.bodyKind === "sse") {
+  if (declared.hydration !== "browser-safe" || serverOnly(declared.body.kind) || serverOnly(raw.bodyKind)) {
     return failure(ctx, "server-only", "hydration.server-only");
+  }
+  if (declared.status !== raw.status || !matchesResponseBody(declared.body, raw.bodyKind, raw.mediaType)) {
+    return failure(ctx, "unexpected-response", "unexpected-response.undeclared-case");
   }
   const headers = exposedResponseHeaders(raw.headers, declared.exposedHeaders).map(([name, value]) => ({ name, value }));
   const base = { format: "tisilia.hydration-envelope" as const, version: "0.1" as const, ...ctx, responseCaseId: raw.caseId, status: raw.status, headers };
   if (raw.bodyKind === "none") {
+    if (raw.body.byteLength !== 0) {
+      return failure(ctx, "codec", "codec.unexpected-body");
+    }
     return { ...base, kind: "bodyless" };
   }
   let bodyText: string;
@@ -106,11 +116,15 @@ export function checkHydrationEnvelope(operation: OperationDescriptor, envelope:
   if (declared === undefined) {
     return "undeclared-case";
   }
-  if (declared.hydration !== "browser-safe" || declared.body.kind === "binary" || declared.body.kind === "sse") {
+  if (declared.hydration !== "browser-safe" || serverOnly(declared.body.kind)) {
     return "server-only-case";
   }
   if (declared.status !== envelope.status) {
     return "status";
+  }
+  if (!matchesResponseBody(declared.body, envelope.kind === "bodyless" ? "none" : envelope.kind,
+      envelope.kind === "bodyless" ? undefined : envelope.mediaType)) {
+    return "undeclared-case";
   }
   return undefined;
 }

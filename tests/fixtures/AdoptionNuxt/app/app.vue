@@ -6,6 +6,7 @@ const json = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, 
 const scope = useTisiliaScope();
 const invalid = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, {} as api.PingGetArgs, { key: "missing-id" });
 const stale = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, { id: guid("baf4f92a-c957-4a7b-9708-ab01e1c3906e") }, { key: "stale" });
+const wrongBody = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, { id: guid("928e47b7-3474-47b6-8bf8-84ebf9c87707") }, { key: "wrong-body" });
 const unrelated = await useAsyncData("unrelated", async () => "kept");
 if (import.meta.server) {
   const failure = invalid.serverResult.value;
@@ -14,6 +15,10 @@ if (import.meta.server) {
   const envelope = stale.envelope.value;
   if (envelope?.kind !== "json" || envelope.status !== 200) throw new Error("Expected a valid response before corrupting the cached status");
   useNuxtApp().payload.data.stale = { ...envelope, status: 201 };
+  const body = wrongBody.envelope.value;
+  if (body?.kind !== "json" || body.status !== 200) throw new Error("Expected JSON before changing the cached body kind");
+  const { mediaType, bodyText, ...fields } = body;
+  useNuxtApp().payload.data["wrong-body"] = { ...fields, kind: "bodyless" };
   const result = file.serverResult.value;
   if (result?.kind !== "response" || !("data" in result) || JSON.stringify([...result.data.bytes]) !== "[0,255,1,195,40]") throw new Error("SSR binary serverResult missing");
   useResponseHeader("x-ssr-file-size").value = "5";
@@ -35,6 +40,7 @@ onMounted(() => { mounted.value = true; });
     <div id="json">{{ json.result.value?.kind === 'response' && 'data' in json.result.value ? json.result.value.data.revision.toString() : '' }}</div>
     <div id="invalid">{{ invalid.result.value?.kind }}</div>
     <div id="recovered">{{ mounted && stale.result.value?.kind === 'response' ? stale.result.value.status : '' }}</div>
+    <div id="restored">{{ mounted && wrongBody.result.value?.kind === 'response' && 'data' in wrongBody.result.value ? wrongBody.result.value.data.revision.toString() : '' }}</div>
     <button id="refresh" @click="file.refresh()">Refresh</button>
     <button id="download" @click="download">Imperative download</button>
     <div id="bytes">{{ imperative }}</div>

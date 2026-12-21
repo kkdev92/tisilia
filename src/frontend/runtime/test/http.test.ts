@@ -167,6 +167,31 @@ afterAll(async () => {
 });
 
 describe("url building", () => {
+  it("rejects even empty query and fragment delimiters in a base URL", () => {
+    const build = (suffix: string) => buildUrl("https://api.example.com/root" + suffix, "/a", new Map(), []);
+    for (const suffix of ["?", "#", "?#", "?x", "#x"]) {
+      expect(() => build(suffix)).toThrow(/query or fragment/);
+    }
+    expect(build("%3F%23").encodedPath).toBe("/root%3F%23/a");
+  });
+
+  it("distinguishes literal percent escapes from already encoded parameter values", () => {
+    const literal = "/100%/%41/%2F/é /trailing ";
+    const value = "café %41";
+    const url = buildUrl("https://api.example.com/base", "/{id}" + literal,
+      new Map([["id", encodePathSegment(value)]]), [{ name: "k", value: "%25" }]);
+    expect(decodeURIComponent(url.encodedPath)).toBe("/base/" + value + literal);
+    expect(url.url.search).toBe("?k=%25");
+  });
+
+  it("rejects route values that would disappear or become different path segments", () => {
+    const build = (route: string) => buildUrl("https://api.example.com/app", route, new Map(), []);
+    for (const route of ["/a/../b", "/a/./b", "/a\\b", "/a\tb", "/a\ud800"]) {
+      expect(() => build(route)).toThrow(CodecError);
+    }
+    expect(build("/a/%2e%2e/b").encodedPath).toBe("/app/a/%252e%252e/b");
+  });
+
   it("percent-encodes path segments and query components", () => {
     expect(encodePathSegment("a b+c/é".replace("/", ""))).toBe("a%20b%2Bc%C3%A9");
     expect(() => encodePathSegment("a/b")).toThrow(CodecError);
@@ -532,6 +557,44 @@ describe("request identity and envelopes", () => {
     const rid = await computeRequestIdentity(record);
     expect(rid).toMatch(/^rid:sha256:[a-f0-9]{64}$/);
     expect(await computeRequestIdentity(record)).toBe(rid);
+  });
+
+  describe("hydration envelope structure", () => {
+    const data = {
+      format: "tisilia.hydration-envelope", version: "0.1", semanticHash: "sha256:" + "a".repeat(64), operationId: "users.get",
+      requestIdentity: "rid:sha256:" + "b".repeat(64), scopeNonce: "😀".repeat(16), kind: "json", responseCaseId: "users.get.ok",
+      status: 200, mediaType: "application/json", headers: [], bodyText: "null",
+    };
+
+    it("counts nonce characters, not UTF-16 code units", () => {
+      expect(parseHydrationEnvelope(data).scopeNonce).toBe(data.scopeNonce);
+      expect(() => parseHydrationEnvelope({ ...data, scopeNonce: "😀".repeat(15) })).toThrow(/scopeNonce/);
+    });
+
+    it.each(["json", "text"])("requires a nonempty media type for %s envelopes", kind => {
+      expect(() => parseHydrationEnvelope({ ...data, kind, mediaType: "" })).toThrow(/mediaType/);
+    });
+
+    it.each(["json", "text"])("rejects a %s body that cannot survive UTF-8 encoding", kind => {
+      const envelope = { ...data, kind, bodyText: '"\ud800"' };
+      expect(() => parseHydrationEnvelope(envelope)).toThrow(/bodyText/);
+      expect(parseHydrationEnvelope({ ...envelope, bodyText: '"😀"' })).toMatchObject({ bodyText: '"😀"' });
+    });
+
+    it("rejects sparse header arrays even when a missing entry can be inherited", () => {
+      const headers = new Array(1);
+      expect(() => parseHydrationEnvelope({ ...data, headers })).toThrow(/header/);
+      Object.setPrototypeOf(headers, [{ name: "etag", value: "v" }]);
+      expect(() => parseHydrationEnvelope({ ...data, headers })).toThrow(/header/);
+    });
+
+    it("requires the record itself to contain all the fields", () => {
+      for (const key of Object.keys(data)) {
+        const record = Object.assign(Object.create(data), data);
+        delete record[key];
+        expect(() => parseHydrationEnvelope(record), key).toThrow();
+      }
+    });
   });
 
   it("validates envelopes fail-closed", () => {

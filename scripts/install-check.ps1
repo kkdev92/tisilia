@@ -134,6 +134,7 @@ app.MapGet("/ping/{id:guid}", (Guid id) => new Pong(id, 9007199254740993L, new D
 app.MapGet("/optional/{id?}", (string? id) => new { value = id }).WithTisiliaOperation("route.optional");
 app.MapGet("/default/{page=1}", (int page) => new { value = page }).WithTisiliaOperation("route.default");
 app.MapGet("/files/{**path}", (string? path) => new { value = path }).WithTisiliaOperation("route.files");
+app.MapGet("/{**path}", (string? path) => new { value = path }).WithTisiliaOperation("route.root");
 app.MapGet("/download", (HttpContext context) =>
 {
     Interlocked.Increment(ref downloads);
@@ -310,6 +311,10 @@ const page = await client.routeDefault();
 if (page.kind !== "response" || page.data.value !== 1) throw new Error("packed route default failed");
 const path = await client.routeFiles({ path: "a/日本😀/%2e" });
 if (path.kind !== "response" || path.data.value !== "a/日本😀/%2e") throw new Error("packed catch-all failed");
+for (const value of ["/a", "/", "//é/%41", "/a//b/"]) {
+  const root = await client.routeRoot({ path: value });
+  if (root.kind !== "response" || root.data.value !== value) throw new Error("packed root catch-all failed");
+}
 const file = await client.fileGet();
 if (file.kind !== "response" || JSON.stringify([...file.data.bytes]) !== "[0,255,1,195,40]" || file.data.suggestedFileName !== "packed.pdf") throw new Error("packed file failed");
 console.log("packed P0 optional/default/catch-all/file passed");

@@ -20,6 +20,17 @@ const fetchOf = (response: Response): typeof fetch => async () => response;
 const options = (response: Response) => ({ baseUrl: "https://example.test", transport: { fetch: fetchOf(response) } });
 
 describe("resolved route plan", () => {
+  it("preserves a root catch-all's leading slashes without interpreting them as a host", () => {
+    const p = plan(parameter("path", { catchAll: "preserve-slashes" }));
+    for (const path of ["/a", "/", "//", "/a//b/", "//é/%41", "a/b"]) {
+      const built = buildPlannedUrl("https://example.test", p, new Map([["path", path]]), [{ name: "q", value: "x" }]);
+      expect(built.url.origin).toBe("https://example.test");
+      expect(decodeURIComponent(built.encodedPath)).toBe("/" + path);
+      expect(built.url.pathname).toBe(built.encodedPath);
+      expect(built.url.search).toBe("?q=x");
+    }
+  });
+
   it("RT02 RT04 RT06 RT34 omits optional/default values without shifting or filling", () => {
     expect(url(plan("items", parameter("id", { optional: true })), [])).toBe("https://example.test/api/items");
     const p = plan("pages", parameter("page", { hasDefault: true, defaultValue: "1" }));

@@ -41,6 +41,8 @@ describe("Nuxt envelope reuse", () => {
     ["a matching response", success, "initial", 0],
     ["a server-only failure", serverOnly, "initial", 0],
     ["a different status", { ...success, status: 201 }, "initial", 1],
+    ["a body for a bodyless case", { ...success, kind: "text", mediaType: "text/plain", bodyText: "stale" }, "initial", 1],
+    ["incomplete headers", { ...success, headers: new Array(1) }, "initial", 1],
     ["an unknown case", { ...success, responseCaseId: "read.unknown" }, "initial", 1],
     ["a private case", { ...success, responseCaseId: "read.private", status: 403 }, "initial", 1],
     ["a manual refresh", success, "refresh:manual", 1],

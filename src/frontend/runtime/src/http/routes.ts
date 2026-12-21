@@ -1,6 +1,6 @@
 import { CodecError } from "../codec/errors.js";
 import { ordinalUpper } from "../primitives/ordinalCasing.js";
-import { encodePathSegment, encodeQueryComponent, validateBaseUrl, type BuiltUrl, type QueryEntry } from "./url.js";
+import { encodePathSegment, encodeQueryComponent, resolveEncodedUrl, validateBaseUrl, type BuiltUrl, type QueryEntry } from "./url.js";
 
 export interface RouteParameter {
   readonly kind: "parameter";
@@ -120,14 +120,5 @@ export function buildPlannedUrl(baseUrl: string, plan: RoutePlan, values: Readon
     segments.push(active.map(p => p.encoded).join(""));
   }
   for (const id of values.keys()) { if (!seen.has(id)) { error("path parameter is absent from route plan", id); } }
-  const base = validateBaseUrl(baseUrl);
-  const prefix = base.pathname.replace(/\/$/, "");
-  const path = prefix + "/" + segments.join("/");
-  const query = queryEntries.map(e => e.value === "" && e.name !== "" ? e.name : e.name + "=" + e.value).join("&");
-  const url = new URL(path + (query === "" ? "" : "?" + query), base);
-  if (url.origin !== base.origin || (prefix !== "" && url.pathname !== prefix && !url.pathname.startsWith(prefix + "/")) || url.pathname !== path) {
-    error("URL normalization left the allowed base path or changed route meaning");
-  }
-  if (url.search.slice(1) !== query) { error("URL normalization changed query meaning"); }
-  return { url, encodedPath: url.pathname, queryEntries };
+  return resolveEncodedUrl(validateBaseUrl(baseUrl), "/" + segments.join("/"), queryEntries);
 }

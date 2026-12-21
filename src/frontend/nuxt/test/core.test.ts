@@ -114,6 +114,20 @@ describe("hydration", () => {
     }
   });
 
+  it("checks the body kind and media type before reusing the case", () => {
+    const good = createHydrationEnvelope(operation, raw(200, "counter.get.ok", "42"), ctx);
+    if (good.kind !== "json") throw new Error("expected JSON");
+    const { mediaType, bodyText, ...base } = good;
+    expect(envelopeMatchesScope({ ...good, mediaType: "Application/JSON; charset=UTF-8" }, expected, operation)).toBe(true);
+    for (const invalid of [
+      { ...base, kind: "bodyless" }, { ...base, kind: "text", mediaType, bodyText },
+      { ...good, mediaType: "text/plain" }, { ...good, mediaType: "application/json; charset=utf-16" },
+    ]) {
+      expect(envelopeMatchesScope(invalid, expected, operation)).toBe(false);
+      expect(hydrate(operation, invalid, expected, options).kind).toBe("hydration-mismatch");
+    }
+  });
+
   it("turns server-only cases into failure/server-only without a body and surfaces failures with fixed codes", () => {
     const secret = createHydrationEnvelope(operation, raw(202, "counter.get.secret", "42"), ctx);
     expect(secret).toMatchObject({ kind: "failure", code: "server-only" });

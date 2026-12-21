@@ -44,6 +44,29 @@ function options(body: ResponseBodyDescriptor, text: string | null) {
 }
 
 describe("response header boundary", () => {
+  it("keeps XML out of a payload even for a hand-written browser-safe descriptor", () => {
+    const { body, text } = cases.find(c => c.body.kind === "xml")!;
+    const envelope = createHydrationEnvelope(operation(body), raw(body, text), context);
+    expect(envelope).toMatchObject({ kind: "failure", code: "server-only" });
+    expect(JSON.stringify(envelope)).not.toContain(text);
+  });
+
+  it("never discards bytes on an allegedly bodyless response", () => {
+    const body = { kind: "none" } as const;
+    const response = { ...raw(body, null), body: Uint8Array.of(65) };
+    expect(decodeResponse(operation(body), response, { baseUrl: "http://api.test" })).toMatchObject({ kind: "codec-failure", code: "unexpected-body" });
+    expect(createHydrationEnvelope(operation(body), response, context)).toMatchObject({ kind: "failure", code: "codec" });
+  });
+
+  it("does not report success for a raw body that disagrees with its declared case", () => {
+    const { body, text } = cases.find(c => c.body.kind === "json")!;
+    const data = raw(body, text);
+    for (const invalid of [{ ...data, bodyKind: "none" as const }, { ...data, status: 201 }, { ...data, mediaType: "text/plain" }]) {
+      expect(decodeResponse(operation(body), invalid, { baseUrl: "http://api.test" }).kind).toBe("unexpected-response");
+      expect(createHydrationEnvelope(operation(body), invalid, context)).toMatchObject({ kind: "failure", code: "unexpected-response" });
+    }
+  });
+
   it("compares generated header casing independently of the declaration's casing", () => {
     const body: ResponseBodyDescriptor = { kind: "none" };
     for (let seed = 0; seed < 64; seed++) {
