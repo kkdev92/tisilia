@@ -79,7 +79,9 @@ try {
   const document = JSON.parse(await readFile(resolve(out, "adoption.contract.json"), "utf8"));
   const interpreted = runtime.createContractRegistry(document);
   const operations = new Map(Object.values(generated).filter(x => x && typeof x === "object" && "routePlan" in x).map(x => [x.id, x]));
-  assert.equal(operations.size, 58);
+  assert.equal(operations.size, 60);
+  assert(operations.has("json.field"));
+  assert(operations.has("query.repeated"));
   await start("valid", 4178); await start("before", 4180);
   for (const path of ["/v1/optional", "/v1/default", "/v1/stars/a//b/", "/v1/file", "/v1/async", "/v1/auth", "/v1/sse", "/v1/preserve"]) {
     const before = await fetch("http://127.0.0.1:4180/base" + path, { redirect: "manual" });
@@ -202,6 +204,45 @@ try {
           URL.createObjectURL = value => { const url = create(value); window.__created.push(url); return url; };
           URL.revokeObjectURL = url => { window.__revoked.push(url); revoke(url); };
         });
+        await page.goto(baseUrl + "/__tisilia/index.html#/op/json.custom");
+        const jsonEditor = page.locator('[id="operation-json.custom"]');
+        const textArea = jsonEditor.locator("textarea.body-text");
+        const formTab = jsonEditor.getByRole("tab", { name: "Form", exact: true });
+        const parseNotice = jsonEditor.getByText("The JSON does not parse", { exact: true });
+        await textArea.fill("{");
+        await formTab.click();
+        await parseNotice.waitFor();
+        const corrected = '{"largeNumber":9007199254740993}';
+        await textArea.fill(corrected);
+        assert.equal(await parseNotice.count(), 0, "editing invalid JSON clears the prior tab error");
+        await formTab.click();
+        await jsonEditor.locator(".body-form").waitFor();
+        await jsonEditor.getByRole("tab", { name: "JSON", exact: true }).click();
+        assert((await textArea.inputValue()).includes("9007199254740993"));
+        const jsonSent = page.waitForRequest(request => request.url().endsWith("/custom-json"));
+        await jsonEditor.getByRole("button", { name: "Execute", exact: true }).click();
+        assert.equal((await jsonSent).postData(), corrected);
+        report.runs.push({ host: name, surface: "Explorer JSON editor", cases: ["invalid tab switch", "correction clears notice", "exact integer survives switching and sending"] });
+        await page.goto(baseUrl + "/__tisilia/index.html#/op/query.repeated");
+        const repeated = page.locator('[id="operation-query.repeated"]');
+        const addTag = repeated.getByRole("button", { name: "Add", exact: true });
+        const tags = repeated.locator(".control-row input");
+        await addTag.click();
+        assert.equal(await tags.count(), 1);
+        await tags.first().fill("one");
+        await addTag.click();
+        await tags.last().fill("two");
+        const tagRequest = page.waitForRequest(request => request.url().includes("/repeated?"));
+        await repeated.getByRole("button", { name: "Execute", exact: true }).click();
+        assert.deepEqual(new URL((await tagRequest).url()).searchParams.getAll("tag"), ["one", "two"]);
+        const removeTag = repeated.getByRole("button", { name: "Remove this item", exact: true });
+        await removeTag.first().click();
+        assert.equal(await tags.first().inputValue(), "two");
+        await removeTag.first().click();
+        assert.equal(await tags.count(), 0);
+        await addTag.click();
+        assert.equal(await tags.count(), 1);
+        report.runs.push({ host: name, surface: "Explorer repeated query", cases: ["first empty row and removal", "ordered values reach the API", "adding again after removing every row"] });
         await page.goto(baseUrl + "/__tisilia/index.html#/op/file.post");
         const post = page.locator('[id="operation-file.post"]');
         await post.getByRole("button", { name: "Execute", exact: true }).click();
@@ -250,11 +291,20 @@ try {
         }
         report.runs.push({ host: name, surface: "Explorer UI PDF/SVG", cases: ["PDF explicit download without preview", "SVG explicit download without preview"] });
         const notes = (block, text) => block.locator(".field-hint", { hasText: text }).count();
+        const reopen = async block => {
+          await block.locator(".op-toggle").click();
+          await block.locator(".request-line").waitFor({ state: "detached" });
+          await block.locator(".op-toggle").click();
+          await block.locator(".request-line").waitFor();
+        };
+        const selectedNames = locator => locator.evaluate(input => Array.from(input.files, file => file.name));
         await page.goto(baseUrl + "/__tisilia/index.html#/op/upload.stream");
         await page.reload();
         const upload = page.locator('[id="operation-upload.stream"]');
         await upload.getByLabel("Upload file", { exact: true }).setInputFiles({ name: "test.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 255, 1, 195, 40]) });
         await upload.locator(".request-line.ok").waitFor();
+        await reopen(upload);
+        const binarySelection = await selectedNames(upload.locator('input[type="file"]'));
         assert.equal(await notes(upload, "The filename is not sent."), 1);
         const sent = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/v1/upload"));
         await upload.getByRole("button", { name: "Execute", exact: true }).click();
@@ -284,6 +334,8 @@ try {
         const files = page.locator('[id="operation-forms.files"]');
         await files.locator('input[data-form-file]').setInputFiles([{ name: "first.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 255]) }, { name: "empty.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(0) }]);
         await files.locator(".request-line.ok").waitFor();
+        await reopen(files);
+        const formSelection = await selectedNames(files.locator("input[data-form-file]"));
         assert.equal(await notes(files, "with its filename"), 1);
         assert.equal(await notes(files, "The filename is not sent."), 0);
         const fileResponse = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/v1/form-files"));
@@ -329,6 +381,37 @@ try {
         await order.getByRole("button", { name: "Add item: Lines", exact: true }).click();
         assert.equal(await order.locator('[id="form-forms.order-Lines[0].Id"]').inputValue(), "");
         report.runs.push({ host: name, surface: "Explorer complex forms", cases: ["constructor models and nested object collections", "removing rows clears values"] });
+
+        await page.goto(baseUrl + "/__tisilia/index.html#/op/json.field"); await page.reload();
+        const fieldBlock = page.locator('[id="operation-json.field"]');
+        await fieldBlock.locator("textarea.body-text").fill('{"item":1}');
+        await fieldBlock.getByRole("tab", { name: "Form", exact: true }).click();
+        const editor = fieldBlock.locator(".body-form textarea");
+        const executeField = fieldBlock.getByRole("button", { name: "Execute", exact: true });
+        const fieldPosts = [];
+        page.on("request", req => {
+          if (req.url().endsWith("/v1/json-field") && req.method() === "POST") fieldPosts.push(req.postData());
+        });
+        await fieldBlock.locator(".request-line.ok").waitFor();
+        await editor.fill("{");
+        await editor.press("Control+Enter");
+        await executeField.click();
+        const validPreview = await fieldBlock.locator(".request-line.ok").count();
+        await reopen(fieldBlock);
+        const restored = await editor.inputValue();
+        assert.deepEqual({ binarySelection, formSelection, validPreview, restored, fieldPosts }, {
+          binarySelection: ["test.bin"], formSelection: ["first.bin", "empty.bin"], validPreview: 0, restored: "{", fieldPosts: [],
+        });
+        await editor.fill('{"n":9007199254740993}');
+        await fieldBlock.locator(".request-line.ok").waitFor();
+        const fieldReceived = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/v1/json-field"));
+        await executeField.click();
+        assert.equal((await fieldReceived).status(), 200);
+        assert.deepEqual(fieldPosts, ['{"item":{"n":9007199254740993}}']);
+        report.runs.push({ host: name, surface: "Explorer draft consistency", cases: [
+          "binary selection on reopen", "multiple file selection on reopen", "invalid JSON blocks both send actions",
+          "invalid field survives reopen", "corrected JSON sent once without rounding",
+        ] });
 
       }
     } finally { await browser.close(); }

@@ -49,6 +49,16 @@ public class PortableTests : IDisposable
     private static string Messages(DiagnosticBag bag) => string.Join("; ", bag.Items.Select(d => d.Rule + " " + d.Message));
 
     [Fact]
+    public void Distinct_definition_ids_must_not_generate_the_same_converter_and_exports()
+    {
+        var tree = Definition("tree").ToJsonString().Replace("demo.portable.tree", "other.pmoney", StringComparison.Ordinal);
+        SaveDefinition("tree", JsonNode.Parse(tree)!.AsObject());
+        var bag = new DiagnosticBag();
+        Assert.Null(PortableCodegen.Plan(ProjectPath, _dir, bag));
+        Assert.Contains(bag.Items, d => d.Rule == "SV40" && d.Message.Contains("other.pmoney", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Mixed_DateTime_portable_program_runs_all_Kinds_in_the_generated_module()
     {
         var definition = Definition("invoice");
@@ -682,6 +692,39 @@ public class PortableTests : IDisposable
         bag = new DiagnosticBag();
         Assert.Null(PortableCodegen.Plan(ProjectPath, null, bag));
         Assert.Contains(bag.Items, d => d.Code == TisiliaCodes.SchemaViolation);
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("null")]
+    [InlineData("entry")]
+    [InlineData("path")]
+    [InlineData("digest")]
+    public void Portable_refuses_unreadable_ownership_even_with_force(string problem)
+    {
+        var bag = new DiagnosticBag();
+        var plan = PortableCodegen.Plan(ProjectPath, null, bag)!;
+        Assert.True(PortableCodegen.Write(plan, false, bag), Messages(bag));
+        var path = Path.Combine(plan.Project.CsharpOutput, PortableOwnership.FileName);
+        var record = JsonNode.Parse(File.ReadAllText(path))!;
+        var files = record["files"]!.AsArray();
+        switch (problem)
+        {
+            case "duplicate": files.Add(files[0]!.DeepClone()); break;
+            case "null": record["files"] = null; break;
+            case "entry": files.Add(null); break;
+            default: files[0]![problem] = null; break;
+        }
+
+        var text = record.ToJsonString();
+        File.WriteAllText(path, text);
+        foreach (var force in new[] { false, true })
+        {
+            bag = new DiagnosticBag();
+            Assert.False(PortableCodegen.Write(plan, force, bag));
+            Assert.Contains(bag.Items, d => d.Code == TisiliaCodes.OwnershipConflict);
+            Assert.Equal(text, File.ReadAllText(path));
+        }
     }
 
     [Fact]

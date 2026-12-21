@@ -54,6 +54,60 @@ describe("streamed raw uploads", () => {
   const chunks = (...parts: number[][]) => new ReadableStream<Uint8Array>({ start(c) { for (const part of parts) { c.enqueue(new Uint8Array(part)); } c.close(); } });
   const read = async (body: unknown) => new Uint8Array(await new Response(body as ReadableStream<Uint8Array>).arrayBuffer());
 
+  it.each(["complete", "limit", "source"] as const)("releases the caller's stream after %s", async outcome => {
+    const body = outcome === "source" ? new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("unavailable")); } }) : chunks([1], [2]);
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      await read(init?.body);
+      return new Response(null, { status: 204 });
+    });
+    const result = await execute(operation, { body }, { ...options, limits: { maxBodyBytes: outcome === "limit" ? 1 : 2 }, transport: { fetch } });
+    expect(result.kind).toBe(outcome === "complete" ? "response" : outcome === "limit" ? "limit-failure" : "transport-failure");
+    expect(body.locked).toBe(false);
+  });
+
+  it.each(["cancelled", "timeout", "transport-failure"] as const)("stops a pending source on %s without awaiting its cleanup", async kind => {
+    const abort = new AbortController();
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => {}), cancel });
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      const pending = read(init?.body);
+      if (kind === "cancelled") abort.abort();
+      if (kind === "transport-failure") {
+        void pending.catch(() => {});
+        throw new Error("disconnected");
+      }
+      await pending;
+      return new Response(null, { status: 204 });
+    });
+    const result = await execute(operation, { body }, { ...options, signal: abort.signal, limits: { timeoutMs: 100 }, transport: { fetch } });
+    expect(result.kind).toBe(kind);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
+  it("does not report success if an adapter handles the upload read error", async () => {
+    const body = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("source failed")); } });
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      await read(init?.body).catch(() => {});
+      return new Response(null, { status: 204 });
+    });
+    expect(await execute(operation, { body }, { ...options, transport: { fetch } })).toMatchObject({ kind: "transport-failure", reason: "network" });
+  });
+
+  it("handles a stream locked while credentials are pending without touching the other reader", async () => {
+    const body = chunks([42]);
+    let other!: ReadableStreamDefaultReader<Uint8Array>;
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const result = await execute(operation, { body }, { ...options, transport: { fetch }, credentialProvider: () => {
+      other = body.getReader();
+      return [];
+    } });
+    expect(result).toMatchObject({ kind: "transport-failure", reason: "request-encoding" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await other.read()).value).toEqual(new Uint8Array([42]));
+    other.releaseLock();
+  });
+
   it("sends a stream as it is read, with duplex half, where fetch streams request bodies", async () => {
     expect(supportsRequestStreams()).toBe(true); // Node's fetch
     const prepared = prepareRequest(operation, { body: chunks([0, 1], [255]) }, options);

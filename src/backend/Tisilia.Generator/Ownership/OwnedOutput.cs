@@ -20,6 +20,11 @@ public sealed record OutputPlan(IReadOnlyList<GeneratedFile> Files, GenerationMa
 /// </summary>
 public static partial class OwnedOutput
 {
+    // A manifest records slash-separated names. Cleanup must compare the destinations that the
+    // filesystem sees, so an older spelling cannot be mistaken for an obsolete output.
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     public static string ManifestText(GenerationManifest manifest) => JsonSerializer.Serialize(manifest, TisiliaJson.IndentedOptions) + "\n";
 
     /// <summary>
@@ -41,7 +46,30 @@ public static partial class OwnedOutput
             var node = Validation.TisiliaSchemas.ParseStrict(File.ReadAllText(path), manifestBag);
             if (node is not null && Validation.TisiliaSchemas.Instance.ValidateStructure(Validation.DocumentKind.GenerationManifest, node, manifestBag))
             {
-                return JsonSerializer.Deserialize<GenerationManifest>(node, TisiliaJson.Options);
+                var manifest = JsonSerializer.Deserialize<GenerationManifest>(node, TisiliaJson.Options)!;
+                var paths = new HashSet<string>(PathComparer);
+                for (var i = 0; i < manifest.Files.Count; i++)
+                {
+                    var relative = manifest.Files[i].Path;
+                    if (relative.Contains('\0') || relative.EndsWith('/') || relative.EndsWith("/.", StringComparison.Ordinal)
+                        || PathContainment.Resolve(outputRoot, relative) is not { } full)
+                    {
+                        manifestBag.Error(TisiliaCodes.GenerationManifest, "SV48", $"/files/{i}/path",
+                            "the path does not name a file in the output directory",
+                            fix: "restore the previous manifest or generate into an empty directory");
+                        return null;
+                    }
+
+                    if (!paths.Add(full))
+                    {
+                        manifestBag.Error(TisiliaCodes.GenerationManifest, "SV48", $"/files/{i}/path",
+                            "the same file is listed more than once in the generation manifest",
+                            fix: "restore the previous manifest or generate into an empty directory");
+                        return null;
+                    }
+                }
+
+                return manifest;
             }
 
             manifestBag.Error(TisiliaCodes.GenerationManifest, "SV48", "",
@@ -113,6 +141,7 @@ public static partial class OwnedOutput
 
         var owned = previous?.Files.ToDictionary(f => f.Path, f => f.Digest, StringComparer.Ordinal) ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var ok = true;
+        var generated = new HashSet<string>(PathComparer) { Path.Combine(root, OutputPlan.ManifestFileName) };
         var links = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in plan.Files)
         {
@@ -120,6 +149,13 @@ public static partial class OwnedOutput
             if (full is null)
             {
                 bag.Error(TisiliaCodes.OutputPath, "SV38", "", $"generated path '{file.Path}' escapes the output root");
+                ok = false;
+                continue;
+            }
+
+            if (!generated.Add(full))
+            {
+                bag.Error(TisiliaCodes.OwnershipConflict, "SV48", "", $"more than one generated file targets '{file.Path}'");
                 ok = false;
                 continue;
             }
@@ -224,17 +260,12 @@ public static partial class OwnedOutput
         // remove files the previous manifest owned that are no longer generated (never anything else)
         if (previous is not null)
         {
-            var generated = plan.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
             foreach (var old in previous.Files)
             {
-                if (generated.Contains(old.Path))
-                {
-                    continue;
-                }
-
                 // a path that leaves the output root, by its text or through a link, is not one generation wrote
                 var full = PathContainment.Resolve(root, old.Path);
-                if (full is not null && PathContainment.LinkOnTheWay(root, full) is null && File.Exists(full) && LineEndings.StillWritten(File.ReadAllBytes(full), old.Digest))
+                if (full is not null && !generated.Contains(full) && PathContainment.LinkOnTheWay(root, full) is null
+                    && File.Exists(full) && LineEndings.StillWritten(File.ReadAllBytes(full), old.Digest))
                 {
                     File.Delete(full);
                     changed.Add(old.Path);

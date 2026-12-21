@@ -25,6 +25,32 @@ import { CodecError } from "../src/codec/errors.js";
 // Expected values are what .NET 11's System.Text.Json produces (tests/oracle/DotnetStjOracle prints them).
 
 describe("decimal", () => {
+  it("reads zero-padded exponents by value", () => {
+    expect(formatDecimal(parseDecimalLexeme("1e+0000000001", ""))).toBe("10");
+    expect(formatDecimal(parseDecimalLexeme("125e-0000000002", ""))).toBe("1.25");
+    expect(formatDecimal(parseDecimalLexeme("1.50e0000000000", ""))).toBe("1.50");
+  });
+
+  it("bounds the scale of zero even for an exponent far beyond the decimal range", () => {
+    for (const text of ["0e61", "-0e1000000000", "-0.0e+" + "9".repeat(400)]) {
+      expect(formatDecimal(parseDecimalLexeme(text, "")), text).toBe("0");
+    }
+    expect(parseDecimalLexeme("0e-1000000000", "").scale).toBe(28);
+    expect(() => parseDecimalLexeme("1e1000000000", "")).toThrow(CodecError);
+    expect(() => parseDecimalLexeme("1e-1000000000", "")).toThrow(CodecError);
+  });
+
+  it("removes only the fractional zeros needed to fit the 96-bit coefficient", () => {
+    const max = "79228162514264337593543950335";
+    expect(formatDecimal(decimalFromString(max + ".0"))).toBe(max);
+    expect(formatDecimal(parseDecimalLexeme("-" + max + "00e-2", ""))).toBe("-" + max);
+    expect(formatDecimal(decimalFromString("8." + "0".repeat(28)))).toBe("8." + "0".repeat(27));
+    expect(formatDecimal(decimalFromString("7." + "0".repeat(28)))).toBe("7." + "0".repeat(28));
+    expect(() => decimalFromString(max + ".01")).toThrow(CodecError);
+    expect(() => decimalFromString(max + "0.0")).toThrow(CodecError);
+    expect(() => decimalFromString("79228162514264337593543950336.0")).toThrow(CodecError);
+  });
+
   it("keeps scale like System.Text.Json (1.00 stays 1.00, 1.2300 stays 1.2300)", () => {
     expect(formatDecimal(parseDecimalLexeme("1.00", ""))).toBe("1.00");
     expect(formatDecimal(parseDecimalLexeme("1.2300", ""))).toBe("1.2300");
@@ -136,7 +162,14 @@ describe("decimal", () => {
         coefficient = (coefficient % divisor) * 2n >= divisor ? coefficient / divisor + 1n : coefficient / divisor;
         scale = 28;
       }
-      return coefficient > maxCoefficient ? "range" : `${m[1] === "-" && coefficient !== 0n ? "-" : ""}${coefficient}/${scale}`;
+      // Try each representable scale, requiring the result to be exact.
+      for (let candidate = scale; candidate >= 0; candidate--) {
+        const divisor = 10n ** BigInt(scale - candidate);
+        if (coefficient % divisor !== 0n) break;
+        const c = coefficient / divisor;
+        if (c <= maxCoefficient) return `${m[1] === "-" && c !== 0n ? "-" : ""}${c}/${candidate}`;
+      }
+      return "range";
     };
     const read = (text: string, round: boolean): string => {
       try {
@@ -167,6 +200,20 @@ describe("decimal", () => {
   });
 });
 
+describe.each([parseFloat32Lexeme, parseFloat64Lexeme])("floating-point exponents (%s)", (read) => {
+  it("ignores padding in the exponent", () => {
+    expect(read("1e+0000000001", "")).toBe(10);
+    expect(read("125e-0000000002", "")).toBe(1.25);
+  });
+
+  it("preserves signed zero for large exponents and still checks nonzero magnitudes", () => {
+    expect(read("-0e1000000000", "")).toBe(-0);
+    expect(read("0e+" + "9".repeat(400), "")).toBe(0);
+    expect(read("-1e-1000000000", "")).toBe(-0);
+    expect(() => read("1e1000000000", "")).toThrow(CodecError);
+  });
+});
+
 describe("float32", () => {
   it("rounds decimal lexemes directly to binary32 with ties-to-even (no double rounding)", () => {
     const bits = (v: number): string => {
@@ -193,6 +240,19 @@ describe("float32", () => {
     expect(formatFloat32(Math.fround(100.5))).toBe("100.5");
     expect(formatFloat32(Math.fround(1.00000006))).toBe("1.0000001");
     expect(() => formatFloat32(0.1)).toThrow(CodecError); // not a float32 value
+  });
+
+  it.each([
+    [1346373.25, "1346373.2", "1346373.2"],
+    [-307313.625, "-307313.62", "-307313.62"],
+    [2097152.75, "2097152.8", "2097152.8"],
+    [2 ** -12, "0.00024414062", "0.00024414062"],
+    [2 ** -96, "1.2621775e-29", "1.2621775E-29"],
+    [-(2 ** 87), "-1.5474251e+26", "-1.5474251E+26"],
+  ] as const)("chooses the shortest round trip for %s, breaking decimal ties to even", (value, shortest, dotnet) => {
+    expect(formatFloat32(value)).toBe(shortest);
+    expect(formatDotnetShortest(value, true)).toBe(dotnet);
+    expect(parseFloat32Lexeme(shortest, "")).toBe(value);
   });
 
   it("matches the .NET shortest 'R' formatting rules for the exact-wire equivalence", () => {

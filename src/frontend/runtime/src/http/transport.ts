@@ -153,8 +153,14 @@ export async function sendChecked<T>(request: TransportRequest, options: Transpo
           // Fix the primary outcome before attempting cleanup. Cleanup never blocks or replaces it.
           return { kind: "limit-failure", limit: "maxBodyBytes", metadata };
         }
-        if (consume === undefined) { chunks.push(chunk.value); }
-        else { await budget.wait(() => consume(chunk.value, signal)); }
+        // An adapter can refill the same view on the next read. Snapshot just its visible
+        // bytes before storing or delivering them, including for Buffer subclasses.
+        const bytes = new Uint8Array(chunk.value);
+        if (consume === undefined) {
+          if (bytes.length > 0) { chunks.push(bytes); }
+        } else {
+          await budget.wait(() => consume(bytes, signal));
+        }
       }
     }
     budget.check();

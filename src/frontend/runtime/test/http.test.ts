@@ -263,6 +263,22 @@ describe("url building", () => {
 });
 
 describe("execute", () => {
+  it("rejects holes in a repeated query instead of sending a shorter list", async () => {
+    let sent = 0;
+    const transport = { fetch: async () => { sent++; return new Response(); } };
+    for (let length = 1; length <= 5; length++) {
+      for (let missing = 0; missing < length; missing++) {
+        const tags = Array.from({ length }, (_, i) => String(i));
+        delete tags[missing];
+        const result = await execute(getUser, { id, tags }, { baseUrl, transport });
+        expect(result).toMatchObject({ kind: "transport-failure", reason: "request-encoding", message: expect.stringContaining(`/tags/${missing}`) });
+      }
+    }
+    expect(sent).toBe(0);
+    await execute(getUser, { id, tags: ["a", "a", "b"] }, { baseUrl, transport });
+    expect(sent).toBe(1);
+  });
+
   it("decodes a declared JSON case, exposes only declared headers and normalizes the guid", async () => {
     const result = await execute(getUser, { id, verbose: true }, { baseUrl });
     expect(result.kind).toBe("response");

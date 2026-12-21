@@ -40,7 +40,7 @@ const profileId = computed(() => store.model!.registry.operations.get(props.op.i
 const routeParts = computed(() => props.op.route.split(/(\{[^{}]*\})/).filter((p) => p.length > 0).map((p) => ({ text: p, param: p.startsWith("{") })));
 
 const draft = computed(() => draftOf(props.op));
-watch(() => draft.value.binaryFile, file => { if (file === undefined && binaryInput.value !== undefined) { binaryInput.value.value = ""; } });
+watch(() => draft.value.binaryFiles, files => { if (files === undefined && binaryInput.value) { binaryInput.value.value = ""; } });
 watch(() => draft.value.formUploads, () => { root.value?.querySelectorAll<HTMLInputElement>('input[data-form-file]').forEach(input => { input.value = ""; }); });
 const built = computed(() => argsOf(props.op, draft.value));
 // a value that is merely missing is pointed out once the user has tried to execute or touched the field; a wrong value at once
@@ -126,8 +126,8 @@ function setParam(name: string, text: string): void {
 }
 
 function listOf(name: string): string[] {
-  const text = draft.value.parameters[name] ?? "";
-  return text.length === 0 ? [] : text.split("\n");
+  const text = draft.value.parameters[name];
+  return text === undefined ? [] : text.split("\n");
 }
 
 function setListItem(name: string, index: number, value: string | undefined): void {
@@ -139,7 +139,11 @@ function setListItem(name: string, index: number, value: string | undefined): vo
   } else {
     list[index] = value;
   }
-  draft.value.parameters[name] = list.join("\n");
+  if (list.length === 0) {
+    delete draft.value.parameters[name];
+  } else {
+    draft.value.parameters[name] = list.join("\n");
+  }
   edited("/" + name);
 }
 
@@ -319,7 +323,7 @@ watch(() => store.focusId, focusIfLinked);
               <label class="sub-head" :for="'upload-' + domKey">{{ t().uploadBodyLabel }}<span v-if="op.requestBody.presence === 'required'" class="req" :title="t().required">*</span></label>
               <code class="body-type">{{ op.requestBody.mediaType }}</code>
             </div>
-            <input :id="'upload-' + domKey" ref="binaryInput" class="input" type="file" :aria-label="t().uploadBodyLabel" @change="selectBinaryFile(draft, ($event.target as HTMLInputElement).files?.[0])" />
+            <input :id="'upload-' + domKey" ref="binaryInput" class="input" type="file" :files="draft.binaryFiles" :aria-label="t().uploadBodyLabel" @change="selectBinaryFile(draft, ($event.target as HTMLInputElement).files)" />
             <p class="field-hint">{{ t().uploadHint }}</p>
             <span v-for="[path, message] in bodyErrors" :key="path" class="field-error">{{ path === "" ? "" : path + ": " }}{{ message }}</span>
           </div>
@@ -356,7 +360,7 @@ watch(() => store.focusId, focusIfLinked);
                   :rows="Math.min(24, Math.max(6, draft.bodyText.split('\n').length + 1))"
                   spellcheck="false"
                   :aria-label="t().requestBodyLabel"
-                  @input="edited('/body')"
+                  @input="draft.jsonError = undefined; edited('/body')"
                 />
                 <span v-for="[path, message] in bodyErrors" :key="path" class="field-error"><Icon name="alert" :size="13" />{{ path === "" ? "" : path + ": " }}{{ message }}</span>
               </template>

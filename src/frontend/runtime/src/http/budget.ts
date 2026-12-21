@@ -7,8 +7,7 @@ export class ExecutionBudget {
   readonly deadline: number;
   readonly signal: AbortSignal;
   private readonly controller = new AbortController();
-  private readonly stopped: Promise<void>;
-  private wake!: () => void;
+  private readonly pending = new Set<(error: BudgetEnded) => void>();
   private terminal?: BudgetEnded;
   private timer?: ReturnType<typeof setTimeout>;
   private readonly abort = (): void => { this.stop("cancelled"); };
@@ -16,7 +15,6 @@ export class ExecutionBudget {
   constructor(readonly timeoutMs: number, private readonly userSignal?: AbortSignal, readonly now: () => number = Date.now) {
     this.deadline = now() + timeoutMs;
     this.signal = this.controller.signal;
-    this.stopped = new Promise<void>((resolve) => { this.wake = resolve; });
     if (userSignal?.aborted) { this.stop("cancelled"); }
     else {
       userSignal?.addEventListener("abort", this.abort, { once: true });
@@ -27,7 +25,8 @@ export class ExecutionBudget {
   private stop(kind: "cancelled" | "timeout"): void {
     if (this.terminal !== undefined) { return; }
     this.terminal = new BudgetEnded(kind);
-    this.wake();
+    for (const reject of this.pending) { reject(this.terminal); }
+    this.pending.clear();
     this.controller.abort();
   }
 
@@ -41,14 +40,20 @@ export class ExecutionBudget {
 
   async wait<T>(start: () => T | PromiseLike<T>): Promise<T> {
     this.check();
-    // Both branches attach rejection handlers even when an uncooperative source settles after the deadline.
-    const result = await Promise.race([
-      Promise.resolve().then(() => { this.check(); return start(); }).then(value => ({ done: true as const, value })),
-      this.stopped.then(() => ({ done: false as const })),
-    ]);
-    if (!result.done) { throw this.terminal!; }
-    this.check();
-    return result.value;
+    // Racing every read against one unresolved promise retains callbacks for the entire stream.
+    // Keep only active waits, and handle a late rejection even if cancellation has already won.
+    let cancel!: (error: BudgetEnded) => void;
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        cancel = reject;
+        this.pending.add(cancel);
+        void Promise.resolve().then(() => { this.check(); return start(); }).then(resolve, reject);
+      });
+    } finally {
+      this.pending.delete(cancel);
+      // A synchronous source can cross the deadline before the timer runs, even when it throws.
+      this.check();
+    }
   }
 
   dispose(): void {

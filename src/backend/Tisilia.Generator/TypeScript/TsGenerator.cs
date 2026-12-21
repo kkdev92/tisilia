@@ -181,6 +181,7 @@ public sealed class TsGenerator
             _nameMappings.Add(new NameMapping { Kind = NameMappingKind.Operation, Id = op.Id, GeneratedName = name, Path = "operations/index.ts" });
         }
 
+        var moduleAliases = new HashSet<string>(StringComparer.Ordinal);
         foreach (var module in _doc.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
             var artifact = module.Artifacts.FirstOrDefault(a => a.Target == ArtifactTarget.Browser) ?? module.Artifacts.FirstOrDefault(a => a.Target == ArtifactTarget.Node);
@@ -203,7 +204,14 @@ public sealed class TsGenerator
                 continue;
             }
 
-            var alias = "mod" + string.Concat(module.Id.Split(['.', '-', '@', '/'], StringSplitOptions.RemoveEmptyEntries).Select(TsNames.Capitalize));
+            // Distinct module ids can have the same identifier after separators are removed.
+            var stem = "mod" + string.Concat(module.Id.Split(['.', '-', '@', '/', ':'], StringSplitOptions.RemoveEmptyEntries).Select(TsNames.Capitalize));
+            var alias = stem;
+            for (var i = 2; !moduleAliases.Add(alias); i++)
+            {
+                alias = stem + i.ToString(CultureInfo.InvariantCulture);
+            }
+
             _moduleImports[module.Id] = (module, artifact, import, alias);
         }
 

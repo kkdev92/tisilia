@@ -80,7 +80,7 @@ export type { Binder, ParameterLocation, NullPolicy, StandardBinderOptions, Enum
 export { send } from "./http/transport.js";
 export { AdapterFailure } from "./http/adapterFailure.js";
 export type { TransportRequest, TransportResponse, TransportOutcome, TransportOptions } from "./http/transport.js";
-export { execute, executeWithRaw, download, subscribe, prepareRequest, fetchResponse, decodeResponse } from "./http/client.js";
+export { execute, executeWithRaw, download, subscribe, prepareRequest, requestEncodingFailure, fetchResponse, decodeResponse } from "./http/client.js";
 export { supportsRequestStreams } from "./http/transport.js";
 export type { EventSink, SubscriptionResult } from "./http/client.js";
 export type { ServerSentEvent } from "./http/sse.js";

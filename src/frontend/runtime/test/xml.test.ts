@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createCodecContext } from "../src/codec/abi.js";
 import { CodecError } from "../src/codec/errors.js";
 import { readXmlBody, writeXmlBody, xmlElementCodec, xmlEnumCodec, xmlItemsCodec, xmlTextCodec, type XmlCodec } from "../src/codec/xml.js";
+import { parseJson } from "../src/json/parser.js";
 import { decimalFromString } from "../src/primitives/decimal.js";
 import { xsiNamespace, type XmlElement } from "../src/xml/dom.js";
 import { formatXmlDuration, formatXmlEnum, parseXmlDuration, parseXmlEnum, xmlLexical } from "../src/xml/lexical.js";
@@ -330,6 +331,16 @@ function body(xml: string): unknown {
 }
 
 describe("XML codecs", () => {
+  it("reject duplicate editor properties even when one property represents repeated elements", () => {
+    const fields = '"id":7,"Note":null,"Lines":[],"flat":["x","y"],"Count":2';
+    const input = order.parseRequestInput!(parseJson("{" + fields + "}"), ctx);
+    expect(writeXmlBody(order, { name: "Order" }, input, ctx, 32).text).toContain("<flat>x</flat><flat>y</flat>");
+    for (const [name, value] of [["id", "8"], ["Note", '"z"'], ["flat", '["z"]']] as const) {
+      const duplicate = parseJson("{" + fields + ',"' + name + '":' + value + "}");
+      expect(() => order.parseRequestInput!(duplicate, ctx)).toThrow(expect.objectContaining({ code: "duplicate-property", path: "/" + name }));
+    }
+  });
+
   it("write a request as XmlSerializer reads it", () => {
     const value = { id: 7, Note: null, Lines: [{ Sku: "a", Quantity: 2 }, null], flat: ["x", "y"], Count: 7, Color: 2 };
     const written = writeXmlBody(order, { name: "Order" }, value, ctx, 32);

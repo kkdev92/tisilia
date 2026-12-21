@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseJson, type ContractOperation } from "@kkdev92/tisilia-runtime";
 import { credentialShapes } from "../src/auth.js";
 import { apiBaseOf, buildArgs, copyToClipboard, describeValue, execute, executionStatus, filterOperations, loadExplorer, prettyWire, preview, redactHeaders, redactTree, responseOf, summarize, type ExplorerModel } from "../src/explorer.js";
-import { FormSchema } from "../src/forms.js";
+import { FormSchema, toFormJson } from "../src/forms.js";
 import { curlSnippet, fetchSnippet } from "../src/snippets.js";
 
 const snippetOptions = { apiId: "sample-api", operationId: "users.put", baseUrl: "http://api.test", credentials: [], reveal: false } as const;
@@ -190,6 +190,172 @@ describe("Explorer core", () => {
     expect(prettyWire(wire, "mask")).not.toContain("neo");
     expect(prettyWire(wire, "reveal")).toContain('"revision": 9007199254740993');
     expect(responseOf(typed)).toEqual({ status: 200, caseId: "users.put.ok" });
+  });
+
+  it.each(["binary", "form"] as const)("restores the %s file selection after reopening and forgets it on reset", async kind => {
+    vi.stubGlobal("window", { location: new URL("http://api.test/__tisilia/index.html"), addEventListener: vi.fn() });
+    vi.stubGlobal("document", { querySelector: () => null });
+    const { store, draftOf, resetDraft, argsOf, selectBinaryFile, selectFormFiles } = await import("../src/state.js");
+    const document = JSON.parse(contractText) as { operations: ContractOperation[] };
+    const original = document.operations.find(op => op.id === "users.put")!;
+    document.operations = [{ ...original, requestBody: kind === "binary"
+      ? { kind, mediaType: "application/octet-stream", presence: "required" }
+      : { kind, mediaType: "multipart/form-data", presence: "required", fields: [{ name: "files", kind: "file", presence: "required", repeated: true }] } }];
+    const model = await load(JSON.stringify(document));
+    const op = model.operations[0]!;
+    store.model = model;
+    store.schema = new FormSchema(model.document);
+    store.open[op.id] = true;
+    resetDraft(op);
+    const draft = draftOf(op);
+    draft.parameters["id"] = "550e8400-e29b-41d4-a716-446655440000";
+    // The next input needs the original FileList, including its order and empty files.
+    const files = (items: File[]): FileList => ({
+      ...items, length: items.length, item: (i: number) => items[i] ?? null, [Symbol.iterator]: () => items.values(),
+    });
+    const choose = (list: FileList) => kind === "form" ? selectFormFiles(draft, "files", list) : selectBinaryFile(draft, list);
+    const selected = () => kind === "form" ? draftOf(op).formUploads["files"]?.files : draftOf(op).binaryFiles;
+    const originalFiles = files([new File(["abc"], "a.txt"), ...(kind === "form" ? [new File([], "empty")] : [])]);
+    await choose(originalFiles);
+    store.open[op.id] = false;
+    store.open[op.id] = true;
+    expect(selected()?.item(0)?.name).toBe("a.txt");
+    expect(Array.from(selected() ?? [], f => f.name)).toEqual(originalFiles.length === 1 ? ["a.txt"] : ["a.txt", "empty"]);
+    expect(argsOf(op, draft).errors).toEqual([]);
+    const failure = new File([], "failed");
+    vi.spyOn(failure, "arrayBuffer").mockRejectedValue(new Error("read failed"));
+    await choose(files([failure]));
+    expect(selected()?.item(0)?.name).toBe("failed");
+    expect(argsOf(op, draft).errors.length).toBeGreaterThan(0);
+    const slow = new File(["old"], "slow.txt");
+    let finish!: (bytes: ArrayBuffer) => void;
+    vi.spyOn(slow, "arrayBuffer").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const late = choose(files([slow]));
+    await choose(files([new File(["new"], "new.txt")]));
+    finish(new Uint8Array([1]).buffer);
+    await late;
+    expect(selected()?.item(0)?.name).toBe("new.txt");
+    const sent = argsOf(op, draft);
+    expect(sent.errors).toEqual([]);
+    const bytes = new TextEncoder().encode("new");
+    expect(sent.args["body"]).toEqual(kind === "binary" ? bytes : { files: [{ fileName: "new.txt", bytes }] });
+    const pending = choose(originalFiles);
+    resetDraft(op);
+    await pending;
+    expect(selected()).toBeUndefined();
+    expect(argsOf(op, draft).errors.some(e => e.path.startsWith("/body"))).toBe(true);
+    store.open[op.id] = false;
+  });
+
+  it("keeps an invalid free JSON edit across reopening and never sends the previous value", async () => {
+    vi.stubGlobal("window", { location: new URL("http://api.test/__tisilia/index.html"), addEventListener: vi.fn() });
+    vi.stubGlobal("document", { querySelector: () => null });
+    const { store, draftOf, resetDraft, switchEditor, argsOf, previewOf, send, clearRun } = await import("../src/state.js");
+    const document = JSON.parse(contractText) as { operations: ContractOperation[] };
+    const original = document.operations.find(op => op.id === "users.put")!;
+    if (original.requestBody.kind !== "json") { throw new Error("expected a JSON fixture"); }
+    document.operations = [{ ...original, requestBody: {
+      ...original.requestBody,
+      use: { typeId: "std.json-value", codecId: "std.json-value.codec", semanticNullable: false },
+    } }];
+    const model = await load(JSON.stringify(document));
+    const op = model.operations[0]!;
+    store.model = model;
+    store.schema = new FormSchema(model.document);
+    resetDraft(op);
+    const draft = draftOf(op);
+    draft.parameters["id"] = "550e8400-e29b-41d4-a716-446655440000";
+    draft.bodyText = '{"revision":1,"balance":"42.1"}';
+    switchEditor(draft, "form");
+    const fetch = vi.fn(async () => new Response(null, { status: 400 }));
+    vi.stubGlobal("fetch", fetch);
+    expect(previewOf(op, draft, argsOf(op, draft)).prepared).toBeDefined();
+    draft.body = { kind: "invalid-json", text: "{", error: "incomplete" };
+    for (const raw of [true, false]) {
+      draft.raw = raw;
+      expect(await send(op)).toBe("invalid");
+      expect(argsOf(op, draft).errors).toContainEqual(expect.objectContaining({ code: "invalid-json", path: "/body" }));
+      expect(previewOf(op, draft, argsOf(op, draft)).prepared).toBeUndefined();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    switchEditor(draft, "json");
+    expect(draft.editor).toBe("form");
+    expect(draftOf(op).body).toMatchObject({ kind: "invalid-json", text: "{" });
+    const unfinished = draft.body;
+    draft.body = { kind: "object", entries: [{ name: "a/b", value: { kind: "array", items: [{ kind: "null" }, unfinished] } }] };
+    expect(argsOf(op, draft).errors.map(e => e.path)).toEqual(["/body/a~1b/1"]);
+    draft.body = { kind: "object", entries: [] };
+    expect(argsOf(op, draft).errors).toEqual([]);
+    draft.body = toFormJson(parseJson('{"revision":2,"balance":"42.1"}'));
+    draft.raw = false;
+    expect(previewOf(op, draft, argsOf(op, draft)).prepared?.bodyText).toContain('"revision":2');
+    expect(await send(op)).toBe("sent");
+    expect(fetch).toHaveBeenCalledOnce();
+    clearRun(op);
+    draft.body = unfinished;
+    resetDraft(op);
+    expect(draft.editor).toBe("json");
+    expect(argsOf(op, draft).errors.some(e => e.code === "invalid-json")).toBe(false);
+  });
+
+  it("signing out retires in-flight responses and leaves a new call in control", async () => {
+    const model = await load();
+    vi.stubGlobal("window", { location: new URL("http://api.test/__tisilia/index.html"), addEventListener: vi.fn() });
+    vi.stubGlobal("document", { querySelector: () => null });
+    const { store, runs, draftOf, send, signOut } = await import("../src/state.js");
+    store.model = model;
+    const op = model.operations.find(o => o.id === "users.get")!;
+    draftOf(op).parameters["id"] = "550e8400-e29b-41d4-a716-446655440000";
+    const requests: ((response: Response) => void)[] = [];
+    vi.stubGlobal("fetch", () => new Promise<Response>(resolve => requests.push(resolve)));
+    const old = send(op);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    signOut();
+    const fresh = send(op);
+    requests[0]!(new Response(null, { status: 404 }));
+    await old;
+    expect(runs.has(op.id)).toBe(false);
+    expect(store.running[op.id]).toBe(true);
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    requests[1]!(new Response(null, { status: 400 }));
+    expect(await fresh).toBe("sent");
+    expect(runs.has(op.id)).toBe(true);
+    expect(store.running[op.id]).toBe(false);
+    signOut();
+    expect(runs.size).toBe(0);
+  });
+
+  it("previews and sends raw JSON verbatim even when typed body input is missing or invalid", async () => {
+    const model = await load();
+    const op = model.registry.operations.get("users.put")!;
+    const id = "550e8400-e29b-41d4-a716-446655440000";
+    const received: string[] = [];
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      expect(String(url)).toBe("http://api.test/users/" + id);
+      received.push(await new Response(init.body).text());
+      return new Response(null, { status: 400 });
+    });
+    for (const rawBody of ["{", "", ' {"balance":"42.1","revision":1} ']) {
+      const options = { baseUrl: "http://api.test", rawBody };
+      const prepared = preview(op, { id }, options);
+      expect(prepared.bodyText).toBe(rawBody);
+      expect(prepared.headers).toContainEqual(["content-type", "application/json"]);
+      const execution = await execute(op, { id }, options);
+      expect(execution.error).toBeUndefined();
+      expect(received.at(-1)).toBe(rawBody);
+    }
+    expect(received).toHaveLength(3);
+  });
+
+  it("reports raw body limits and invalid routes before sending", async () => {
+    const op = (await load()).registry.operations.get("users.put")!;
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const options = { baseUrl: "http://api.test", rawBody: "あ", limits: { maxBodyBytes: 2 } };
+    const id = "550e8400-e29b-41d4-a716-446655440000";
+    expect((await execute(op, { id }, options)).error).toMatch(/limit/);
+    expect((await execute(op, {}, { ...options, rawBody: "" })).error).toBeDefined();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("reports a response beyond the configured body limit as a limit failure instead of decoding a partial body", async () => {

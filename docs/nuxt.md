@@ -69,7 +69,7 @@ before sending. [What the types say](getting-started.md#6-what-the-types-say) sh
 |---|---|
 | `useTisiliaOperation(api, operation, args, options?)` | `useAsyncData` over one generated operation. The handler returns a **hydration envelope**; `result` decodes it with the case codec on both sides. |
 | `useTisiliaClient(createXClient, overrides?)` | a request-scoped generated client for imperative calls (mutations). Built per call site; no global singleton captures a user's credentials. |
-| `useTisiliaScope()` | the opaque scope nonce and `reset()` for login/logout/tenant changes (rotates the nonce and clears every `tisilia:` cache key). |
+| `useTisiliaScope()` | the opaque scope nonce and `reset()` for login/logout/tenant changes (clears cached and pending operations, including explicit keys, and rotates the nonce). |
 | `useTisiliaRequestScope()` | the per-render facts: base origin, forwarded headers, identity key. |
 
 `api` is the generated client module's `{ semanticHash, apiId }`.
@@ -130,7 +130,9 @@ allowlisted headers, body text, contract hash, scope nonce). Without forwarded c
 when credentials were forwarded on the server it is `rid:hmac-sha256:…` keyed with `runtimeConfig.tisilia.identityKey`
 (≥ 32 bytes, base64 or UTF-8) or, when unset, a per-process random key. The browser never recomputes an identity;
 it binds the envelope to the page's operation/arguments through the `useAsyncData` key, which is derived from the
-canonical request without credentials.
+canonical request without credentials or headers forwarded only during SSR. Explicit client headers and
+header arguments still distinguish keys. The server includes the forwarded non-credential headers in the
+request identity, and the browser can reuse the envelope without knowing their values.
 
 The scope nonce is generated per SSR request, travels in the Nuxt state payload and gates every cache reuse:
 `getCachedData` only returns an envelope whose nonce, contract hash and operation match. `useTisiliaScope().reset()`

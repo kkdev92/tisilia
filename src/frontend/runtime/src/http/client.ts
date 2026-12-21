@@ -220,9 +220,15 @@ export function prepareRequest(operation: OperationDescriptor, args: unknown, op
       if (!Array.isArray(raw)) {
         throw new CodecError("type-mismatch", pctx.path, `parameter '${p.name}' must be an array`);
       }
-      raw.forEach((item, i) => {
-        values.push(p.binder.format(item, pctx.child(i)));
-      });
+      // Array.forEach skips holes and would silently send a shorter list.
+      for (let i = 0; i < raw.length; i++) {
+        const itemContext = pctx.child(i);
+        const item: unknown = raw[i];
+        if (!Object.hasOwn(raw, i) || item === undefined) {
+          throw new CodecError("undefined-not-allowed", itemContext.path, "repeated parameters cannot contain holes or undefined");
+        }
+        values.push(p.binder.format(item, itemContext));
+      }
     } else {
       values.push(p.binder.format(raw, pctx));
     }
@@ -347,27 +353,53 @@ export function prepareRequest(operation: OperationDescriptor, args: unknown, op
 }
 
 /** The caller's upload stream as fetch reads it, counted: past maxBodyBytes, or when the caller's stream fails, the request fails. */
-function countedUpload(source: ReadableStream<Uint8Array>, maxBytes: number): { readonly stream: ReadableStream<Uint8Array>; readonly failure: () => "limit" | "source" | undefined } {
+function countedUpload(source: ReadableStream<Uint8Array>, maxBytes: number) {
   let total = 0;
   let failure: "limit" | "source" | undefined;
   const reader = source.getReader();
+  let released = false;
+  const release = (): void => {
+    released = true;
+    discard(() => reader.releaseLock());
+  };
+  const cancel = (reason?: unknown): void => {
+    if (released) { return; }
+    discard(() => reader.cancel(reason));
+    release();
+  };
+  let output!: ReadableStreamDefaultController<Uint8Array>;
   const stream = new ReadableStream<Uint8Array>({
+    start(controller) { output = controller; },
     async pull(controller) {
       let chunk: ReadableStreamReadResult<Uint8Array>;
-      try { chunk = await reader.read(); } catch (error) { failure = "source"; controller.error(error); return; }
-      if (chunk.done) { controller.close(); return; }
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        if (!released) { failure = "source"; release(); controller.error(error); }
+        return;
+      }
+      if (released) { return; }
+      if (chunk.done) { release(); controller.close(); return; }
       if (!(chunk.value instanceof Uint8Array)) {
-        failure = "source"; controller.error(new TypeError("the request body stream yielded a non-byte chunk")); discard(() => reader.cancel()); return;
+        failure = "source"; controller.error(new TypeError("the request body stream yielded a non-byte chunk")); cancel(); return;
       }
       total += chunk.value.byteLength;
       if (total > maxBytes) {
-        failure = "limit"; controller.error(new RangeError("the request body exceeds maxBodyBytes")); discard(() => reader.cancel()); return;
+        failure = "limit"; controller.error(new RangeError("the request body exceeds maxBodyBytes")); cancel(); return;
       }
       controller.enqueue(chunk.value);
     },
-    cancel(reason) { return reader.cancel(reason); },
-  });
-  return { stream, failure: () => failure };
+    cancel,
+  }, { highWaterMark: 0 });
+  // A failed fetch or an early response can leave a read pending even when the adapter owns
+  // the stream lock. Stop both ends without waiting for the source's cancellation callback.
+  const dispose = (): void => {
+    if (!released) {
+      output.error(new TypeError("the request ended before the upload completed"));
+      cancel();
+    }
+  };
+  return { stream, failure: () => failure, dispose };
 }
 
 /** A selected response case before decoding: what a hydration envelope carries. */
@@ -437,6 +469,17 @@ function contractGuard(operationId: string, options: ClientOptions) {
   };
 }
 
+/** Classify a preparation error the same way for direct calls and adapters that prepare requests before execution. */
+export function requestEncodingFailure(operationId: string, error: CodecError): RuntimeFailure {
+  if (error instanceof RequestLimitError || error instanceof FormLimitError) {
+    return { kind: "limit-failure", operationId, limit: error instanceof FormLimitError ? "maxBodyBytes" : error.limit };
+  }
+  if (error.code === "cancelled") {
+    return { kind: "cancelled", operationId };
+  }
+  return { kind: "transport-failure", operationId, reason: "request-encoding", message: `${error.code} at ${error.path}: ${error.message}` };
+}
+
 async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, options: ClientOptions, budget: ExecutionBudget, prepared?: PreparedRequest, consumer?: (selected: ResponseCaseDescriptor, metadata: ResponseMetadata) => DownloadSink | undefined, runtimeHeaders: readonly (readonly [string, string])[] = []): Promise<RawOutcome & { readonly streamed?: true }> {
   const limits: Limits = resolveLimits(options.limits);
   budget.check();
@@ -447,18 +490,11 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
     guard = contractGuard(operation.id, options);
     request = prepared ?? prepareRequest(operation, args, options, context);
   } catch (error) {
-    if (error instanceof RequestLimitError || error instanceof FormLimitError) {
-      return { kind: "limit-failure", operationId: operation.id, limit: error instanceof FormLimitError ? "maxBodyBytes" : error.limit };
-    }
     const codecError = asCodecError(error);
-    if (codecError !== undefined) {
-      if (codecError.code === "cancelled") {
-        budget.check();
-        return { kind: "cancelled", operationId: operation.id };
-      }
-      return { kind: "transport-failure", operationId: operation.id, reason: "request-encoding", message: `${codecError.code} at ${codecError.path}: ${codecError.message}` };
-    }
-    throw error;
+    if (codecError === undefined) { throw error; }
+    const failure = requestEncodingFailure(operation.id, codecError);
+    if (failure.kind === "cancelled") { budget.check(); }
+    return failure;
   }
   // the runtime's own protocol headers (a reconnection's Last-Event-ID), never from the caller's allowlisted ones
   const headers = [...request.headers, ...runtimeHeaders];
@@ -480,6 +516,10 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
     .filter((m): m is string => m !== undefined);
   if (acceptable.length > 0 && !headers.some(([n]) => n === "accept")) {
     headers.push(["accept", [...new Set(acceptable)].join(", ")]);
+  }
+  // Another reader can acquire the stream while the credential provider is running.
+  if (request.bodyStream?.locked) {
+    return { kind: "transport-failure", operationId: operation.id, reason: "request-encoding", message: "the request body stream is already being read" };
   }
   const upload = request.bodyStream === undefined ? undefined : countedUpload(request.bodyStream, limits.maxBodyBytes);
   const outcome = await sendChecked(
@@ -504,12 +544,12 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
       return consumer(selected, metadata);
     },
     guard,
-  );
+  ).finally(() => upload?.dispose());
   // a streamed body that went past the limit, or whose source failed, fails the request with that cause
   if (upload?.failure() === "limit" && outcome.kind !== "cancelled" && outcome.kind !== "timeout") {
     return { kind: "limit-failure", operationId: operation.id, limit: "maxBodyBytes" };
   }
-  if (upload?.failure() === "source" && outcome.kind === "transport-failure") {
+  if (upload?.failure() === "source" && (outcome.kind === "transport-failure" || outcome.kind === "ok")) {
     return { kind: "transport-failure", operationId: operation.id, reason: "network", message: "the request body stream failed" };
   }
   switch (outcome.kind) {
@@ -795,7 +835,9 @@ export async function subscribe<T = unknown>(operation: OperationDescriptor, arg
         return { kind: "subscription", caseId: raw.caseId, status: raw.status, headers: raw.headers, eventsReceived, reconnections };
       }
       // only a dropped connection reconnects, never a handler error, an HTTP answer or a limit, and only where nothing arrives twice
-      if (resumable && raw.kind === "transport-failure" && (raw.reason === "network" || raw.reason === "read") && !handlerFailed
+      // A failed read can also belong to the body of an HTTP error or an unrelated response.
+      const readingResumableStream = selectedCase?.body.kind === "sse" && selectedCase.body.resume === "last-event-id" && selectedCase.status < 400;
+      if (resumable && raw.kind === "transport-failure" && (raw.reason === "network" || (raw.reason === "read" && readingResumableStream)) && !handlerFailed
         && attempts < reconnect!.maxAttempts && (eventsReceived === 0 || lastEventId !== "" && resumesExactly)) {
         // the header names the id by its UTF-8 bytes; an id it cannot carry as it is would resume after another one, so the drop stands
         const header = lastEventIdHeader(lastEventId, headerBytes);

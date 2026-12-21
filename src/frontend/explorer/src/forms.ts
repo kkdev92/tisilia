@@ -428,8 +428,9 @@ export class FormSchema {
 
 // ---------------------------------------------------------------- values
 
-/** Mutable JSON AST the editors work on; structurally a runtime `JsonValue`. */
+/** The editor tree also keeps unfinished JSON in place, so it follows its field through edits and reordering. */
 export type FormJson =
+  | { kind: "invalid-json"; text: string; error: string }
   | { kind: "null" }
   | { kind: "boolean"; value: boolean }
   | { kind: "string"; value: string }
@@ -456,9 +457,25 @@ export function toFormJson(value: JsonValue): FormJson {
 
 const numberLexeme = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/;
 
+/** Unfinished free JSON is never a value, even when the user opts out of the typed body encoder. */
+export function formJsonErrors(value: FormJson | undefined, path = "/body"): { path: string; code: "invalid-json"; message: string }[] {
+  switch (value?.kind) {
+    case "invalid-json":
+      return [{ path, code: "invalid-json", message: value.error }];
+    case "array":
+      return value.items.flatMap((item, i) => formJsonErrors(item, path + "/" + i));
+    case "object":
+      return value.entries.flatMap(e => formJsonErrors(e.value, path + "/" + e.name.replaceAll("~", "~0").replaceAll("/", "~1")));
+    default:
+      return [];
+  }
+}
+
 /** The AST as JSON a parser accepts: a number field whose text is not a number lexeme becomes a string (the codec then says why). */
 export function sanitize(value: FormJson): JsonValue {
   switch (value.kind) {
+    case "invalid-json":
+      throw new Error(value.error);
     case "number":
       return numberLexeme.test(value.text) ? value : { kind: "string", value: value.text };
     case "array":

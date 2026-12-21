@@ -34,6 +34,15 @@ describe("resolved route plan", () => {
     expect(() => url(p, [["name", "report.v1"]])).toThrow(/separator/);
     expect(() => url(p, [["name", "report"], ["ext", "a.pdf"]])).toThrow(/ambiguous/);
   });
+  it("matches complex delimiters from the right with ordinal case folding and room for a value", () => {
+    for (const [literal, equivalent] of [["in", "IN"], ["Å", "å"], ["-", "-"]] as const) {
+      const p: RoutePlan = { segments: [{ parts: [parameter("a"), { kind: "literal", value: literal }, parameter("b")] }] };
+      expect(() => url(p, [["a", "left"], ["b", "some" + equivalent + "value"]])).toThrow(/ambiguous/);
+      // ASP.NET Core's RoutePatternMatcher reserves the last character before looking for the delimiter.
+      expect(url(p, [["a", "left"], ["b", "some" + literal]])).toBe("https://example.test/api/" + encodeURIComponent("left" + literal + "some" + literal));
+    }
+  });
+
   it("RT09 RT10 RT11 RT12 preserves double-star slashes and limits single-star values", () => {
     const stars = plan("files", parameter("path", { catchAll: "preserve-slashes" }));
     for (const path of ["a/b", "/a", "a//b/", "a"]) { expect(url(stars, [["path", path]])).toBe("https://example.test/api/files/" + path); }
@@ -143,6 +152,22 @@ describe("bounded binary", () => {
     expect(await execute(binary, {}, { ...options(fileResponse(hanging)), limits: { timeoutMs: 10 } })).toMatchObject({ kind: "timeout" });
     expect(hanging.locked).toBe(false);
   });
+  it.each(["provider", "fetch", "read"] as const)("honors the deadline when %s rejects on the clock", async stage => {
+    let now = 1000;
+    const fail = (): never => { now += 100; throw new Error("late rejection"); };
+    const fetch = vi.fn(async () => {
+      if (stage === "fetch") fail();
+      return fileResponse(new ReadableStream<Uint8Array>({ pull: fail }, { highWaterMark: 0 }));
+    });
+    const result = await execute(binary, {}, {
+      baseUrl: "https://example.test", limits: { timeoutMs: 100 },
+      credentialProvider: () => stage === "provider" ? fail() : [],
+      transport: { now: () => now, fetch },
+    });
+    expect(result.kind).toBe("timeout");
+    expect(fetch).toHaveBeenCalledTimes(stage === "provider" ? 0 : 1);
+  });
+
   it("BD34 shares one clock through provider fetch and decode", async () => {
     let now = 1000;
     const result = await execute(binary, {}, { baseUrl: "https://example.test", limits: { timeoutMs: 100 }, credentialProvider: () => { now += 70; return []; }, transport: { now: () => now, fetch: async () => { now += 31; return fileResponse(); } } });

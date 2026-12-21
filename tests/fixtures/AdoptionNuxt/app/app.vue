@@ -2,8 +2,18 @@
 import * as api from "../../src/api/index.js";
 import { guid } from "@kkdev92/tisilia-runtime";
 const file = await useTisiliaOperation<api.FileGetArgs, api.FileGetResult>(api, api.fileGetOperation, {});
-const json = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, { id: guid("0f8fad5b-d9cb-469f-a165-70867728950e") });
+const json = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, { id: guid("0f8fad5b-d9cb-469f-a165-70867728950e") }, { key: "counter" });
+const scope = useTisiliaScope();
+const invalid = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, {} as api.PingGetArgs, { key: "missing-id" });
+const stale = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, { id: guid("baf4f92a-c957-4a7b-9708-ab01e1c3906e") }, { key: "stale" });
+const unrelated = await useAsyncData("unrelated", async () => "kept");
 if (import.meta.server) {
+  const failure = invalid.serverResult.value;
+  if (failure?.kind !== "transport-failure" || failure.reason !== "request-encoding") throw new Error("Missing SSR preparation failure");
+  useResponseHeader("x-ssr-preparation").value = failure.reason;
+  const envelope = stale.envelope.value;
+  if (envelope?.kind !== "json" || envelope.status !== 200) throw new Error("Expected a valid response before corrupting the cached status");
+  useNuxtApp().payload.data.stale = { ...envelope, status: 201 };
   const result = file.serverResult.value;
   if (result?.kind !== "response" || !("data" in result) || JSON.stringify([...result.data.bytes]) !== "[0,255,1,195,40]") throw new Error("SSR binary serverResult missing");
   useResponseHeader("x-ssr-file-size").value = "5";
@@ -23,8 +33,12 @@ onMounted(() => { mounted.value = true; });
   <main :data-mounted="mounted">
     <div id="binary">{{ file.result.value?.kind }}:{{ file.result.value && 'code' in file.result.value ? file.result.value.code : '' }}</div>
     <div id="json">{{ json.result.value?.kind === 'response' && 'data' in json.result.value ? json.result.value.data.revision.toString() : '' }}</div>
+    <div id="invalid">{{ invalid.result.value?.kind }}</div>
+    <div id="recovered">{{ mounted && stale.result.value?.kind === 'response' ? stale.result.value.status : '' }}</div>
     <button id="refresh" @click="file.refresh()">Refresh</button>
     <button id="download" @click="download">Imperative download</button>
     <div id="bytes">{{ imperative }}</div>
+    <button id="reset" @click="scope.reset()">Reset scope</button>
+    <div id="cache">{{ json.envelope.value ? "present" : "empty" }}:{{ json.status.value }}:{{ unrelated.data.value }}</div>
   </main>
 </template>

@@ -454,6 +454,9 @@ export function xmlElementCodec<T extends object>(d: XmlElementCodecDescriptor):
         throw new CodecError("unexpected-property", ctx.child(entry.name).path, `unknown property '${entry.name}'`, d.id);
       }
       const path = ctx.child(entry.name);
+      if (Object.hasOwn(out, m.property)) {
+        throw new CodecError("duplicate-property", path.path, `duplicate property '${entry.name}'`, d.id);
+      }
       if (m.repeated === true) {
         if (entry.value.kind !== "array") {
           throw new CodecError("type-mismatch", path.path, "array required", d.id);

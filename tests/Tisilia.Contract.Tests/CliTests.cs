@@ -448,6 +448,61 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public void Hash_preview_matches_write_with_stale_profile_fingerprints()
+    {
+        InitFixtureProject();
+        var path = Path.Combine(_dir, "api", "tisilia.contract.json");
+        var contract = JsonNode.Parse(File.ReadAllText(path))!;
+        contract["profiles"]![0]!["fingerprint"] = contract["profiles"]![1]!["fingerprint"]!.DeepClone();
+        var stale = contract.ToJsonString();
+        File.WriteAllText(path, stale);
+        var preview = Run("hash", "--contract", path, "--format", "json");
+        Assert.Equal(ExitCodes.Success, preview.ExitCode);
+        Assert.Equal(stale, File.ReadAllText(path));
+        var written = Run("hash", "--contract", path, "--write", "--format", "json");
+        Assert.Equal(ExitCodes.Success, written.ExitCode);
+        var expected = JsonNode.Parse(File.ReadAllText(path))!["semanticHash"]!.GetValue<string>();
+        Assert.Contains(expected, written.Stdout, StringComparison.Ordinal);
+        Assert.Contains(expected, preview.Stdout, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("hash")]
+    [InlineData("registry")]
+    public void Non_object_documents_report_schema_errors(string document)
+    {
+        var path = Path.Combine(_dir, "array.json");
+        File.WriteAllText(path, "[]");
+        var result = document == "hash"
+            ? Run("hash", "--contract", path, "--format", "json")
+            : Run("explorer", "build", "--registry", path, "--allow-execute-build", "--format", "json");
+        Assert.Equal(ExitCodes.ConfigOrSchema, result.ExitCode);
+        var payload = JsonNode.Parse(result.Stdout)!;
+        Assert.False(payload["ok"]!.GetValue<bool>());
+        Assert.NotEmpty(payload["diagnostics"]!.AsArray());
+    }
+
+    [Fact]
+    public void Generate_rejects_duplicate_manifest_paths_without_modifying_output()
+    {
+        InitFixtureProject();
+        Assert.Equal(ExitCodes.Success, Run("generate", "--config", "tisilia.json").ExitCode);
+        var path = Path.Combine(_dir, "web", "generated", "tisilia.generation-manifest.json");
+        var manifest = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+        var files = manifest["files"]!.AsArray();
+        files.Add(files[0]!.DeepClone());
+        var text = manifest.ToJsonString();
+        File.WriteAllText(path, text);
+        foreach (var force in new[] { false, true })
+        {
+            var result = Run(["generate", "--config", "tisilia.json", "--format", "json", .. force ? new[] { "--force" } : []]);
+            Assert.Equal(ExitCodes.ConfigOrSchema, result.ExitCode);
+            Assert.Contains(Generator.Diagnostics.TisiliaCodes.GenerationManifest, result.Stdout, StringComparison.Ordinal);
+            Assert.Equal(text, File.ReadAllText(path));
+        }
+    }
+
+    [Fact]
     public void Generate_names_a_manifest_it_cannot_read_with_or_without_force()
     {
         InitFixtureProject();

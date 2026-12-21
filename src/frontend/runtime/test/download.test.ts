@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { download, type OperationDescriptor } from "../src/http/client.js";
+import { download, execute, type OperationDescriptor } from "../src/http/client.js";
 import { scalarCodec } from "../src/codec/scalars.js";
 
 const operation: OperationDescriptor = {
@@ -13,6 +13,46 @@ const options = { baseUrl: "http://api.test" };
 const headers = { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="report.bin"' };
 
 describe("streaming finite downloads", () => {
+  // A custom fetch adapter can fill one scratch view on each pull. Only the range returned
+  // by that read belongs to the response; neither reuse nor a later write can change it.
+  function reusedView(pieces: number[][]) {
+    const buffer = new Uint8Array(8).fill(255);
+    let index = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const piece = pieces[index++];
+        if (piece === undefined) {
+          controller.close();
+          return;
+        }
+        buffer.set(piece, 1);
+        controller.enqueue(buffer.subarray(1, 1 + piece.length));
+      },
+    }, { highWaterMark: 0 });
+    return { buffer, transport: { fetch: async () => new Response(stream, { headers }) } };
+  }
+
+  it.each([
+    { pieces: [[1, 2, 3]] },
+    { pieces: [[1], [2], [3]] },
+    { pieces: [[1, 2], [], [3]] },
+  ])("preserves buffered bytes across reads and after completion ($pieces)", async ({ pieces }) => {
+    const { buffer, transport } = reusedView(pieces);
+    const result = await execute(operation, {}, { ...options, transport });
+    expect(result).toMatchObject({ kind: "response", data: { bytes: new Uint8Array([1, 2, 3]) } });
+    buffer.fill(0);
+    expect(result).toMatchObject({ data: { bytes: new Uint8Array([1, 2, 3]) } });
+  });
+
+  it("allows a download sink to keep the delivered chunks when an adapter reuses its buffer", async () => {
+    const { buffer, transport } = reusedView([[1, 2], [3]]);
+    const writes: Uint8Array[] = [];
+    const result = await download(operation, {}, { ...options, transport }, chunk => { writes.push(chunk); });
+    expect(result).toMatchObject({ kind: "download", file: { bytesWritten: 3 } });
+    buffer.fill(0);
+    expect(writes.map(chunk => [...chunk])).toEqual([[1, 2], [3]]);
+  });
+
   it("delivers bytes incrementally, awaits each write, and returns metadata without a buffer", async () => {
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });

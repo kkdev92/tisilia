@@ -451,29 +451,34 @@ export function clientOptions(options: ExecutionOptions): ClientOptions {
 
 /** Preview = the exact request the runtime writes; credentials are never part of the prepared request. */
 export function preview(operation: OperationDescriptor, args: unknown, options: ExecutionOptions): PreparedRequest {
-  return prepareRequest(operation, args, clientOptions(options));
+  return prepare(operation, args, clientOptions(options), options.rawBody);
+}
+
+function prepare(operation: OperationDescriptor, args: unknown, client: ClientOptions, rawBody?: string): PreparedRequest {
+  if (rawBody === undefined) {
+    return prepareRequest(operation, args, client);
+  }
+  const body = operation.requestBody;
+  if (body === undefined || (body.kind !== undefined && body.kind !== "json")) {
+    throw new Error("Raw text requires a JSON request body");
+  }
+  // Use the runtime's byte path so URL binding, headers and the UTF-8 byte limit still apply.
+  const prepared = prepareRequest({
+    ...operation,
+    requestBody: { kind: "binary", mediaType: body.mediaType, presence: body.presence, get: () => new TextEncoder().encode(rawBody) },
+  }, args, client);
+  return { ...prepared, bodyText: rawBody };
 }
 
 export async function execute(operation: OperationDescriptor, args: unknown, options: ExecutionOptions): Promise<Execution> {
   const started = performance.now();
   const client = clientOptions(options);
-  let prepared: PreparedRequest | undefined;
+  const mode = options.rawBody === undefined ? "typed" : "raw";
+  let prepared: PreparedRequest;
   try {
-    prepared = prepareRequest(operation, args, client);
+    prepared = prepare(operation, args, client, options.rawBody);
   } catch (error) {
-    if (options.rawBody === undefined) {
-      return { mode: "typed", prepared: undefined, raw: undefined, result: undefined, elapsedMs: performance.now() - started, error: describeError(error) };
-    }
-  }
-  const mode: "typed" | "raw" = options.rawBody === undefined ? "typed" : "raw";
-  if (mode === "raw") {
-    const bytes = new TextEncoder().encode(options.rawBody!);
-    const base = prepared ?? prepareRequest(operation, args, client);
-    const headers = base.headers.filter(([n]) => n !== "content-type");
-    if (operation.requestBody !== undefined) {
-      headers.push(["content-type", operation.requestBody.mediaType]);
-    }
-    prepared = { ...base, headers, bodyText: options.rawBody!, bodyBytes: bytes };
+    return { mode, prepared: undefined, raw: undefined, result: undefined, elapsedMs: performance.now() - started, error: describeError(error) };
   }
   const { raw, result } = await executeWithRaw(operation, args, client, prepared);
   return { mode, prepared, raw, result, elapsedMs: performance.now() - started, error: undefined };

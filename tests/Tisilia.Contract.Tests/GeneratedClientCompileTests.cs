@@ -50,6 +50,38 @@ public sealed class GeneratedClientCompileTests : IDisposable
         await CompileAsync(export.Index!);
     }
 
+    [Theory]
+    [InlineData("demo/money")]
+    [InlineData("demo:money")]
+    public async Task Module_ids_with_different_separators_generate_distinct_imports(string id)
+    {
+        // Both ids are valid next to demo.money. The first numbered alias is already a module's own name.
+        var contract = SampleContracts.UsersApiJson();
+        var modules = contract["modules"]!.AsArray();
+        foreach (var other in new[] { id, "demo.money2" })
+        {
+            var module = modules[0]!.DeepClone();
+            module["id"] = other;
+            modules.Insert(0, module);
+        }
+
+        contract["semanticHash"] = Generator.Canonical.TisiliaHash.SemanticHash(contract);
+        var bag = new DiagnosticBag();
+        var loaded = ContractLoader.Load(contract.ToJsonString(), bag);
+        Assert.NotNull(loaded);
+        var index = SemanticValidator.Validate(loaded, bag);
+        Assert.NotNull(index);
+        Directory.CreateDirectory(_dir);
+        await File.WriteAllTextAsync(Path.Combine(_dir, "money.d.ts"), "export {};\n");
+        await CompileAsync(index, moduleImport: "../money.js");
+        var registry = await File.ReadAllTextAsync(Path.Combine(_dir, "generated", "registry.ts"));
+        Assert.Contains("import * as modDemoMoney from ", registry, StringComparison.Ordinal);
+        Assert.Contains("import * as modDemoMoney2 from ", registry, StringComparison.Ordinal);
+        Assert.Contains("import * as modDemoMoney3 from ", registry, StringComparison.Ordinal);
+        var entry = Assert.Single(registry.Split('\n'), line => line.TrimStart().StartsWith($"\"{id}\": ", StringComparison.Ordinal));
+        Assert.EndsWith("exports: modDemoMoney3 },", entry, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_declared_server_time_zone_reaches_the_generated_DateTime_codecs()
     {

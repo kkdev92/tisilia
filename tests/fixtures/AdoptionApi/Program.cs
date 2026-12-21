@@ -59,6 +59,7 @@ var endpointJson = new System.Text.Json.JsonSerializerOptions(System.Text.Json.J
 if (mode != "preserve")
 {
     Select(group.MapPost("/custom-json", (CustomJsonValue value) => TypedResults.Json(value, endpointJson)).WithTisiliaJsonOptions<CustomJsonValue>(endpointJson), "json.custom");
+    Select(group.MapPost("/json-field", (JsonFieldBody value) => value), "json.field");
 }
 async Task<IResult> Upload(Stream body)
 {
@@ -80,6 +81,7 @@ void ResponseHeaders(HttpContext c)
 if (mode != "preserve")
 {
     Select(group.MapGet("/required/{id:guid}", (HttpContext c, Guid id) => Observe(c, id.ToString())), "route.required");
+    Select(group.MapGet("/repeated", (HttpContext c, [FromQuery] string[] tag) => Observe(c, string.Join(",", tag))), "query.repeated");
     Select(group.MapGet("/optional/{id?}", (HttpContext c, string? id) => Observe(c, id)), "route.optional");
     Select(group.MapGet("/default/{page=1}", (HttpContext c, int page = 7) => Observe(c, page.ToString(System.Globalization.CultureInfo.InvariantCulture))), "route.default");
     Select(group.MapGet("/complex/{filename}.{ext?}", (HttpContext c, string filename, string? ext) => Observe(c, filename, ext)), "route.complex");
@@ -210,6 +212,7 @@ public sealed record DateObservation(DateTime Value, string Kind, long Ticks, lo
 public sealed record FormObservation(string Value, long Id, decimal Amount, int[] Tags);
 public sealed record UploadedFile(string Name, byte[] Bytes);
 public sealed record CustomJsonValue(long LargeNumber);
+public sealed record JsonFieldBody(System.Text.Json.JsonElement Item);
 public static class JsonSettings
 {
     public static System.Text.Json.JsonSerializerOptions Response { get; } = new(System.Text.Json.JsonSerializerDefaults.Web) { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower };

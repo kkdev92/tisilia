@@ -10,8 +10,8 @@ namespace Tisilia.Generator.Conformance;
 
 /// <summary>
 /// SV45/SV46/SV53: an evidence record qualifies operations only when its scope, semantic hash, recomputed closure
-/// digest, verdict, counts, required tests and issuer all check out against the contract being generated. Declared
-/// status never qualifies anything; a mismatch produces an unqualified entry with a reason code, not a warning.
+/// digest, limits, verdict, counts, required tests and issuer all check out. A mismatch produces a warning and
+/// unqualified coverage with a reason code.
 /// </summary>
 public static class EvidenceValidator
 {
@@ -39,6 +39,9 @@ public static class EvidenceValidator
     /// artifacts must still exist under the output with the recorded digests: evidence is bound to the executed client build.
     /// </summary>
     public static Checked Check(string path, ContractIndex index, IReadOnlySet<string> trustedIssuers, DiagnosticBag bag, string? artifactRoot = null, string? outputRoot = null)
+        => Check(path, index, trustedIssuers, bag, artifactRoot, outputRoot, expectedLimits: null);
+
+    internal static Checked Check(string path, ContractIndex index, IReadOnlySet<string> trustedIssuers, DiagnosticBag bag, string? artifactRoot, string? outputRoot, Limits? expectedLimits)
     {
         var full = Path.GetFullPath(path);
         if (!File.Exists(full))
@@ -67,10 +70,10 @@ public static class EvidenceValidator
         }
 
         var reasons = new List<string>();
-        void Reason(string code, string message)
+        void Reason(string code, string message, string pointer = "")
         {
             reasons.Add(code);
-            bag.Add(new Diagnostic { Code = TisiliaCodes.EvidenceInvalid, Severity = DiagnosticSeverity.Warning, Rule = "SV45", Path = "", File = full, Message = $"evidence '{evidence.Id}': {message}", RelatedIds = [evidence.Id] });
+            bag.Add(new Diagnostic { Code = TisiliaCodes.EvidenceInvalid, Severity = DiagnosticSeverity.Warning, Rule = "SV45", Path = pointer, File = full, Message = $"evidence '{evidence.Id}': {message}", RelatedIds = [evidence.Id] });
         }
 
         if (evidence.Abi != TisiliaJson.DraftVersion || evidence.Suite.Protocol != RunnerProtocol.ProtocolVersion || evidence.Claim != "observed-conformance")
@@ -81,6 +84,12 @@ public static class EvidenceValidator
         if (!string.Equals(evidence.SemanticHash, index.Document.SemanticHash, StringComparison.Ordinal))
         {
             Reason(ReasonHashMismatch, $"semanticHash {evidence.SemanticHash} is not the contract's {index.Document.SemanticHash}; the evidence belongs to a different contract");
+        }
+
+        // The closure digest binds the recorded limits. The generation config can change independently of the contract.
+        if (expectedLimits is not null && evidence.Limits != expectedLimits)
+        {
+            Reason(ReasonClosureMismatch, "the limits differ from the current config. Run conformance again with this config", "/limits");
         }
 
         var unknownOps = evidence.Scope.OperationIds.Where(id => !index.Operations.ContainsKey(id)).ToList();
@@ -109,9 +118,15 @@ public static class EvidenceValidator
             Reason(ReasonSkipped, $"{evidence.Counts.Skipped} skipped case(s); skips are never hidden as passes");
         }
 
+        var categories = evidence.RequiredTests.ToHashSet(StringComparer.Ordinal);
         if (evidence.Counts.Passed == 0)
         {
             Reason(ReasonNoPasses, "no passed case");
+        }
+        else if (evidence.Counts.Passed < categories.Count)
+        {
+            // Each case belongs to exactly one category. Even one pass per category would exceed this total.
+            Reason(ReasonMissingRequiredTests, $"{evidence.Counts.Passed} passed case(s) cannot cover {categories.Count} required categories", "/counts/passed");
         }
 
         if (artifactRoot is not null)
@@ -164,7 +179,7 @@ public static class EvidenceValidator
             }
 
             var required = SuiteBuilder.RequiredCategories(index, closure);
-            var missing = required.Where(r => !evidence.RequiredTests.Contains(r, StringComparer.Ordinal)).ToList();
+            var missing = required.Where(r => !categories.Contains(r)).ToList();
             if (missing.Count > 0)
             {
                 Reason(ReasonMissingRequiredTests, $"requiredTests lacks {missing.Count} categor{(missing.Count == 1 ? "y" : "ies")} the closure needs: {string.Join(", ", missing.Take(5))}{(missing.Count > 5 ? ", …" : "")}");
