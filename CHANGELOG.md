@@ -8,6 +8,19 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.9.2-alpha] - 2026-12-22
+
+This patch keeps the names in a portable project as text and the files generated from it inside the output
+directories. Before, a portable definition from somebody else could add code to the generated files or have
+a file written outside those directories.
+
+### Compatibility
+
+The contract format, Codec ABI, portable codec DSL and conformance protocol stay at 0.1.
+A project id or a module id that leads out of the output directory, a `clrType` that is not the name of a type
+and an output folder that is a link are errors now.
+Regenerate clients with the matching CLI and runtime.
+
 ### Security
 
 - `codec generate` keeps the text of a portable project as text in the C# and JavaScript it writes. A member name,
@@ -889,7 +902,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.9.1-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.9.2-alpha...HEAD
+[0.9.2-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.2-alpha
 [0.9.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.1-alpha
 [0.9.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.0-alpha
 [0.8.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.8.0-alpha
