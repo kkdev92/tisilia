@@ -465,7 +465,7 @@ public sealed class PipelineTests : IDisposable
     }
 
     /// <summary>A directory link: a symbolic link where this process may create one, else (Windows without that privilege) a junction.</summary>
-    private static void LinkDirectory(string link, string target)
+    internal static void LinkDirectory(string link, string target)
     {
         try
         {

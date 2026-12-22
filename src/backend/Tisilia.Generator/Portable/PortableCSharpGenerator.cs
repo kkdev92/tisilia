@@ -107,7 +107,7 @@ public sealed class PortableCSharpGenerator
         {
             if (model.Shape is UnionShape)
             {
-                w.Line($"/// <summary>{model.Id} ({model.ClrIdentity}): tagged union. The variant records derive from it; the converter dispatches on the discriminator when reading and on the runtime type when writing.</summary>");
+                w.Line($"/// <summary>{model.Id} ({PortableModel.CommentText(model.ClrIdentity)}): tagged union. The variant records derive from it; the converter dispatches on the discriminator when reading and on the runtime type when writing.</summary>");
                 if (ConverterAttribute(model) is { } unionAttribute)
                 {
                     w.Line(unionAttribute);
@@ -137,8 +137,8 @@ public sealed class PortableCSharpGenerator
             var optional = members.Where(p => p.Presence == Presence.Optional).ToList();
             var parameters = required.Select(p => $"{CsType(p.Use)} {PortableModel.CsIdentifier(p.Name)}")
                 .Concat(optional.Select(p => $"{CsType(p.Use with { SemanticNullable = true })} {PortableModel.CsIdentifier(p.Name)} = null"));
-            var variantNote = variant is null ? "" : $" Variant '{variant.Value.Tag}' of {variant.Value.Union.Id}: the discriminator '{discriminator}' is implicit.";
-            w.Line($"/// <summary>{model.Id} ({model.ClrIdentity}); optional members are null when absent (a nullable optional member is written and projected as null, a non-nullable one is omitted).{variantNote}</summary>");
+            var variantNote = variant is null ? "" : $" Variant '{PortableModel.CommentText(variant.Value.Tag)}' of {variant.Value.Union.Id}: the discriminator '{PortableModel.CommentText(discriminator ?? "")}' is implicit.";
+            w.Line($"/// <summary>{model.Id} ({PortableModel.CommentText(model.ClrIdentity)}); optional members are null when absent (a nullable optional member is written and projected as null, a non-nullable one is omitted).{variantNote}</summary>");
             if (ConverterAttribute(model) is { } attribute)
             {
                 w.Line(attribute);
@@ -392,13 +392,13 @@ public sealed class PortableCSharpGenerator
                 if (discriminator is not null)
                 {
                     // the discriminator of a tagged-union branch is a required literal of the tag
-                    w.Line($"case {PortableModel.Quote(discriminator)}: if (s_discriminator) throw new JsonException(\"duplicate member '{discriminator}'\"); s_discriminator = true; if (reader.TokenType != JsonTokenType.String || reader.GetString() != {PortableModel.Quote(variant!.Value.Tag)}) throw new JsonException(\"discriminator '{discriminator}' must be '{variant.Value.Tag}'\"); break;");
+                    w.Line($"case {PortableModel.Quote(discriminator)}: if (s_discriminator) throw new JsonException({PortableModel.Quote($"duplicate member '{discriminator}'")}); s_discriminator = true; if (reader.TokenType != JsonTokenType.String || reader.GetString() != {PortableModel.Quote(variant!.Value.Tag)}) throw new JsonException({PortableModel.Quote($"discriminator '{discriminator}' must be '{variant.Value.Tag}'")}); break;");
                 }
 
                 foreach (var (member, prop, reader) in members)
                 {
                     var v = PortableModel.Camel(member.Name);
-                    w.Line($"case {PortableModel.Quote(member.Name)}: if (s_{v}) throw new JsonException(\"duplicate member '{member.Name}'\"); s_{v} = true; v_{v} = {reader}(ref reader, options); break;");
+                    w.Line($"case {PortableModel.Quote(member.Name)}: if (s_{v}) throw new JsonException({PortableModel.Quote($"duplicate member '{member.Name}'")}); s_{v} = true; v_{v} = {reader}(ref reader, options); break;");
                 }
 
                 // the serializer hands a converter the whole JSON scope, so TrySkip always succeeds here
@@ -407,12 +407,12 @@ public sealed class PortableCSharpGenerator
                 w.Close();
                 if (discriminator is not null)
                 {
-                    w.Line($"if (!s_discriminator) throw new JsonException(\"missing discriminator '{discriminator}'\");");
+                    w.Line($"if (!s_discriminator) throw new JsonException({PortableModel.Quote($"missing discriminator '{discriminator}'")});");
                 }
 
                 foreach (var (member, _, _) in members.Where(m => m.Member.Presence == Presence.Required))
                 {
-                    w.Line($"if (!s_{PortableModel.Camel(member.Name)}) throw new JsonException(\"missing required member '{member.Name}'\");");
+                    w.Line($"if (!s_{PortableModel.Camel(member.Name)}) throw new JsonException({PortableModel.Quote($"missing required member '{member.Name}'")});");
                 }
 
                 var args = new List<string>();
@@ -490,7 +490,7 @@ public sealed class PortableCSharpGenerator
                 w.Open("while (probe.Read() && probe.TokenType != JsonTokenType.EndObject) {");
                 w.Line("var probeName = probe.GetString()!;");
                 w.Line("if (!probe.Read()) throw new JsonException(\"unexpected end of object\");");
-                w.Line($"if (probeName == {PortableModel.Quote(tagged.Discriminator)}) {{ if (probe.TokenType != JsonTokenType.String) throw new JsonException(\"discriminator '{tagged.Discriminator}' must be a string\"); tag = probe.GetString(); break; }}");
+                w.Line($"if (probeName == {PortableModel.Quote(tagged.Discriminator)}) {{ if (probe.TokenType != JsonTokenType.String) throw new JsonException({PortableModel.Quote($"discriminator '{tagged.Discriminator}' must be a string")}); tag = probe.GetString(); break; }}");
                 w.Line("if (!probe.TrySkip()) throw new JsonException(\"unexpected end of object\");");
                 w.Close();
                 w.Open("switch (tag) {");
@@ -502,7 +502,7 @@ public sealed class PortableCSharpGenerator
                     w.Line($"case {PortableModel.Quote(branch.Tag)}: return {reader}(ref reader, options);");
                 }
 
-                w.Line($"case null: throw new JsonException(\"missing discriminator '{tagged.Discriminator}'\");");
+                w.Line($"case null: throw new JsonException({PortableModel.Quote($"missing discriminator '{tagged.Discriminator}'")});");
                 w.Line("default: throw new JsonException($\"unknown discriminator '{tag}'\");");
                 w.Close();
                 w.Close();
@@ -863,7 +863,7 @@ public sealed class PortableCSharpGenerator
             var args = members.Select(p =>
             {
                 var v = "v_" + PortableModel.Camel(p.Name);
-                var expr = p.Presence == Presence.Optional || p.Use.SemanticNullable ? v : v + " ?? throw new FormatException(\"missing " + p.Name + "\")";
+                var expr = p.Presence == Presence.Optional || p.Use.SemanticNullable ? v : v + $" ?? throw new FormatException({PortableModel.Quote("missing " + p.Name)})";
                 return $"{PortableModel.CsIdentifier(p.Name)}: {expr}";
             });
             w.Line($"return new {type}({string.Join(", ", args)});");
@@ -879,7 +879,7 @@ public sealed class PortableCSharpGenerator
             var discriminator = PortableModel.DiscriminatorOf(_project, domainTypeId) ?? "kind";
             w.Open($"private static {type} {name}(JsonValue ast) {{");
             w.Line("if (ast is not JsonObjectValue obj) throw new FormatException(\"object AST required\");");
-            w.Line($"var tag = DomainAst.Entry(obj, {PortableModel.Quote(discriminator)}) is JsonStringValue s ? s.Value : throw new FormatException(\"missing discriminator '{discriminator}'\");");
+            w.Line($"var tag = DomainAst.Entry(obj, {PortableModel.Quote(discriminator)}) is JsonStringValue s ? s.Value : throw new FormatException({PortableModel.Quote($"missing discriminator '{discriminator}'")});");
             w.Open("switch (tag) {");
             foreach (var v in union.Variants)
             {

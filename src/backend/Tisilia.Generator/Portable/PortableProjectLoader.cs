@@ -227,6 +227,14 @@ public static class PortableProjectLoader
         };
         CheckRecursion(final, bag);
         var complete = Synthesize(final, bag);
+        foreach (var loadedDefinition in complete.Definitions.Where(d => !PortableModel.IsCsTypeName(d.Definition.ClrType)))
+        {
+            var id = loadedDefinition.Definition.Id;
+            bag.Error(TisiliaCodes.PortableProject, "SV40", loadedDefinition.Synthesized ? $"/models/{id}/clrIdentity" : $"/{id}/clrType",
+                $"the CLR type of '{id}', '{loadedDefinition.Definition.ClrType}', is not a type name: it is written into the generated C# as it is", [id],
+                fix: "name the type as C# source does, for example Demo.Orders.OrderId or System.Collections.Generic.List<int>");
+        }
+
         loaded[full] = complete;
         return complete;
     }

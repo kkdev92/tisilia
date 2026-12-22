@@ -134,6 +134,73 @@ public static class PortableModel
             : null;
     }
 
+    /// <summary>
+    /// Whether the text can only be the name of a type in C# source: identifiers, '.', '::', ',', '?' and brackets that close in it.
+    /// The CLR type of a definition goes into the source as it is (typeof, a base type, a signature), where a quote, a brace, a line
+    /// break or a bracket that closes the one around it would be code. Whether there is such a type is for the compiler.
+    /// </summary>
+    public static bool IsCsTypeName(string s)
+    {
+        var closing = new Stack<char>();
+        foreach (var c in s)
+        {
+            switch (c)
+            {
+                case '<':
+                    closing.Push('>');
+                    break;
+                case '[':
+                    closing.Push(']');
+                    break;
+                case '(':
+                    closing.Push(')');
+                    break;
+                case '>' or ']' or ')':
+                    if (!closing.TryPop(out var expected) || expected != c)
+                    {
+                        return false;
+                    }
+
+                    break;
+                case '.' or ':' or ',' or '?' or '@' or ' ':
+                    break;
+                default:
+                    if (!char.IsLetterOrDigit(c) && char.GetUnicodeCategory(c) is not (UnicodeCategory.LetterNumber or UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.ConnectorPunctuation))
+                    {
+                        return false;
+                    }
+
+                    break;
+            }
+        }
+
+        return closing.Count == 0;
+    }
+
+    /// <summary>
+    /// Text of a project inside a generated <c>///</c> comment: on one line, with the characters XML reserves escaped. What follows a
+    /// line break in it would be code.
+    /// </summary>
+    public static string CommentText(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        foreach (var c in s)
+        {
+            sb.Append(c switch
+            {
+                '&' => "&amp;",
+                '<' => "&lt;",
+                '>' => "&gt;",
+                _ => EndsLine(c) ? " " : c.ToString(),
+            });
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>A control character or a line or paragraph separator: C# ends a line at CR, LF, NEL (U+0085), LS and PS.</summary>
+    private static bool EndsLine(char c) => char.IsControl(c) || c == (char)0x2028 || c == (char)0x2029;
+
     public static string Quote(string s)
     {
         var sb = new StringBuilder("\"");
@@ -157,7 +224,7 @@ public static class PortableModel
                     sb.Append("\\t");
                     break;
                 default:
-                    if (c < 0x20 || c == (char)0x2028 || c == (char)0x2029)
+                    if (EndsLine(c))
                     {
                         sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
                     }

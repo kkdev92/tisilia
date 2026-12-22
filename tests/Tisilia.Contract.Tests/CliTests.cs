@@ -482,6 +482,53 @@ public sealed class CliTests : IDisposable
         Assert.NotEmpty(payload["diagnostics"]!.AsArray());
     }
 
+    [Theory]
+    [InlineData("demo/../../../outside", ExitCodes.SemanticOrUnsupported)]
+    [InlineData("demo/../..", ExitCodes.SemanticOrUnsupported)]
+    [InlineData("demo/..", ExitCodes.SemanticOrUnsupported)]
+    [InlineData("demo/money", ExitCodes.SafetyPolicyViolation)]
+    public void Explorer_build_refuses_a_module_id_that_leaves_the_bundle(string id, int exitCode)
+    {
+        const string script = "export {};\n";
+        File.WriteAllText(Path.Combine(_dir, "browser.js"), script);
+        Directory.CreateDirectory(Path.Combine(_dir, "explorer"));
+        File.WriteAllText(Path.Combine(_dir, "explorer", "package.json"), """{"name":"explorer","version":"1.0.0","scripts":{"build":"exit 1"}}""");
+        var manifest = new JsonObject
+        {
+            ["format"] = "tisilia.codec-manifest",
+            ["version"] = "0.1",
+            ["module"] = new JsonObject
+            {
+                ["id"] = id,
+                ["version"] = "1.0.0",
+                ["abi"] = "0.1",
+                ["artifacts"] = new JsonArray(new JsonObject { ["target"] = "browser", ["path"] = "browser.js", ["digest"] = TisiliaHash.Sha256OfBytes(Encoding.UTF8.GetBytes(script)) }),
+                ["exports"] = new JsonArray(new JsonObject { ["name"] = "marker", ["role"] = "codec", ["targets"] = new JsonArray("browser") }),
+                ["dependencyIds"] = new JsonArray(),
+                ["license"] = "MIT",
+                ["noticeFiles"] = new JsonArray(),
+            },
+        };
+        foreach (var name in new[] { "bindings", "codecs", "types", "wires", "equivalences", "projections", "comparers", "binders", "resultAdapters" })
+        {
+            manifest[name] = new JsonArray();
+        }
+
+        File.WriteAllText(Path.Combine(_dir, "manifest.json"), manifest.ToJsonString());
+        File.WriteAllText(Path.Combine(_dir, "registry.json"), new JsonObject
+        {
+            ["format"] = "tisilia.explorer-registry",
+            ["version"] = "0.1",
+            ["explorer"] = "explorer",
+            ["modules"] = new JsonArray(new JsonObject { ["manifest"] = "manifest.json", ["digest"] = TisiliaHash.Sha256OfFile(Path.Combine(_dir, "manifest.json")), ["root"] = "." }),
+        }.ToJsonString());
+
+        // refused before the build script would run; an id that names a folder of the bundle gets as far as the flag that allows the build
+        var result = Run("explorer", "build", "--registry", "registry.json", "--format", "json");
+        Assert.True(exitCode == result.ExitCode, result.Stdout + result.Stderr);
+        Assert.Equal(exitCode == ExitCodes.SemanticOrUnsupported, result.Stdout.Contains("names a folder outside the bundle", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Generate_rejects_duplicate_manifest_paths_without_modifying_output()
     {

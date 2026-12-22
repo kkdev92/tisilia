@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using Tisilia.Contract;
 using Tisilia.Generator.Conformance;
+using Tisilia.Generator.Ownership;
 
 namespace Tisilia.Generator.Additional;
 
@@ -98,7 +99,7 @@ public static class AdditionalModule
         {
             if (status is InstallStatus.Written or InstallStatus.Replaced)
             {
-                File.WriteAllBytes(path, bytes);
+                OwnedOutput.WriteNew(path, bytes);
             }
         }
 

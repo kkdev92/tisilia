@@ -62,7 +62,9 @@ public static partial class Commands
             }
         }
 
-        var modules = new List<(string Id, string Version, List<(string Path, string File, string Digest)> Artifacts)>();
+        var dist = Path.Combine(explorerDir, "dist");
+        var outDir = Path.GetFullPath(cli.Option("output") ?? dist);
+        var modules = new List<(string Id, string Version, string Folder, List<(string Path, string File, string Digest)> Artifacts)>();
         var index = 0;
         foreach (var entry in root["modules"]!.AsArray())
         {
@@ -93,6 +95,13 @@ public static partial class Commands
             }
 
             var manifest = JsonSerializer.Deserialize<CodecManifest>(manifestRoot, TisiliaJson.Options)!;
+            // the id names the module's folder in the bundle: a '/' in it is a folder in a folder, ".." or a drive leads out of modules/
+            if (PathContainment.Resolve(Path.Combine(outDir, "modules"), manifest.Module.Id) is not { } folder)
+            {
+                bag.Error(TisiliaCodes.OutputPath, "SV38", pointer, $"module id '{manifest.Module.Id}' names a folder outside the bundle's modules folder");
+                continue;
+            }
+
             var artifacts = new List<(string Path, string File, string Digest)>();
             foreach (var artifact in manifest.Module.Artifacts.Where(a => a.Target == ArtifactTarget.Browser))
             {
@@ -120,7 +129,7 @@ public static partial class Commands
                 artifacts.Add((artifact.Path, file, fileDigest));
             }
 
-            modules.Add((manifest.Module.Id, manifest.Module.Version, artifacts));
+            modules.Add((manifest.Module.Id, manifest.Module.Version, folder, artifacts));
         }
 
         string? contractSource = null;
@@ -155,14 +164,12 @@ public static partial class Commands
             return ExitCodes.ExternalProcessFailed;
         }
 
-        var dist = Path.Combine(explorerDir, "dist");
         if (!File.Exists(Path.Combine(dist, "index.html")))
         {
             Console.Error.WriteLine($"the explorer build produced no {Path.Combine(dist, "index.html")}");
             return ExitCodes.ExternalProcessFailed;
         }
 
-        var outDir = Path.GetFullPath(cli.Option("output") ?? dist);
         if (!string.Equals(outDir, Path.GetFullPath(dist), StringComparison.OrdinalIgnoreCase))
         {
             if (Directory.Exists(outDir) && Directory.EnumerateFileSystemEntries(outDir).Any())
@@ -175,12 +182,12 @@ public static partial class Commands
         }
 
         var bundled = new List<object>();
-        foreach (var (id, version, artifacts) in modules)
+        foreach (var (id, version, folder, artifacts) in modules)
         {
             var moduleArtifacts = new List<object>();
             foreach (var (path, file, digest) in artifacts)
             {
-                var target = Path.Combine(outDir, "modules", id, path.Replace('/', Path.DirectorySeparatorChar));
+                var target = Path.Combine(folder, path.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 File.Copy(file, target, overwrite: true);
                 moduleArtifacts.Add(new { target = "browser", path, digest });

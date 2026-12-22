@@ -262,7 +262,7 @@ public sealed class PortableTsGenerator
                 if (prop.Name == discriminator)
                 {
                     // the discriminator of a union variant is a literal
-                    w.Line($"if (value[{PortableModel.Quote(prop.Name)}] !== {PortableModel.Quote(variant!.Value.Tag)}) throw fail(\"type-mismatch\", childPath(path, {PortableModel.Quote(prop.Name)}), \"discriminator must be {variant.Value.Tag}\");");
+                    w.Line($"if (value[{PortableModel.Quote(prop.Name)}] !== {PortableModel.Quote(variant!.Value.Tag)}) throw fail(\"type-mismatch\", childPath(path, {PortableModel.Quote(prop.Name)}), {PortableModel.Quote("discriminator must be " + variant.Value.Tag)});");
                     w.Line($"out[{PortableModel.Quote(prop.Name)}] = {PortableModel.Quote(variant.Value.Tag)};");
                     continue;
                 }
@@ -450,7 +450,7 @@ public sealed class PortableTsGenerator
                 if (discriminator is not null)
                 {
                     // the discriminator member of a tagged-union branch is a required literal of the tag
-                    w.Line($"case {PortableModel.Quote(discriminator)}: if (entry.value.kind !== \"string\" || entry.value.value !== {PortableModel.Quote(variant!.Value.Tag)}) throw fail(\"type-mismatch\", childPath(path, entry.name), \"discriminator must be {variant.Value.Tag}\"); out[{PortableModel.Quote(discriminator)}] = {PortableModel.Quote(variant.Value.Tag)}; break;");
+                    w.Line($"case {PortableModel.Quote(discriminator)}: if (entry.value.kind !== \"string\" || entry.value.value !== {PortableModel.Quote(variant!.Value.Tag)}) throw fail(\"type-mismatch\", childPath(path, entry.name), {PortableModel.Quote("discriminator must be " + variant.Value.Tag)}); out[{PortableModel.Quote(discriminator)}] = {PortableModel.Quote(variant.Value.Tag)}; break;");
                 }
 
                 var i = 0;

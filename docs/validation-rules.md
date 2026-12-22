@@ -50,7 +50,7 @@ every envelope against the contract before it hydrates).
 | SV37 | limits are positive safe integers, same bound in decoder and HTTP stream | `Pipeline` (config), runtime `limits.ts`, `transport.ts` |
 | SV38 | output path containment, symlinks, reserved names, case collisions | `PathContainment`, `OwnedOutput`, `PortableCodegen`, `TsGenerator`, `Commands.Explorer` |
 | SV39 | TypeScript ≥ 6, moduleMode / ESM / `.js` imports | `Commands.Conformance` (runner matrix), generator |
-| SV40 | portable imports/digests/ids, no project cycles | `PortableProjectLoader` |
+| SV40 | portable imports/digests/ids, CLR types that are type names, no project cycles | `PortableProjectLoader` |
 | SV41 | portable read token-unions reach one domain with a unique writer | `PortableProjectLoader` |
 | SV42 | no token-union in response programs, op/representation supported | `PortableProjectLoader`, `PortableModel`, `PortableCSharpGenerator` |
 | SV43 | semanticHash / profile fingerprints recomputed and equal | `SemanticValidator`, `Commands.Conformance` (the runner-mode application must export the contract's semanticHash: an environment-bound codec whose accepted ids differ — TimeZoneInfo/CultureInfo under another globalization mode — is refused before any case runs) |

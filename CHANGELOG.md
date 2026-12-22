@@ -8,6 +8,18 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Security
+
+- `codec generate` keeps the text of a portable project as text in the C# and JavaScript it writes. A member name,
+  a discriminator, a tag or a CLR type with a quotation mark or a line separator in it could end the string or the
+  comment it was written into, so a portable definition from somebody else could add code to the generated files.
+  A `clrType` that is not the name of a type is now an error (SV40).
+- `codec generate` and `explorer build` write inside their output directories only. A project id or a module id
+  that leads out of them, such as `demo/../../elsewhere`, is now an error (SV38).
+- `codec generate` no longer writes through links in its output directories. A folder that is a link is now an
+  error (SV38), and a link under the name of a file it writes is replaced, which leaves the file it points to
+  unchanged. `codec install-additional --force` replaces such a link in the same way.
+
 ## [0.9.1-alpha] - 2026-12-21
 
 This patch fixes how generated clients build routes, validate values and reuse server responses.
