@@ -78,6 +78,20 @@ public class AdditionalCodecTests : IDisposable
     }
 
     [Fact]
+    public void Install_replaces_a_link_under_a_name_it_uses_and_leaves_the_file_it_names()
+    {
+        AdditionalModule.Install(_dir, force: false);
+        var script = Path.Combine(_dir, "modules", "tisilia-additional", AdditionalModule.ScriptFile);
+        var outside = Path.Combine(_dir, "outside.txt");
+        File.WriteAllText(outside, "mine\n");
+        File.Delete(script);
+        File.CreateHardLink(script, outside);
+        Assert.Contains(AdditionalModule.Install(_dir, force: true), f => f.Path == script && f.Status == AdditionalModule.InstallStatus.Replaced);
+        Assert.Equal(AdditionalModule.Script(), File.ReadAllBytes(script));
+        Assert.Equal("mine\n", File.ReadAllText(outside));
+    }
+
+    [Fact]
     public void Install_pins_its_folder_and_repairs_a_crlf_checkout_without_force()
     {
         AdditionalModule.Install(_dir, force: false);

@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Microsoft.CodeAnalysis.CSharp;
 using Tisilia.Generator.Canonical;
 using Tisilia.Generator.Diagnostics;
 using Tisilia.Generator.Portable;
@@ -779,5 +780,197 @@ public class PortableTests : IDisposable
         File.WriteAllText(Path.Combine(plan.Project.TypescriptOutput, ".gitattributes"), "* text eol=lf\n");
         Assert.True(PortableCodegen.Write(plan, force: false, new DiagnosticBag()));
         Assert.Equal("* text eol=lf\n", File.ReadAllText(Path.Combine(plan.Project.TypescriptOutput, ".gitattributes")));
+    }
+
+    private static IEnumerable<JsonNode> Strings(JsonNode? node) => node switch
+    {
+        JsonObject o => o.SelectMany(member => Strings(member.Value)),
+        JsonArray a => a.SelectMany(Strings),
+        { } v when v.GetValueKind() == System.Text.Json.JsonValueKind.String => [v],
+        _ => [],
+    };
+
+    /// <summary>
+    /// What a portable project says is text: in the generated sources it stays inside strings and comments. Each string of the project
+    /// and of its definitions is followed, everywhere its value appears, by the characters that end a string or a line (C# ends a line
+    /// at NEL, LS and PS too), each with a word after it. Either the project is refused, or the word is no token of the C# and appears
+    /// in the module script and its types only as a quoted string writes it.
+    /// </summary>
+    [Fact]
+    public void Text_of_a_portable_project_never_becomes_generated_code()
+    {
+        const string word = "out_of_place";
+        char[] ends = ['"', '\n', '\r', (char)0x85, (char)0x2028, (char)0x2029];
+        var tail = string.Concat(ends.Select(end => end + word));
+        var quoted = PortableModel.Quote(tail)[1..^1];
+        var files = Directory.GetFiles(Path.Combine(_dir, "portable")).Append(ProjectPath).ToDictionary(file => file, File.ReadAllText);
+        var generated = 0;
+        var leaks = new List<string>();
+        foreach (var value in files.Values.SelectMany(text => Strings(JsonNode.Parse(text))).Select(v => v.GetValue<string>()).Distinct(StringComparer.Ordinal).ToList())
+        {
+            foreach (var (file, text) in files)
+            {
+                var document = JsonNode.Parse(text)!;
+                foreach (var found in Strings(document).Where(v => v.GetValue<string>() == value).ToList())
+                {
+                    found.ReplaceWith(value + tail);
+                }
+
+                File.WriteAllText(file, document.ToJsonString());
+            }
+
+            var bag = new DiagnosticBag();
+            if (PortableCodegen.Plan(ProjectPath, null, bag) is not { } plan)
+            {
+                Assert.True(bag.HasErrors, value);
+                continue;
+            }
+
+            generated++;
+            leaks.AddRange(plan.TypescriptFiles.Where(f => f.Content.Replace(quoted, "", StringComparison.Ordinal).Contains(word, StringComparison.Ordinal)).Select(f => $"'{value}' is code in {f.Path}"));
+            foreach (var source in plan.CsharpFiles)
+            {
+                var tree = CSharpSyntaxTree.ParseText(source.Content);
+                if (tree.GetRoot().DescendantTokens().FirstOrDefault(t => t.RawKind == (int)SyntaxKind.IdentifierToken && t.ValueText.Contains(word, StringComparison.Ordinal)) is { RawKind: not 0 } token)
+                {
+                    leaks.Add($"'{value}' is code in {source.Path}: {token.Parent}");
+                }
+                else if (tree.GetDiagnostics().FirstOrDefault() is { } error)
+                {
+                    leaks.Add($"'{value}' breaks {source.Path}: {error}");
+                }
+            }
+        }
+
+        Assert.True(leaks.Count == 0, string.Join("\n", leaks));
+        // the names that may hold any text did reach the generator
+        Assert.True(generated >= 20, $"{generated} of the values were generated");
+    }
+
+    [Theory]
+    [InlineData("Demo.Portable.PMoney>{}//")]
+    [InlineData("Demo.Portable.PMoney; //")]
+    [InlineData("Demo.Portable.PMoney>, System.IEquatable<int")]
+    [InlineData("Demo.Portable.PMoney), System.Console.Beep(")]
+    [InlineData("Demo.Portable.PMoney\nclass Extra")]
+    [InlineData("System.Collections.Generic.List<int[>]")]
+    [InlineData("System.Collections.Generic.List<int")]
+    [InlineData("\"Demo\"")]
+    public void A_clr_type_that_is_not_a_type_name_is_refused_SV40(string clrType)
+    {
+        var definition = Definition("pmoney");
+        definition["clrType"] = clrType;
+        SaveDefinition("pmoney", definition);
+        var bag = new DiagnosticBag();
+        Assert.Null(PortableCodegen.Plan(ProjectPath, null, bag));
+        Assert.Contains(bag.Items, d => d.Rule == "SV40" && d.Message.Contains("is not a type name", StringComparison.Ordinal));
+
+        // the model of a definition written for it (one its programs describe inline) names its type the same way
+        SaveDefinition("pmoney", JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures", "portable", "pmoney.definition.json")))!.AsObject());
+        var project = Project();
+        project["models"]!.AsArray().Single(m => m!["id"]!.GetValue<string>() == "demo.portable.Customer")!["clrIdentity"] = clrType;
+        SaveProject(project);
+        bag = new DiagnosticBag();
+        Assert.Null(PortableCodegen.Plan(ProjectPath, null, bag));
+        Assert.Contains(bag.Items, d => d.Rule == "SV40" && d.Message.Contains("is not a type name", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("decimal")]
+    [InlineData("Demo.Portable.PMoney")]
+    [InlineData("global::Demo.Portable.PMoney")]
+    [InlineData("Demo.Page<Demo.Item, int[]>.Row")]
+    [InlineData("System.Collections.Generic.Dictionary<string, (int Id, string? Name)>[,][]")]
+    [InlineData("Demo.@class?")]
+    public void A_clr_type_is_any_type_name_of_CSharp(string clrType)
+    {
+        var definition = Definition("pmoney");
+        definition["clrType"] = clrType;
+        SaveDefinition("pmoney", definition);
+        var bag = new DiagnosticBag();
+        var plan = PortableCodegen.Plan(ProjectPath, null, bag);
+        Assert.True(plan is not null, Messages(bag));
+        Assert.Contains(plan!.CsharpFiles, f => f.Content.Contains($"JsonConverter<{clrType}>", StringComparison.Ordinal));
+        Assert.All(plan.CsharpFiles, f => Assert.Empty(CSharpSyntaxTree.ParseText(f.Content).GetDiagnostics()));
+    }
+
+    [Theory]
+    [InlineData("demo/../../../outside")]
+    [InlineData("demo/../../generated-elsewhere")]
+    public void A_project_id_that_leaves_an_output_directory_is_refused_SV38(string projectId)
+    {
+        var project = Project();
+        project["projectId"] = projectId;
+        SaveProject(project);
+        var before = Directory.GetFileSystemEntries(_dir, "*", SearchOption.AllDirectories);
+        var bag = new DiagnosticBag();
+        // the content root is far enough above for the module to stay under it: the output directory is the bound
+        Assert.Null(PortableCodegen.Plan(ProjectPath, Path.GetPathRoot(_dir), bag));
+        Assert.Contains(bag.Items, d => d.Rule == "SV38" && d.Path == "/projectId" && d.Message.Contains(projectId, StringComparison.Ordinal));
+        Assert.Equal(before, Directory.GetFileSystemEntries(_dir, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void A_project_id_with_a_slash_is_a_folder_of_the_output_directories()
+    {
+        var project = Project();
+        project["projectId"] = "demo/portable";
+        SaveProject(project);
+        var bag = new DiagnosticBag();
+        var plan = PortableCodegen.Plan(ProjectPath, null, bag);
+        Assert.True(plan is not null, Messages(bag));
+        Assert.True(PortableCodegen.Write(plan!, force: false, bag), Messages(bag));
+        Assert.True(File.Exists(Path.Combine(plan!.Project.TypescriptOutput, "demo", "portable.portable.js")));
+        Assert.True(File.Exists(Path.Combine(plan.Project.CsharpOutput, "demo", "portable.codec-manifest.json")));
+    }
+
+    [Fact]
+    public void Writing_refuses_a_folder_of_an_output_directory_that_is_a_link_SV38()
+    {
+        var project = Project();
+        project["projectId"] = "demo/portable";
+        SaveProject(project);
+        var bag = new DiagnosticBag();
+        var plan = PortableCodegen.Plan(ProjectPath, null, bag);
+        Assert.True(plan is not null, Messages(bag));
+        var elsewhere = Path.Combine(_dir, "elsewhere");
+        Directory.CreateDirectory(elsewhere);
+        Directory.CreateDirectory(plan!.Project.TypescriptOutput);
+        PipelineTests.LinkDirectory(Path.Combine(plan.Project.TypescriptOutput, "demo"), elsewhere);
+        Assert.False(PortableCodegen.Write(plan, force: true, bag));
+        Assert.Contains(bag.Items, d => d.Rule == "SV38" && d.Message.Contains("symlink or reparse point", StringComparison.Ordinal));
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+        Assert.False(Directory.Exists(plan.Project.CsharpOutput));
+    }
+
+    [Fact]
+    public void Writing_replaces_a_link_under_a_name_it_uses_and_leaves_the_file_it_names()
+    {
+        var bag = new DiagnosticBag();
+        var plan = PortableCodegen.Plan(ProjectPath, null, bag)!;
+        Assert.True(PortableCodegen.Write(plan, force: false, bag), Messages(bag));
+        var csharp = plan.Project.CsharpOutput;
+
+        // a hard link is another name of a file outside the output directory: one where a file is staged, one in the place of the record
+        var staged = Path.Combine(_dir, "staged.txt");
+        File.WriteAllText(staged, "mine\n");
+        File.CreateHardLink(Path.Combine(csharp, "Domain.g.cs.tmp"), staged);
+        var record = Path.Combine(csharp, PortableOwnership.FileName);
+        var recorded = Path.Combine(_dir, "recorded.json");
+        File.Move(record, recorded);
+        File.CreateHardLink(record, recorded);
+        var before = File.ReadAllText(recorded);
+
+        var definition = Definition("pmoney");
+        definition["definitionVersion"] = "9.9.9";
+        SaveDefinition("pmoney", definition);
+        File.AppendAllText(Path.Combine(csharp, "Domain.g.cs"), "// edited");
+        bag = new DiagnosticBag();
+        plan = PortableCodegen.Plan(ProjectPath, null, bag)!;
+        Assert.True(PortableCodegen.Write(plan, force: true, bag), Messages(bag));
+        Assert.NotEqual(before, File.ReadAllText(record));
+        Assert.Equal(before, File.ReadAllText(recorded));
+        Assert.Equal("mine\n", File.ReadAllText(staged));
+        Assert.Empty(Directory.GetFiles(csharp, "*.tmp"));
     }
 }

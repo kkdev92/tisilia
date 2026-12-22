@@ -282,7 +282,7 @@ public static partial class OwnedOutput
     /// that name is removed first and never written into: a link there (symbolic or hard) names a file outside the output root,
     /// and writing into it would change that file.
     /// </summary>
-    private static void WriteNew(string path, byte[] bytes)
+    internal static void WriteNew(string path, byte[] bytes)
     {
         File.Delete(path);
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);

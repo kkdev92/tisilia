@@ -4,6 +4,7 @@ using Tisilia.Contract;
 using Tisilia.Documents;
 using Tisilia.Generator.Canonical;
 using Tisilia.Generator.Diagnostics;
+using Tisilia.Generator.Ownership;
 using Tisilia.Generator.TypeScript;
 using GeneratedFile = Tisilia.Generator.TypeScript.GeneratedFile;
 using Tisilia.Generator.Validation;
@@ -26,6 +27,8 @@ public sealed record PortablePlan(LoadedPortableProject Project, IReadOnlyList<G
 /// </summary>
 public static class PortableCodegen
 {
+    private const string ManifestSuffix = ".codec-manifest.json";
+
     public static PortablePlan? Plan(string projectPath, string? contentRoot, DiagnosticBag bag)
     {
         var project = PortableProjectLoader.Load(projectPath, bag);
@@ -35,7 +38,16 @@ public static class PortableCodegen
         }
 
         var root = Path.GetFullPath(contentRoot ?? project.Directory);
-        var tsFile = Path.Combine(project.TypescriptOutput, project.Project.ProjectId + ".portable.js");
+        var projectId = project.Project.ProjectId;
+        // the id names the module script and the codec manifest: a '/' in it is a folder there, ".." or a drive leads out of it
+        if (PathContainment.Resolve(project.TypescriptOutput, projectId + PortableModel.TsArtifactSuffix) is not { } tsFile
+            || PathContainment.Resolve(project.CsharpOutput, projectId + ManifestSuffix) is null)
+        {
+            bag.Error(TisiliaCodes.OutputPath, "SV38", "/projectId", $"the files of project '{projectId}' would lie outside its output directories",
+                fix: "give the project an id without '..'");
+            return null;
+        }
+
         var tsArtifact = Path.GetRelativePath(root, tsFile).Replace('\\', '/');
         if (tsArtifact.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(tsArtifact))
         {
@@ -142,17 +154,33 @@ public static class PortableCodegen
 
         var owned = previous?.Files.ToDictionary(f => f.Path, f => f.Digest, StringComparer.Ordinal) ?? new Dictionary<string, string>(StringComparer.Ordinal);
         var outputs = new List<(string Full, string Relative, string Content)>();
+        void Add(string root, string kind, string path, string content)
+        {
+            if (PathContainment.Resolve(root, path) is not { } full)
+            {
+                bag.Error(TisiliaCodes.OutputPath, "SV38", "/output", $"generated path '{path}' escapes the output directory '{root}'");
+            }
+            else if (PathContainment.LinkOnTheWay(root, full) is { } link)
+            {
+                bag.Error(TisiliaCodes.OutputPath, "SV38", "/output", $"'{link}' in the output directory '{root}' is a symlink or reparse point; refusing to write through it", fix: "replace the link with a directory, or generate into another directory");
+            }
+            else
+            {
+                outputs.Add((full, kind + "/" + path, content));
+            }
+        }
+
         foreach (var f in plan.CsharpFiles)
         {
-            outputs.Add((Path.Combine(csRoot, f.Path), "csharp/" + f.Path, f.Content));
+            Add(csRoot, "csharp", f.Path, f.Content);
         }
 
         foreach (var f in plan.TypescriptFiles)
         {
-            outputs.Add((Path.Combine(tsRoot, f.Path), "typescript/" + f.Path, f.Content));
+            Add(tsRoot, "typescript", f.Path, f.Content);
         }
 
-        outputs.Add((Path.Combine(csRoot, plan.Project.Project.ProjectId + ".codec-manifest.json"), "csharp/" + plan.Project.Project.ProjectId + ".codec-manifest.json", plan.CodecManifest.ToJsonString(TisiliaJson.IndentedOptions) + "\n"));
+        Add(csRoot, "csharp", plan.Project.Project.ProjectId + ManifestSuffix, plan.CodecManifest.ToJsonString(TisiliaJson.IndentedOptions) + "\n");
         foreach (var (full, relative, content) in outputs)
         {
             if (File.Exists(full))
@@ -192,19 +220,25 @@ public static class PortableCodegen
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            var tmp = full + ".tmp";
-            File.WriteAllBytes(tmp, bytes);
-            File.Move(tmp, full, overwrite: true);
+            Replace(full, bytes);
         }
 
         var ownership = new PortableOwnership(PortableOwnership.FormatId, TisiliaJson.DraftVersion, plan.Project.Project.ProjectId, files.OrderBy(f => f.Path, StringComparer.Ordinal).ToList());
         var ownershipText = JsonSerializer.Serialize(ownership, TisiliaJson.IndentedOptions) + "\n";
         if (!File.Exists(manifestPath) || File.ReadAllText(manifestPath).Replace("\r\n", "\n", StringComparison.Ordinal) != ownershipText)
         {
-            File.WriteAllText(manifestPath, ownershipText);
+            Replace(manifestPath, System.Text.Encoding.UTF8.GetBytes(ownershipText));
         }
 
         return true;
+    }
+
+    /// <summary>Writes a file next to its place and moves it there: a link under either name is replaced, never written through.</summary>
+    private static void Replace(string path, byte[] bytes)
+    {
+        var staged = path + ".tmp";
+        OwnedOutput.WriteNew(staged, bytes);
+        File.Move(staged, path, overwrite: true);
     }
 
     private static PortableOwnership? ReadOwnership(string path, DiagnosticBag bag)
