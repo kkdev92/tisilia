@@ -91,6 +91,14 @@ public sealed class CliTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_dir, "other")));
     }
 
+    [Fact]
+    public void Init_writes_only_settings_that_generate_reads()
+    {
+        InitFixtureProject();
+        var config = JsonNode.Parse(File.ReadAllText(Path.Combine(_dir, "tisilia.json")))!.AsObject();
+        Assert.Equal(["format", "version", "apiId", "contract", "output", "target", "coveragePolicy", "limits"], config.Select(setting => setting.Key));
+    }
+
     /// <summary>The fixture contract next to the modules it was exported against, and a config generating into web/generated.</summary>
     private void InitFixtureProject()
     {
@@ -231,8 +239,35 @@ public sealed class CliTests : IDisposable
         Assert.Equal(ExitCodes.ConfigOrSchema, mistyped.ExitCode);
         Assert.Contains("usage: 'generate' does not take --evidnce (did you mean --evidence?); its options are --config --evidence --force --format --trusted-issuer", mistyped.Stderr, StringComparison.Ordinal);
         Assert.False(Directory.Exists(Path.Combine(_dir, "web", "generated")));
+        // likewise a list written with a space, whose second value was dropped
+        var list = Run("generate", "--config", "tisilia.json", "--evidence", "a.json,", "b.json");
+        Assert.Equal(ExitCodes.ConfigOrSchema, list.ExitCode);
+        Assert.Contains("usage: 'generate' does not take 'b.json'; write the values of --evidence as one list, with commas and without spaces", list.Stderr, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(_dir, "web", "generated")));
         Assert.Equal(ExitCodes.Success, Run("generate", "--config", "tisilia.json").ExitCode);
         Assert.True(File.Exists(Path.Combine(_dir, "web", "generated", "client.ts")));
+    }
+
+    [Theory]
+    // a script whose variable is empty
+    [InlineData("init", "--contract", "api/tisilia.contract.json", "--output", "")]
+    [InlineData("generate", "--config", "")]
+    [InlineData("export", "--project", ".", "--allow-execute-project", "--output", "")]
+    public void An_empty_value_is_a_usage_error_not_a_crash(params string[] args)
+    {
+        var result = Run(args);
+        Assert.Equal(ExitCodes.ConfigOrSchema, result.ExitCode);
+        Assert.Contains($"usage: {args[^2]} needs a value", result.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("Unhandled exception", result.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Conformance_names_a_project_that_does_not_exist()
+    {
+        var result = Run("conformance", "--config", "tisilia.json", "--project", "no/such", "--allow-execute-adapters");
+        Assert.Equal(ExitCodes.ConfigOrSchema, result.ExitCode);
+        Assert.Contains("usage: --project 'no/such' does not exist", result.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("Unhandled exception", result.Stderr, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -396,8 +431,10 @@ public sealed class CliTests : IDisposable
         Assert.Contains(Path.DirectorySeparatorChar + word + Path.DirectorySeparatorChar + "app.proj", result.Stderr, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Conformance_finds_an_application_under_a_folder_named_outside_ASCII()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Conformance_finds_an_application_under_a_folder_named_outside_ASCII(bool byProjectFile)
     {
         InitFixtureProject();
         // the assemblies the contract's modules name are not here: a file stands at each one's path, with its digest in the contract
@@ -427,7 +464,8 @@ public sealed class CliTests : IDisposable
 
         // `dotnet msbuild -getProperty:TargetPath` answers in UTF-8 as well. Neither runner starts, as nothing here is an
         // application: the command gets that far only once it has found the file the path names
-        var result = Run("conformance", "--config", "tisilia.json", "--project", word, "--allow-execute-adapters", "--no-build", "--operation", "users.get");
+        var result = Run("conformance", "--config", "tisilia.json", "--project", byProjectFile ? Path.Combine(word, "app.proj") : word, "--allow-execute-adapters", "--no-build", "--operation", "users.get");
+        Assert.DoesNotContain("Unhandled exception", result.Stderr, StringComparison.Ordinal);
         Assert.Equal(ExitCodes.ExternalProcessFailed, result.ExitCode);
         Assert.DoesNotContain("could not resolve the application's TargetPath", result.Stderr, StringComparison.Ordinal);
         Assert.Contains("tisilia conformance: session ", result.Stderr, StringComparison.Ordinal);

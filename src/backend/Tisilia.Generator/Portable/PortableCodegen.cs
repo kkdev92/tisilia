@@ -123,7 +123,7 @@ public static class PortableCodegen
                 ],
                 Exports = exports,
                 DependencyIds = project.Imports.Select(i => i.Project.ProjectId).ToList(),
-                License = "MIT",
+                License = PortableModel.License(project.Project),
                 NoticeFiles = [],
             },
             Bindings = project.Project.Bindings,

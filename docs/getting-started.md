@@ -191,7 +191,10 @@ body — `data`) or one of these failures: `unexpected-response` (a status or me
 not declare), `codec-failure` (a declared case whose body does not decode), `transport-failure` (network, CORS, a redirect —
 the client never follows one —, or arguments that cannot be encoded: `reason: "request-encoding"`), `cancelled`, `timeout`,
 `limit-failure` and `contract-mismatch`.
-When an operation declares several cases, narrow on `caseId` or `status` before reading `data`.
+When an operation declares several cases, narrow on `caseId` or `status` before reading `data`. The id of a case is the
+operation's with a word for the status: `orders.get.ok`, `orders.get.not-found`. A file or another binary body has an id with a
+hash instead (`binary.…`), and so does XML beside a second format for the same status (`xml.…`). Narrow those on `status`; when
+one status has several files, the media type in `data.contentType` tells them apart.
 
 Options: `baseUrl` (required; may carry a path, `https://host/app`), `credentials` (`same-origin` by default),
 `credentialProvider` (credential headers such as `Authorization`, asked for on every call), `headers` (non-credential headers
@@ -306,8 +309,8 @@ tell Tisilia whether its value is secret.
 
 ### One host, several clients
 
-This example uses the unreleased group and header options. Suppose customers and staff use different clients.
-Give each group an API id so a change to a staff operation leaves the customer contract alone.
+Suppose customers and staff use different clients. Give each group an API id so a change to a staff operation leaves the
+customer contract alone.
 
 ```csharp
 builder.Services.AddTisilia(o =>
@@ -1077,9 +1080,10 @@ app.MapPost("/custom", (MyDto value) => TypedResults.Json(value, responseOptions
 
 The declaration freezes that options instance, adds response metadata and installs a result filter. The filter checks the
 actual `JsonHttpResult<T>`, options instance, non-null value, status and content type before execution. A mismatch is rejected.
-The handler must return `JsonHttpResult<T>` (optionally wrapped in Task/ValueTask); union results, JsonTypeInfo overloads and
-JsonResult without a declaration still needs an explicit adapter. Use the declaration's `statusCode`/`contentType` arguments when
-they differ from 200/application/json, and pass the same values to `TypedResults.Json`.
+The handler must return `JsonHttpResult<T>` itself (optionally wrapped in Task/ValueTask): export refuses a `Results<…>` union
+that has one, and a `JsonHttpResult<T>` or `JsonResult` without a declaration (SV34). The overloads of `TypedResults.Json` that
+take a `JsonTypeInfo` hand over no options, so the filter rejects their results. Use the declaration's `statusCode`/`contentType`
+arguments when they differ from 200/application/json, and pass the same values to `TypedResults.Json`.
 Incoming JSON continues using the application's existing request options. Response descriptors carry their own profile,
 including when one CLR type has different representations in different endpoints.
 
@@ -1097,14 +1101,8 @@ derived runtime values need another explicitly declared representation. Automati
 existing behavior. Both declaration APIs apply custom settings only to the declared status; other cases use the application profile.
 
 These rules follow the
-[ASP.NET Core body-binding documentation](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/parameter-binding?view=aspnetcore-10.0#bind-the-request-body-as-a-stream-or-pipereader),
-the ASP.NET Core 10 source, and the [Streams standard](https://streams.spec.whatwg.org/).
-`tests/file-transfer-sources.txt` lists the sources. Reproduce the HTTP status and content-hash record with
-`scripts/verify-adoption-sources.ps1 -Sources tests/file-transfer-sources.txt -Output artifacts/file-transfer-sources`.
-`tests/forms-events-sources.txt` records the form, SSE and endpoint JSON sources; use the same script with that source list.
-`tests/advanced-binding-sources.txt` records the nested-form, route-transformer and MVC JSON sources,
-`tests/complex-form-sources.txt` the collection, constructor and file-mapping sources, and
-`tests/datetime-sources.txt` the DateTime sources.
+[ASP.NET Core documentation on parameter binding](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/parameter-binding?view=aspnetcore-11.0),
+the ASP.NET Core 11 source, and the [Streams standard](https://streams.spec.whatwg.org/).
 
 Use `tisilia doctor --project ./MyApi --allow-execute-project --format json --output doctor.json` before export. It reports
 each selected operation, grouped causes, effective DateTime declarations, and selected/analyzed/unanalyzed counts. The

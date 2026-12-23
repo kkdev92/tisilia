@@ -3,6 +3,7 @@ using System.Reflection;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -28,6 +29,8 @@ public sealed class EndpointJsonOptionsTests
         app.MapGet("/null", () => TypedResults.Json<Payload>(null, options)).WithTisiliaJsonOptions<Payload>(options).WithTisiliaOperation("null");
         app.MapGet("/status", () => TypedResults.Json(new Payload(1), options, statusCode: 201)).WithTisiliaJsonOptions<Payload>(options).WithTisiliaOperation("status");
         app.MapGet("/media", () => TypedResults.Json(new Payload(1), options, contentType: "application/problem+json")).WithTisiliaJsonOptions<Payload>(options).WithTisiliaOperation("media");
+        // the overloads that take a JsonTypeInfo hand over no options, not even the type information of the declared ones
+        app.MapGet("/type-info", () => TypedResults.Json(new Payload(1), (System.Text.Json.Serialization.Metadata.JsonTypeInfo<Payload>)options.GetTypeInfo(typeof(Payload)))).WithTisiliaJsonOptions<Payload>(options).WithTisiliaOperation("type-info");
         await app.StartAsync();
         var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
         Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items)); Assert.Equal(0, calls);
@@ -41,10 +44,24 @@ public sealed class EndpointJsonOptionsTests
         using var response = await client.PostAsync("/custom", new StringContent("{\"largeNumber\":9007199254740993}", System.Text.Encoding.UTF8, "application/json"));
         Assert.Equal("{\"large_number\":9007199254740993}", await response.Content.ReadAsStringAsync());
         Assert.Equal("{\"largeNumber\":1}", await client.GetStringAsync("/default"));
-        foreach (var path in new[] { "/mismatch", "/null", "/status", "/media" }) { Assert.Equal(500, (int)(await client.GetAsync(path)).StatusCode); }
+        foreach (var path in new[] { "/mismatch", "/null", "/status", "/media", "/type-info" }) { Assert.Equal(500, (int)(await client.GetAsync(path)).StatusCode); }
     }
 
     public sealed record Payload(long LargeNumber);
+
+    [Fact]
+    public async Task A_json_result_is_exported_only_on_its_own_and_with_a_declaration()
+    {
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
+        builder.Services.AddTisilia(o => o.ApiId = "json-results");
+        await using var app = builder.Build();
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        app.MapGet("/bare", () => TypedResults.Json(new Payload(1), options)).WithTisiliaOperation("bare");
+        app.MapGet("/union", Results<JsonHttpResult<Payload>, NotFound> () => TypedResults.Json(new Payload(1), options)).WithTisiliaJsonOptions<Payload>(options).WithTisiliaOperation("union");
+        await app.StartAsync();
+        var errors = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh().Diagnostics.Items;
+        Assert.Equal([("SV34", "bare"), ("SV34", "union")], errors.Select(e => (e.Rule, Assert.Single(e.RelatedIds))).OrderBy(e => e.Item2, StringComparer.Ordinal));
+    }
 
     [Fact]
     public async Task Mvc_JsonResult_uses_declared_settings_and_keeps_validation_errors_on_the_Mvc_profile()

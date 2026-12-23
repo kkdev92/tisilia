@@ -200,17 +200,17 @@ public static class Pipeline
     /// <summary>Settings that generation does not act on are reported, so that setting them is never mistaken for an effect.</summary>
     private static void ReportUnusedSettings(ConfigDocument config, DiagnosticBag bag)
     {
-        if (config.Modules.Count > 0)
+        if (config.Modules is { Count: > 0 })
         {
-            bag.Add(ConfigDiagnostic(DiagnosticSeverity.Warning, "/modules", "'modules' is not read by generate: module artifacts are imported from the paths the contract declares (relative to the contract)", "leave \"modules\": [] and install the module where the contract's artifact path points"));
+            bag.Add(ConfigDiagnostic(DiagnosticSeverity.Warning, "/modules", "'modules' is not read by generate: module artifacts are imported from the paths the contract declares (relative to the contract)", "remove \"modules\" and install the module where the contract's artifact path points"));
         }
 
-        if (config.PortableProjects.Count > 0)
+        if (config.PortableProjects is { Count: > 0 })
         {
-            bag.Add(ConfigDiagnostic(DiagnosticSeverity.Warning, "/portableProjects", "'portableProjects' is not read by generate: portable codecs are generated with `tisilia codec generate --project <file>`", "leave \"portableProjects\": [] and run codec generate for each project"));
+            bag.Add(ConfigDiagnostic(DiagnosticSeverity.Warning, "/portableProjects", "'portableProjects' is not read by generate: portable codecs are generated with `tisilia codec generate --project <file>`", "remove \"portableProjects\" and run codec generate for each project"));
         }
 
-        if (config.Nuxt.Enabled)
+        if (config.Nuxt is { Enabled: true })
         {
             bag.Add(ConfigDiagnostic(DiagnosticSeverity.Warning, "/nuxt/enabled", "generate writes no Nuxt files; the Nuxt integration is the @kkdev92/tisilia-nuxt module registered in nuxt.config", "add '@kkdev92/tisilia-nuxt' to the modules of nuxt.config"));
         }

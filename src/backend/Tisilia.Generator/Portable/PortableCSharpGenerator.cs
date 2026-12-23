@@ -996,7 +996,7 @@ public sealed class PortableCSharpGenerator
         w.Line($"Shape = f => {ShapeExpression(modelId)},");
         w.Line("ModuleId = ModuleId,");
         w.Line($"ModuleVersion = {PortableModel.Quote(def.DefinitionVersion)},");
-        w.Line("License = \"MIT\",");
+        w.Line($"License = {PortableModel.Quote(PortableModel.License(_project.Project))},");
         w.Line("Artifacts =");
         w.Line("[");
         w.Line($"    new ModuleArtifactSpec(ArtifactTarget.Dotnet, AssemblyArtifactPath(contentRoot, typeof({converter}).Assembly), Bytes: () => System.IO.File.ReadAllBytes(typeof({converter}).Assembly.Location)),");

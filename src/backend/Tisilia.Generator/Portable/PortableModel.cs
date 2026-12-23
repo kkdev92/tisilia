@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Tisilia.Contract;
+using Tisilia.Documents;
 using Tisilia.Generator.Diagnostics;
 using Tisilia.Generator.Validation;
 
@@ -10,6 +11,9 @@ namespace Tisilia.Generator.Portable;
 public static class PortableModel
 {
     public const string TsArtifactSuffix = ".portable.js";
+
+    /// <summary>The license the contract names for the module of a project.</summary>
+    public static string License(PortableProject project) => project.License ?? "MIT";
 
     /// <summary>C# namespace of a project: dotted id segments in PascalCase (<c>demo.portable</c> → <c>Demo.Portable</c>).</summary>
     public static string Namespace(string projectId) => string.Join(".", projectId.Split('.', StringSplitOptions.RemoveEmptyEntries).Select(Pascal));

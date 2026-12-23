@@ -109,7 +109,8 @@ static int Help()
           watch     --config <file> [--evidence a.json,b.json --trusted-issuer id --force --runs <n> --debounce-ms <n>]
                                                                rerun generate when the contract/config/evidence files change (never exports or runs npm)
 
-        every command takes --format json|text; an option a command does not take is a usage error (exit 2)
+        every command takes --format json|text; an option it does not take, one given twice or without its value, and any
+        other argument is a usage error (exit 2)
 
         exit codes: 0 ok, 2 config/schema, 3 semantic/unsupported, 4 diff mismatch, 5 conformance, 6 external process, 7 safety policy
         """);

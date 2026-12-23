@@ -97,12 +97,8 @@
     "contract",
     "output",
     "target",
-    "selection",
     "coveragePolicy",
-    "modules",
-    "portableProjects",
-    "limits",
-    "nuxt"
+    "limits"
   ],
   "additionalProperties": false
 }
