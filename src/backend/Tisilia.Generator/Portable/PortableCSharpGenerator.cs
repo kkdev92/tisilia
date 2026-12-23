@@ -923,6 +923,7 @@ public sealed class PortableCSharpGenerator
     {
         var w = new CodeWriter();
         w.Raw(Header);
+        w.Line("#pragma warning disable IL3000 // a single-file application has no assembly files: the path below does without one, and only an export reads the bytes");
         w.Line("using Tisilia.AspNetCore.Bindings;");
         w.Line("using Tisilia.Contract;");
         w.Line("using Tisilia.Generator.Building;");
@@ -949,6 +950,9 @@ public sealed class PortableCSharpGenerator
         // the project's bin/<configuration>/<tfm>/, a test host: its own output folder); conformance checks the artifact there (SV44)
         w.Line("// the project's own build output (bin/<configuration>/<tfm>/) whichever host loaded the assembly: the path is written into the contract");
         w.Open("private static string AssemblyArtifactPath(string contentRoot, System.Reflection.Assembly assembly) {");
+        w.Open("if (assembly.Location.Length == 0) {");
+        w.Line("return $\"bin/{assembly.GetName().Name}.dll\";");
+        w.Close();
         w.Line("var name = System.IO.Path.GetFileName(assembly.Location);");
         w.Line("var configuration = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyConfigurationAttribute>(assembly)?.Configuration;");
         w.Line("var framework = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Runtime.Versioning.TargetFrameworkAttribute>(assembly)?.FrameworkName;");

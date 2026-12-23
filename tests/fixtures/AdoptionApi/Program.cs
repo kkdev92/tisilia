@@ -37,6 +37,7 @@ if (registered)
     builder.Services.AddTisilia(o =>
     {
         o.ApiId = "adoption-api";
+        o.EmitSemanticHashHeader = true;
         // Paging.BindAsync also reads size, which this declaration leaves out: doctor --allow-execute-binders reports it
         if (mode == "binders") { o.CustomBinding.BindAsync<Paging>(reads => reads.Query<int>("page")); }
     });

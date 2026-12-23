@@ -1214,9 +1214,12 @@ public sealed class TsGenerator
             w.Line();
         }
 
-        w.Line("/** Creates a client bound to an explicitly allowed base origin. A call's overrides replace the client's options; limits merge entry by entry. */");
+        w.Line("/**");
+        w.Line(" * Creates a client bound to an explicitly allowed base origin. A call's overrides replace the client's options; limits merge entry by entry.");
+        w.Line(" * With `semanticHashHeader` every call compares the hash the server names there with `semanticHash`, this client's contract.");
+        w.Line(" */");
         w.Open($"export function create{clientName}(options: ClientOptions): {clientName} {{");
-        w.Line($"const merged = (overrides: Partial<ClientOptions> | undefined): ClientOptions => ({{ ...options, ...overrides, limits: {{ {(limits != Limits.Default ? "...configuredLimits, " : "")}...options.limits, ...overrides?.limits }} }});");
+        w.Line($"const merged = (overrides: Partial<ClientOptions> | undefined): ClientOptions => ({{ expectedSemanticHash: semanticHash, ...options, ...overrides, limits: {{ {(limits != Limits.Default ? "...configuredLimits, " : "")}...options.limits, ...overrides?.limits }} }});");
         w.Open("return {");
         foreach (var op in _doc.Operations.OrderBy(o => o.Id, StringComparer.Ordinal))
         {

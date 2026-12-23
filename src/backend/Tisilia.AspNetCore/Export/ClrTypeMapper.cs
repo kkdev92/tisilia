@@ -22,6 +22,9 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 {
     private readonly Dictionary<(Type, WireDirection), TypeUse?> _cache = new();
 
+    /// <summary>What digests the files of the modules this mapper registers; an export shares one among its profiles.</summary>
+    internal ModuleFiles Files { get; init; } = new(bag, read: true);
+
     /// <summary>The models this mapper wrote with the CLR type behind each (and an object's members): what documentation is read from.</summary>
     public List<DocumentedType> Documented { get; } = [];
 
@@ -1918,26 +1921,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             }
         }
 
-        var artifacts = new List<Artifact>();
-        foreach (var spec in reg.Artifacts)
-        {
-            var digest = spec.Digest;
-            if (digest is null)
-            {
-                if (spec.Bytes is not null)
-                {
-                    digest = TisiliaHash.Sha256OfBytes(spec.Bytes());
-                }
-                else
-                {
-                    bag.Error(TisiliaCodes.ModuleArtifact, "SV44", path, $"paired module '{reg.ModuleId}' artifact '{spec.Path}' has neither a digest nor bytes; artifact digests bind the contract to the executing code", [reg.ModuleId]);
-                    continue;
-                }
-            }
-
-            artifacts.Add(new Artifact { Target = spec.Target, Path = spec.Path, Digest = digest });
-        }
-
+        var artifacts = Files.Artifacts(reg.ModuleId, reg.Artifacts, path);
         var exports = new List<ModuleExport>
         {
             new() { Name = reg.DotnetConverterExport, Role = ExportRole.Codec, Targets = [ArtifactTarget.Dotnet] },
@@ -2207,7 +2191,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                     Id = reg.ModuleId,
                     Version = reg.ModuleVersion,
                     Abi = TisiliaJson.DraftVersion,
-                    Artifacts = reg.Artifacts.Select(a => new Artifact { Target = a.Target, Path = a.Path, Digest = a.Digest ?? TisiliaHash.Sha256OfBytes(a.Bytes!()) }).ToList(),
+                    Artifacts = Files.Artifacts(reg.ModuleId, reg.Artifacts, pPath),
                     Exports = [],
                     DependencyIds = [],
                     License = reg.License,

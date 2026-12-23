@@ -39,6 +39,24 @@ rest, and the resolved config (`useRuntimeConfig()`) has every member. The modul
 aliases because nuxt.config's `runtimeConfig` type (`Overrideable<RuntimeConfig>`) makes nested members optional only for types
 that extend `Record<string, unknown>`, which an interface does not (`src/frontend/nuxt/test/config-types.ts`).
 
+## The contract guard
+
+Name the response header in which the API sends the hash of its contract (`EmitSemanticHashHeader`), and the calls of
+`useTisiliaOperation` and of the clients `useTisiliaClient` creates are compared with the contract they were generated from:
+
+```ts [nuxt.config.ts]
+export default defineNuxtConfig({
+  tisilia: {
+    semanticHashHeader: "x-tisilia-contract",        // NUXT_PUBLIC_TISILIA_SEMANTIC_HASH_HEADER
+    semanticHashHeaderPolicy: "required-on-success", // NUXT_PUBLIC_TISILIA_SEMANTIC_HASH_HEADER_POLICY
+  },
+})
+```
+
+The policy decides about a response without the header; `if-present`, the default, reads it as usual
+([the contract guard](getting-started.md#the-contract-guard) lists all three). A name that is not one of them fails the build,
+and one from the environment fails the calls before they are sent.
+
 ## Optional members and type checking
 
 Enable `exactOptionalPropertyTypes` alongside `strict` to catch a present `undefined` member in a generated request model.
@@ -114,9 +132,9 @@ operation (`requestHeaderAllowlist`, which `WithTisiliaRequestHeaders` declares 
 In the browser (client navigation, `refreshNuxtData`, `lazy`/`server: false` operations) the page calls `baseUrl` itself:
 when that is another origin than the Nuxt app's, the API needs CORS for the app's origin. With `semanticHashHeader` set,
 the policy must also expose that header (ASP.NET Core: `WithExposedHeaders("x-tisilia-contract")`) — the browser hides
-response headers CORS does not list, so the guard would find no hash and let every response through; in development the
-module warns once (`[tisilia] the contract guard found no '…' header`). During SSR the server reads every header and the
-guard always runs.
+response headers CORS does not list, so the guard would find no hash: with `if-present` it lets every response through, and in
+development the module warns once (`[tisilia] the contract guard found no '…' header`); a required policy refuses them. During
+SSR the server reads every header and the guard always runs.
 
 The response headers a case declares (`exposedHeaders`, from `WithTisiliaResponseHeaders`) travel in its hydration envelope,
 so a hydrated result has the `headers` of the server render. A call the browser makes itself sees a header only when the

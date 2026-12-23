@@ -36,7 +36,7 @@ public sealed class ProfileContext
     /// null (with an SV44 diagnostic) when the module is unknown. Profiles are recorded before any paired codec maps a type, so a
     /// resolver binding's module is usually its own, declared with artifacts.
     /// </summary>
-    private static string? RegisterResolverBinding(ContractBuilder builder, Bindings.ResolverRegistration reg, DiagnosticBag bag, string path)
+    private static string? RegisterResolverBinding(ContractBuilder builder, Bindings.ResolverRegistration reg, DiagnosticBag bag, ModuleFiles files, string path)
     {
         var module = builder.GetModule(reg.ModuleId);
         if (module is null)
@@ -53,7 +53,7 @@ public sealed class ProfileContext
                 Id = reg.ModuleId,
                 Version = reg.ModuleVersion,
                 Abi = TisiliaJson.DraftVersion,
-                Artifacts = reg.Artifacts.Select(a => new Artifact { Target = a.Target, Path = a.Path, Digest = a.Digest ?? TisiliaHash.Sha256OfBytes(a.Bytes!()) }).ToList(),
+                Artifacts = files.Artifacts(reg.ModuleId, reg.Artifacts, path + "/options/resolverIds"),
                 Exports = [],
                 DependencyIds = [],
                 License = reg.License,
@@ -206,6 +206,9 @@ public sealed class ProfileContext
         => Create(builder, id, source, new Bindings.ResolverBindingCollection(), bag);
 
     public static ProfileContext Create(ContractBuilder builder, string id, JsonSerializerOptions source, Bindings.ResolverBindingCollection resolverBindings, DiagnosticBag bag)
+        => Create(builder, id, source, resolverBindings, bag, new ModuleFiles(bag, read: true));
+
+    internal static ProfileContext Create(ContractBuilder builder, string id, JsonSerializerOptions source, Bindings.ResolverBindingCollection resolverBindings, DiagnosticBag bag, ModuleFiles files)
     {
         var copy = new JsonSerializerOptions(source);
         copy.MakeReadOnly(populateMissingResolver: true);
@@ -236,7 +239,7 @@ public sealed class ProfileContext
             else if (resolverBindings.Find(resolver) is { } registration)
             {
                 // a registered resolver binding: the module export that implements the resolver or the contract modifiers
-                if (RegisterResolverBinding(builder, registration, bag, path) is { } bindingId)
+                if (RegisterResolverBinding(builder, registration, bag, files, path) is { } bindingId)
                 {
                     resolvers.Add(bindingId);
                 }

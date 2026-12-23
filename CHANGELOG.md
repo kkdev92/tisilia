@@ -14,6 +14,13 @@ The `semanticHash` of a contract with codec modules changes once, because it no 
 The CLI refuses such a contract from an earlier version (SV43): export it again, generate the clients again and run
 conformance again where evidence is kept. A contract without codec modules keeps its hash.
 
+A generated client runs the contract guard as soon as it is given `semanticHashHeader`. Before, a client that was not given
+`expectedSemanticHash` too read the responses of another contract. Regenerate clients with the matching CLI and runtime.
+
+### Added
+
+- The Nuxt module takes `semanticHashHeaderPolicy`, so an application can refuse responses that do not name their contract.
+
 ### Changed
 
 - The `semanticHash` of a contract covers the version and the exports of a codec module and leaves out the path and the
@@ -21,12 +28,24 @@ conformance again where evidence is kept. A contract without codec modules keeps
   writes a value differently. `diff` points out a module whose files changed under the same version.
 - `conformance` compares the module files the application runs with the ones the contract declares (SV44), and evidence of
   other module files no longer qualifies an operation. The hash told them apart before.
+- A generated client knows the hash of its contract, and `semanticHashHeader` alone turns its contract guard on. In a Nuxt
+  application that sets the header, the clients of `useTisiliaClient` are guarded as well as `useTisiliaOperation`.
+- The server computes the hash it sends once, when it has started. Before, the first response waited for the export of the
+  contract.
 
 ### Fixed
 
 - A published application that uses the additional codecs, a paired codec or a portable module sends the hash of the
   exported contract. The hash covered the folder and the bytes of the module's assembly, which differ in a published
   application, so a client with the contract guard reported `contract-mismatch` for every response.
+- With `EmitSemanticHashHeader`, an application published without its `modules/` folder answers its operations. The missing
+  files of the codec modules made every response a 500. So did trimming, which removes types the export needs: an
+  application published trimmed answers too now, without the header.
+- An application that uses the additional codecs or a portable module starts when it is published as a single file. Run
+  `codec generate` again to get the fix in the code of a portable module.
+- A server whose contract cannot be exported logs the reason once. Its responses left the hash out without a word about it.
+- `export`, `doctor` and the contract route name the file of a codec module that cannot be read (SV44). Before, `export` and
+  the contract route ended with the exception, and `doctor` said only that the analysis of the operations had failed.
 
 ## [0.9.2-alpha] - 2026-12-22
 

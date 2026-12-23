@@ -134,8 +134,9 @@ export interface ClientOptions {
   readonly credentialProvider?: CredentialProvider;
   /** Additional non-credential headers (must be allowlisted by the operation, e.g. accept-language). */
   readonly headers?: readonly (readonly [string, string])[];
-  /** Opt-in contract guard: compare this hash with the response header named by `semanticHashHeader`. */
+  /** The hash the contract guard expects. A generated client gives its own contract's; `execute`, `download` and `subscribe` take it here. */
   readonly expectedSemanticHash?: string;
+  /** Opt-in contract guard: the response header in which the server names the hash of its contract. */
   readonly semanticHashHeader?: string;
   /** A visible hash is always compared. Require the header on every response or just on 2xx responses. */
   readonly semanticHashHeaderPolicy?: "if-present" | "required" | "required-on-success";

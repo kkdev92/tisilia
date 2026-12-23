@@ -195,10 +195,10 @@ When an operation declares several cases, narrow on `caseId` or `status` before 
 
 Options: `baseUrl` (required; may carry a path, `https://host/app`), `credentials` (`same-origin` by default),
 `credentialProvider` (credential headers such as `Authorization`, asked for on every call), `headers` (non-credential headers
-the operation allows), `signal`, `limits`, and the contract guard `expectedSemanticHash` + `semanticHashHeader` (with
-`o.EmitSemanticHashHeader = true` on the server: a response produced under another contract is `contract-mismatch`), and
-`transport: { fetch }` for another fetch implementation, a test double for one; a body it does not give as a web stream is
-read whole and then checked against `maxBodyBytes`. Every method takes per-call overrides as its second argument.
+the operation allows), `signal`, `limits`, the [contract guard](#the-contract-guard) (`semanticHashHeader`,
+`semanticHashHeaderPolicy`), and `transport: { fetch }` for another fetch implementation, a test double for one; a body it does
+not give as a web stream is read whole and then checked against `maxBodyBytes`. Every method takes per-call overrides as its
+second argument.
 
 `limits` merge entry by entry: the defaults below, then the generation config's `limits` (written into the generated client
 when they differ from the defaults), then the client's, then the call's. Each is a safe integer within its range. Generation
@@ -220,8 +220,47 @@ page served over plain HTTP on a LAN address gets the runtime's own SHA-256 inst
 
 A browser page on another origin than the API needs CORS on the API — Tisilia changes no CORS setting. With the contract
 guard, also expose its header (`policy.WithExposedHeaders("x-tisilia-contract")`): a cross-origin response hides every header
-CORS does not list, and the guard, finding none, lets every response through (the Nuxt module warns about that in
-development).
+CORS does not list, and the guard, finding none, lets every response through unless its policy requires the header (the Nuxt
+module warns about that in development).
+
+### The contract guard
+
+A client reads a response with the contract it was generated from. The guard notices when the server runs another one. Turn
+the header on in the server with `o.EmitSemanticHashHeader = true`, and name it in the client:
+
+```ts
+const client = createWeatherApiClient({ baseUrl: "https://localhost:7001", semanticHashHeader: "x-tisilia-contract" });
+```
+
+Every response of an operation then names the hash of the server's contract, and the client compares it with the hash of its
+own before it reads the body. Another hash makes the result `contract-mismatch`. `semanticHashHeaderPolicy` decides about a
+response without the header:
+
+| policy | a response without the header |
+| --- | --- |
+| `if-present` (the default) | is read as usual |
+| `required-on-success` | is `unexpected-response` with reason `missing-contract-header` when its status is 2xx; an error without the header, one of a proxy for example, is read as usual |
+| `required` | is `unexpected-response` with that reason, whatever its status |
+
+Use a dedicated response header. An invalid header name, a credential header or an unknown policy causes a request encoding
+failure before the client sends the request, and so does a required policy without a header name. `execute`, `download` and
+`subscribe`, called with an operation instead of through a client, belong to no contract: pass them
+`expectedSemanticHash: semanticHash` from the generated module as well.
+
+**In a published application.** The server computes its hashes once, as soon as it has started, and a response that is ready
+sooner waits for them. This opens none of the files of the codec modules, so the header does not need the `modules/` folder and
+works in an application published as a single file. When the contract cannot be exported, the responses go out without the
+header and the application logs the reason once. That is always so in an application published trimmed or with Native AOT,
+because trimming removes types the export needs: leave the header off there, and do not require it in the clients.
+
+The contract route and the Explorer do read the files of the codec modules. Publish the module scripts with an application that
+maps one of them, and do not publish it as a single file, which leaves no assembly to read:
+
+```xml
+<ItemGroup>
+  <None Update="modules\**\*" CopyToPublishDirectory="PreserveNewest" />
+</ItemGroup>
+```
 
 ### Reading response headers
 
@@ -296,23 +335,17 @@ ids must be unique across the host. Grouping controls the export only. Apply aut
 Run a combined export as well to check all documentation overrides. A group includes overrides for the operations,
 parameters, response cases and types it describes.
 
-Pass these options to each client, using the semantic hash from its own generated contract:
+Name the group's header to each client, which compares it with the hash of the contract it was generated from
+([the contract guard](#the-contract-guard)):
 
 ```ts
 const guard = {
-  expectedSemanticHash: semanticHash,
   semanticHashHeader: "x-shop-contract",
   semanticHashHeaderPolicy: "required-on-success",
 } as const;
 ```
 
-For cross-origin calls, expose the header in the server's CORS policy. The default `"if-present"` checks only
-headers the client can read. With `"required-on-success"`, a missing header on a 2xx response yields
-`unexpected-response` with reason `missing-contract-header`, while a proxy error without a header still reaches
-the normal error handling path. Use `"required"` to reject missing headers on all responses. All three policies
-reject a different hash before reading the body. Both required policies need a header name and an expected hash.
-Use a dedicated response header. An invalid header name, a credential header or an unknown policy causes a
-request encoding failure before the client sends the request.
+For cross-origin calls, expose the header in the server's CORS policy.
 
 ## 6. What the types say
 
@@ -1097,7 +1130,8 @@ replacing version strings does not migrate existing artifacts.
 Native AOT and trimmed applications (`dotnet new webapiaot`) are supported: their source-generated `JsonSerializerContext` is
 recorded in the contract with what decides its execution path, and `export` runs the application under the JIT
 (`dotnet run`), so the published binary is not needed. A type the context does not list is reported by the export, as it
-would fail when the endpoint is called — add `[JsonSerializable(typeof(T))]`.
+would fail when the endpoint is called — add `[JsonSerializable(typeof(T))]`. The published application cannot send the
+header of [the contract guard](#the-contract-guard).
 
 ## 8. Troubleshooting
 
