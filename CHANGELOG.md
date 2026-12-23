@@ -8,7 +8,15 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.10.0-alpha] - 2026-12-23
+
+The contract guard works for published applications that use codec modules, and a generated client turns it on with
+`semanticHashHeader` alone. `doctor` and `export` give the same answer on whether a contract can be exported, and the CLI
+refuses the arguments that it would not use.
+
 ### Compatibility
+
+The contract format, Codec ABI, portable codec DSL and conformance protocol stay at 0.1.
 
 The `semanticHash` of a contract with codec modules changes once, because it no longer covers the files of the modules.
 The CLI refuses such a contract from an earlier version (SV43): export it again, generate the clients again and run
@@ -51,7 +59,8 @@ so far, and has to correct or drop it.
   application published trimmed answers too now, without the header.
 - An application that uses the additional codecs or a portable module starts when it is published as a single file. Run
   `codec generate` again to get the fix in the code of a portable module.
-- A server whose contract cannot be exported logs the reason once. Its responses left the hash out without a word about it.
+- A server whose contract cannot be exported logs the reason once. Its responses left the hash out, and the log did not
+  tell why.
 - `export`, `doctor` and the contract route name the file of a codec module that cannot be read (SV44). Before, `export` and
   the contract route ended with the exception, and `doctor` said only that the analysis of the operations had failed.
 - A behavior that leaves the files of its module to the paired codec of the same module is exported whichever of them an
@@ -963,7 +972,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.9.2-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.10.0-alpha...HEAD
+[0.10.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.10.0-alpha
 [0.9.2-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.2-alpha
 [0.9.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.1-alpha
 [0.9.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.0-alpha
