@@ -13,8 +13,9 @@ same Tisilia version. The contract, hydration envelope format and Codec ABI all 
 Finite raw uploads take a `Uint8Array` body. Their request identity includes the exact bytes as canonical base64 with
 `bodyKind: "binary"`; different bytes, an empty body and an omitted body get different identities. A `ReadableStream` body,
 which the runtime streams from Node, has no bytes before it is sent and so no identity: `useTisiliaOperation` refuses it. This identity input
-is hashed, and the raw request bytes are not added to hydration envelopes. Use the runtime's `download` API with an
-application-owned sink for incremental downloads; `useTisiliaOperation` retains its buffered response behavior.
+is hashed, and the raw request bytes are not added to hydration envelopes. For incremental downloads, give the download method
+of a client from `useTisiliaClient` an application-owned sink (`client.reportsGetDownload(sink)`); `useTisiliaOperation` retains
+its buffered response behavior.
 
 ## Install
 
@@ -85,7 +86,7 @@ before sending. [What the types say](getting-started.md#6-what-the-types-say) sh
 
 | composable | purpose |
 |---|---|
-| `useTisiliaOperation(api, operation, args, options?)` | `useAsyncData` over one generated operation. The handler returns a **hydration envelope**; `result` decodes it with the case codec on both sides. |
+| `useTisiliaOperation(api, operation, args, options?)` | `useAsyncData` over one generated operation. The handler returns a **hydration envelope**; `result` decodes it with the case codec on both sides. The operation gives the types of `args` and `result`. |
 | `useTisiliaClient(createXClient, overrides?)` | a request-scoped generated client for imperative calls (mutations). Built per call site; no global singleton captures a user's credentials. |
 | `useTisiliaScope()` | the opaque scope nonce and `reset()` for login/logout/tenant changes (clears cached and pending operations, including explicit keys, and rotates the nonce). |
 | `useTisiliaRequestScope()` | the per-render facts: base origin, forwarded headers, identity key. |
@@ -95,9 +96,8 @@ before sending. [What the types say](getting-started.md#6-what-the-types-say) sh
 ```vue
 <script setup lang="ts">
 import { semanticHash, apiId, usersGetOperation } from "./generated/index.js";
-import type { UsersGetArgs, UsersGetResult } from "./generated/index.js";
 const api = { semanticHash, apiId };
-const user = await useTisiliaOperation<UsersGetArgs, UsersGetResult>(api, usersGetOperation, { id })
+const user = await useTisiliaOperation(api, usersGetOperation, { id })
 // user.envelope: the JSON-safe envelope in the payload; user.result: the typed result, the same on the server and in the
 // browser (kind "response" | "hydration-failure" | "hydration-mismatch"); user.serverResult: during SSR only, the full outcome
 </script>

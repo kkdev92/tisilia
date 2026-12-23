@@ -7,7 +7,7 @@ import { writeJsonBytes } from "../json/writer.js";
 import { resolveLimits, type Limits } from "../json/limits.js";
 import type { Binder } from "./binders.js";
 import { isUtf8OrUnspecified, parseMediaType } from "./mediaType.js";
-import type { BodylessCaseResult, ContractMismatch, ResponseCaseResult, ResponseMetadata, RuntimeFailure, UnexpectedResponse } from "./result.js";
+import type { BodylessCaseResult, ContractMismatch, DownloadCaseResult, ResponseCaseResult, ResponseMetadata, RuntimeFailure, SubscriptionCaseResult, UnexpectedResponse } from "./result.js";
 import { sendChecked, sendsHeaderBytes, supportsRequestStreams, type TransportOptions } from "./transport.js";
 import { buildUrl, encodePathSegment, encodeQueryComponent, isCredentialHeader, validateHeaderName, validateHeaderToken, validateHeaderValue, type QueryEntry } from "./url.js";
 import { buildPlannedUrl, type RoutePlan } from "./routes.js";
@@ -87,18 +87,11 @@ export interface BufferedFile {
   readonly suggestedFileName?: string;
 }
 
-/** A completed finite download. The caller owns the sink and commits or discards it after the outcome. */
-export interface StreamedFile {
-  readonly bytesWritten: number;
-  readonly contentType: string;
-  readonly suggestedFileName?: string;
-}
-
 /** Writes are awaited in order. Observe signal to stop an in-flight write on cancellation or timeout. */
 export type DownloadSink = (chunk: Uint8Array, signal: AbortSignal) => void | Promise<void>;
-export type DownloadResult = { readonly kind: "download"; readonly caseId: string; readonly status: number; readonly headers: readonly (readonly [string, string])[]; readonly file: StreamedFile } | OperationResult;
+export type DownloadResult = DownloadCaseResult<string, number> | OperationResult;
 export type EventSink<T = unknown> = (event: ServerSentEvent<T>, signal: AbortSignal) => void | Promise<void>;
-export type SubscriptionResult = { readonly kind: "subscription"; readonly caseId: string; readonly status: number; readonly headers: readonly (readonly [string, string])[]; readonly eventsReceived: number; readonly reconnections: number } | OperationResult;
+export type SubscriptionResult = SubscriptionCaseResult<string, number> | OperationResult;
 
 export interface ResponseCaseDescriptor {
   readonly caseId: string;
@@ -120,6 +113,17 @@ export interface OperationDescriptor {
   readonly responses: readonly ResponseCaseDescriptor[];
   readonly requestExecution: "browser-allowed" | "server-only";
   readonly requestHeaderAllowlist: readonly string[];
+}
+
+declare const operationTypes: unique symbol;
+
+/**
+ * The descriptor of a generated operation, with the types of its arguments, of its result and of its event data. The functions
+ * that take a descriptor check the arguments against them and give the result its type. The types are for the compiler only: no
+ * descriptor has the member that holds them, and one without them, from a contract read at run time, takes any arguments.
+ */
+export interface TypedOperation<in TArgs, out TResult extends OperationResult = OperationResult, out TEvent = unknown> extends OperationDescriptor {
+  readonly [operationTypes]?: (args: TArgs) => { readonly result: TResult; readonly event: TEvent };
 }
 
 export interface CredentialProvider {
@@ -186,7 +190,7 @@ function resolveCodec(ref: CodecRef<unknown>): Codec<unknown> {
  * Encodes arguments into a concrete request without sending it (Explorer preview uses the same writer).
  * Throws CodecError for domain / binder / URL violations.
  */
-export function prepareRequest(operation: OperationDescriptor, args: unknown, options: ClientOptions, ctx?: CodecContext): PreparedRequest {
+export function prepareRequest<TArgs = unknown>(operation: TypedOperation<TArgs>, args: NoInfer<TArgs>, options: ClientOptions, ctx?: CodecContext): PreparedRequest {
   const context =
     ctx ??
     createCodecContext({
@@ -433,7 +437,7 @@ function codecContextFor(operation: OperationDescriptor, options: ClientOptions,
  * The raw case is what SSR hydration envelopes transport; `decodeResponse` turns it into the typed result with the
  * same decoder in every environment. Never throws for classified outcomes.
  */
-export async function fetchResponse(operation: OperationDescriptor, args: unknown, options: ClientOptions, prepared?: PreparedRequest): Promise<RawOutcome> {
+export async function fetchResponse<TArgs = unknown>(operation: TypedOperation<TArgs>, args: NoInfer<TArgs>, options: ClientOptions, prepared?: PreparedRequest): Promise<RawOutcome> {
   const budget = new ExecutionBudget(resolveLimits(options.limits).timeoutMs, options.signal, options.transport?.now);
   try { return await fetchWithinBudget(operation, args, options, budget, prepared); }
   catch (error) { if (error instanceof BudgetEnded) { return budgetFailure(operation, budget, error); } throw error; }
@@ -611,6 +615,7 @@ export function matchesResponseBody(body: ResponseBodyDescriptor, kind: RawRespo
 }
 
 /** Decodes a selected case with the case codec. Failures pass through unchanged. */
+export function decodeResponse<TResult extends OperationResult = OperationResult>(operation: TypedOperation<never, TResult>, raw: RawOutcome, options: ClientOptions, budget?: ExecutionBudget): TResult;
 export function decodeResponse(operation: OperationDescriptor, raw: RawOutcome, options: ClientOptions, budget?: ExecutionBudget): OperationResult {
   if (raw.kind !== "raw") {
     return raw;
@@ -729,7 +734,7 @@ export function jsonDepth(value: JsonValue, path = ""): number {
 }
 
 /** Executes one operation end to end: encode → send → case dispatch → decode. Never throws for classified outcomes. */
-export async function execute(operation: OperationDescriptor, args: unknown, options: ClientOptions): Promise<OperationResult> {
+export async function execute<TArgs = unknown, TResult extends OperationResult = OperationResult>(operation: TypedOperation<TArgs, TResult>, args: NoInfer<TArgs>, options: ClientOptions): Promise<TResult> {
   return (await executeWithRaw(operation, args, options)).result;
 }
 
@@ -738,7 +743,7 @@ export async function execute(operation: OperationDescriptor, args: unknown, opt
  * Returns kind:"download" only after EOF and all writes succeed. Declared JSON/text errors are decoded normally.
  * Limits include decompressed bytes and sink time. A failure can leave bytes in the sink; commit only on success.
  */
-export async function download(operation: OperationDescriptor, args: unknown, options: ClientOptions, sink: DownloadSink): Promise<DownloadResult> {
+export async function download<TArgs = unknown>(operation: TypedOperation<TArgs>, args: NoInfer<TArgs>, options: ClientOptions, sink: DownloadSink): Promise<DownloadResult> {
   const budget = new ExecutionBudget(resolveLimits(options.limits).timeoutMs, options.signal, options.transport?.now);
   try {
     const raw = await fetchWithinBudget(operation, args, options, budget, undefined, selected => selected.body.kind === "binary" ? sink : undefined);
@@ -775,7 +780,7 @@ function decodeSseEvent(operation: OperationDescriptor, selected: ResponseCaseDe
  * Events already delivered remain delivered on failure. EOF alone returns kind:"subscription". With `options.reconnect`, a
  * dropped stream of an operation whose server resumes from Last-Event-ID reconnects (see {@link ReconnectOptions}).
  */
-export async function subscribe<T = unknown>(operation: OperationDescriptor, args: unknown, options: ClientOptions, onEvent: EventSink<T>): Promise<SubscriptionResult> {
+export async function subscribe<TEvent = unknown, TArgs = any>(operation: TypedOperation<TArgs, OperationResult, TEvent>, args: NoInfer<TArgs>, options: ClientOptions, onEvent: EventSink<TEvent>): Promise<SubscriptionResult> {
   const reconnect = options.reconnect;
   if (reconnect !== undefined && (!Number.isSafeInteger(reconnect.maxAttempts) || reconnect.maxAttempts < 1
     || reconnect.delayMs !== undefined && !(Number.isFinite(reconnect.delayMs) && reconnect.delayMs >= 0))) {
@@ -821,7 +826,7 @@ export async function subscribe<T = unknown>(operation: OperationDescriptor, arg
               event = decodeSseEvent(operation, selected, next.value, streamMetadata, options, budget);
             } catch (error) { parseFailure(error); throw error; }
             // Handler errors are deliberately outside the codec catch; transport supplies a fixed, sanitized diagnostic.
-            try { await onEvent(event as ServerSentEvent<T>, signal); }
+            try { await onEvent(event as ServerSentEvent<TEvent>, signal); }
             catch (error) { handlerFailed = true; throw error; }
             eventsReceived++;
             attempts = 0;
@@ -866,7 +871,7 @@ export async function subscribe<T = unknown>(operation: OperationDescriptor, arg
 }
 
 /** The Explorer and SSR adapter share the same bounded execution, retaining raw bytes only for their own redaction/envelope handling. */
-export async function executeWithRaw(operation: OperationDescriptor, args: unknown, options: ClientOptions, prepared?: PreparedRequest): Promise<{ readonly raw: RawOutcome; readonly result: OperationResult }> {
+export async function executeWithRaw<TArgs = unknown, TResult extends OperationResult = OperationResult>(operation: TypedOperation<TArgs, TResult>, args: NoInfer<TArgs>, options: ClientOptions, prepared?: PreparedRequest): Promise<{ readonly raw: RawOutcome; readonly result: TResult }> {
   const budget = new ExecutionBudget(resolveLimits(options.limits).timeoutMs, options.signal, options.transport?.now);
   try {
     const raw = await fetchWithinBudget(operation, args, options, budget, prepared);
@@ -874,6 +879,9 @@ export async function executeWithRaw(operation: OperationDescriptor, args: unkno
     if (result.kind === "response") { budget.check(); }
     // Never give the envelope adapter a raw success if decoding failed or exceeded the shared deadline.
     return { raw: result.kind === "response" ? raw : result, result };
-  } catch (error) { if (error instanceof BudgetEnded) { const result = budgetFailure(operation, budget, error); return { raw: result, result }; } throw error; }
-  finally { budget.dispose(); }
+  } catch (error) {
+    if (!(error instanceof BudgetEnded)) { throw error; }
+    const failure = budgetFailure(operation, budget, error);
+    return { raw: failure, result: failure as TResult }; // the result of every operation includes the failures of the runtime
+  } finally { budget.dispose(); }
 }

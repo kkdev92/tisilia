@@ -261,6 +261,114 @@ public sealed class GeneratedClientCompileTests : IDisposable
     }
 
     [Fact]
+    public async Task A_descriptor_carries_the_types_of_its_operation_and_a_file_has_a_download_method()
+    {
+        var export = await ExportAsync("typed-operations", app =>
+        {
+            app.MapGet("/lots/{id:int}", (int id) => TypedResults.Ok(new Lot(id, 2))).WithTisiliaOperation("lots.get");
+            app.MapGet("/reports/{id:int}", (int id) => Results.File(new byte[] { 1 }, "application/pdf")).Produces<FileContentResult>(200, "application/pdf").Produces<Lot>(409).Produces(404).WithTisiliaOperation("reports.get");
+            app.MapGet("/ticks", () => TypedResults.ServerSentEvents(SseTests.Values(1L, 2L))).Produces<Lot>(409).WithTisiliaOperation("ticks");
+        });
+        await CompileAsync(export.Index!, """
+            import { download, execute, subscribe } from "@kkdev92/tisilia-runtime";
+            import type { OperationDescriptor } from "@kkdev92/tisilia-runtime";
+            import * as api from "./generated/index.js";
+
+            const options = { baseUrl: "http://localhost" };
+            const client = api.createTypedOperationsClient(options);
+            const sink = (chunk: Uint8Array): void => { void chunk; };
+
+            export async function byDescriptor(): Promise<void> {
+              const lot: api.LotsGetResult = await execute(api.lotsGetOperation, { id: 1 }, options);
+              if (lot.kind === "response") { const size: number = lot.data.size; void size; }
+              await download(api.reportsGetOperation, { id: 1 }, options, sink);
+              await subscribe(api.ticksOperation, {}, options, event => { const tick: bigint = event.data; void tick; });
+              // @ts-expect-error the id is missing
+              await execute(api.lotsGetOperation, {}, options);
+              // @ts-expect-error the id is a number
+              await download(api.reportsGetOperation, { id: "1" }, options, sink);
+              // @ts-expect-error a tick is an integer
+              await subscribe(api.ticksOperation, {}, options, event => { const tick: string = event.data; void tick; });
+            }
+
+            export async function byMethod(): Promise<string | number> {
+              const saved = await client.reportsGetDownload(sink, { id: 1 }, { limits: { maxBodyBytes: 1024 } });
+              switch (saved.kind) {
+                case "download": { const status: 200 = saved.status; void status; return saved.file.bytesWritten; }
+                case "response": return saved.status === 409 ? saved.data.size : saved.status satisfies 404;
+                default: return saved.kind;
+              }
+            }
+
+            export async function events(): Promise<string | number> {
+              const ended = await client.ticksSubscribe(event => { const tick: bigint = event.data; void tick; });
+              return ended.kind === "subscription" ? ended.eventsReceived : ended.kind === "response" ? ended.data.size : ended.kind;
+            }
+
+            // @ts-expect-error a report needs its id
+            export const missing = client.reportsGetDownload(sink);
+            // @ts-expect-error a lot is no file
+            export const lot = client.lotsGetDownload(sink, { id: 1 });
+            export const descriptors: readonly OperationDescriptor[] = [api.lotsGetOperation, api.reportsGetOperation, api.ticksOperation];
+            """);
+    }
+
+    [Fact]
+    public async Task An_operation_named_like_a_type_of_the_runtime_generates_a_client_that_compiles()
+    {
+        // the results of these are named ResponseCaseResult, BodylessCaseResult, DownloadCaseResult and SubscriptionCaseResult
+        var export = await ExportAsync("runtime-names", app =>
+        {
+            app.MapGet("/response", () => TypedResults.Ok(new Lot(1, 2))).WithTisiliaOperation("response.case");
+            app.MapGet("/bodyless", () => TypedResults.NoContent()).WithTisiliaOperation("bodyless.case");
+            app.MapGet("/download", () => Results.File(new byte[] { 1 }, "application/pdf")).Produces<FileContentResult>(200, "application/pdf").WithTisiliaOperation("download.case");
+            app.MapGet("/subscription", () => TypedResults.ServerSentEvents(SseTests.Values(1, 2))).WithTisiliaOperation("subscription.case");
+        });
+        await CompileAsync(export.Index!, """
+            import { createRuntimeNamesClient } from "./generated/index.js";
+            const client = createRuntimeNamesClient({ baseUrl: "http://localhost" });
+            export const size = client.responseCase().then(result => result.kind === "response" ? result.data.size : 0);
+            export const written = client.downloadCaseDownload(() => {}).then(result => result.kind === "download" ? result.file.bytesWritten : 0);
+            """);
+    }
+
+    [Theory]
+    [InlineData("reports.get", "reports-get", "reportsGet")]
+    [InlineData("file", "file.download", "fileDownload")]
+    [InlineData("ticks", "ticks.subscribe", "ticksSubscribe")]
+    public async Task Two_operations_that_need_the_same_client_method_are_named(string first, string second, string method)
+    {
+        var export = await ExportAsync("same-method", app =>
+        {
+            app.MapGet("/a", () => Results.File(new byte[] { 1 }, "application/pdf")).Produces<FileContentResult>(200, "application/pdf").WithTisiliaOperation(first == "file" ? first : "other.file");
+            app.MapGet("/b", () => TypedResults.ServerSentEvents(SseTests.Values(1, 2))).WithTisiliaOperation(first == "ticks" ? first : "other.ticks");
+            app.MapGet("/c", () => TypedResults.Ok(1)).WithTisiliaOperation(first == "reports.get" ? first : "other");
+            app.MapGet("/d", () => TypedResults.Ok(2)).WithTisiliaOperation(second);
+        });
+        var bag = new DiagnosticBag();
+        Assert.Null(TsGenerator.Generate(export.Index!, new TsGenerationOptions { GeneratorVersion = "0.1.0-alpha", ModuleMode = ModuleMode.Bundler, ModuleImportResolver = (_, _) => null }, bag, out _));
+        var clash = Assert.Single(bag.Items);
+        Assert.Equal("SV52", clash.Rule);
+        Assert.Contains($"two methods named '{method}'", clash.Message, StringComparison.Ordinal);
+        Assert.Contains($"operation '{first}'", clash.Message, StringComparison.Ordinal);
+        Assert.Contains($"operation '{second}'", clash.Message, StringComparison.Ordinal);
+    }
+
+    public sealed record Lot(int Id, int Size);
+
+    private static async Task<ExportResult> ExportAsync(string apiId, Action<WebApplication> map)
+    {
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
+        builder.Services.AddTisilia(o => o.ApiId = apiId);
+        await using var app = builder.Build();
+        map(app);
+        await app.StartAsync();
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        return export;
+    }
+
+    [Fact]
     public async Task XML_bodies_generate_a_client_that_compiles()
     {
         var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();

@@ -73,7 +73,7 @@ export { buildUrl, encodePathSegment, encodeQueryComponent, validateBaseUrl, val
 export type { BuiltUrl, QueryEntry } from "./http/url.js";
 export { buildPlannedUrl, displayRoute } from "./http/routes.js";
 export type { RoutePlan, RouteParameter, ResolvedRoutePart } from "./http/routes.js";
-export type { BufferedFile, StreamedFile, DownloadSink, DownloadResult } from "./http/client.js";
+export type { BufferedFile, DownloadSink, DownloadResult } from "./http/client.js";
 export { suggestedFileName, safeFileName } from "./http/filename.js";
 export { standardBinder, codecBinder, enumBinder, formatScalarForBinding, formatScalarForRequestCulture } from "./http/binders.js";
 export type { Binder, ParameterLocation, NullPolicy, StandardBinderOptions, EnumBinderOptions } from "./http/binders.js";
@@ -86,8 +86,8 @@ export type { EventSink, SubscriptionResult } from "./http/client.js";
 export type { ServerSentEvent } from "./http/sse.js";
 export type { UploadFile, FormFieldDescriptor } from "./http/forms.js";
 export type { FormRequestBodyDescriptor } from "./http/client.js";
-export type { OperationDescriptor, ParameterDescriptor, RequestBodyDescriptor, JsonRequestBodyDescriptor, BinaryRequestBodyDescriptor, XmlRequestBodyDescriptor, ResponseBodyDescriptor, ResponseCaseDescriptor, ClientOptions, CredentialProvider, PreparedRequest, OperationResult, HttpMethod, RawOutcome, RawResponse, ReconnectOptions } from "./http/client.js";
-export type { RuntimeFailure, UnexpectedResponse, CodecFailure, TransportFailure, Cancelled, Timeout, LimitFailure, ContractMismatch, ResponseCaseResult, BodylessCaseResult, ResponseMetadata } from "./http/result.js";
+export type { OperationDescriptor, TypedOperation, ParameterDescriptor, RequestBodyDescriptor, JsonRequestBodyDescriptor, BinaryRequestBodyDescriptor, XmlRequestBodyDescriptor, ResponseBodyDescriptor, ResponseCaseDescriptor, ClientOptions, CredentialProvider, PreparedRequest, OperationResult, HttpMethod, RawOutcome, RawResponse, ReconnectOptions } from "./http/client.js";
+export type { RuntimeFailure, UnexpectedResponse, CodecFailure, TransportFailure, Cancelled, Timeout, LimitFailure, ContractMismatch, ResponseCaseResult, BodylessCaseResult, DownloadCaseResult, StreamedFile, SubscriptionCaseResult, ResponseMetadata } from "./http/result.js";
 export { isFailure } from "./http/result.js";
 
 export { createRequestIdentityRecord, computeRequestIdentity, computeRequestIdentityHmac, requestIdentityBytes, createScopeNonce, isRequestIdentity, sha256Hex, requestHashPrefix } from "./identity.js";

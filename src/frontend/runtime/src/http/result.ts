@@ -84,6 +84,32 @@ export interface BodylessCaseResult<TCaseId extends string, TStatus extends numb
   readonly headers: readonly (readonly [string, string])[];
 }
 
+/** A binary case whose bytes went into the sink of `download`, in place of the `response` that holds them. */
+export interface DownloadCaseResult<TCaseId extends string, TStatus extends number> {
+  readonly kind: "download";
+  readonly caseId: TCaseId;
+  readonly status: TStatus;
+  readonly headers: readonly (readonly [string, string])[];
+  readonly file: StreamedFile;
+}
+
+/** A completed finite download. The caller owns the sink and commits or discards it after the outcome. */
+export interface StreamedFile {
+  readonly bytesWritten: number;
+  readonly contentType: string;
+  readonly suggestedFileName?: string;
+}
+
+/** An event stream that ended, after `subscribe` handed each event to the handler. */
+export interface SubscriptionCaseResult<TCaseId extends string, TStatus extends number> {
+  readonly kind: "subscription";
+  readonly caseId: TCaseId;
+  readonly status: TStatus;
+  readonly headers: readonly (readonly [string, string])[];
+  readonly eventsReceived: number;
+  readonly reconnections: number;
+}
+
 export function isFailure(value: { kind: string }): value is RuntimeFailure {
   return value.kind !== "response" && value.kind !== "download" && value.kind !== "subscription";
 }

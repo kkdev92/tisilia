@@ -190,14 +190,17 @@ export async function runHttpCases(runtime, operations, client, baseUrl, browser
   results.push(browser ? "upload streams refused" : "upload streams");
   for (const id of ["file.get", "file.empty", "file.gzip", "file.partial"]) {
     const chunks = [];
-    const result = await runtime.download(operations.get(id), {}, { baseUrl }, async chunk => { chunks.push(...chunk); });
+    const sink = async chunk => { chunks.push(...chunk); };
+    const name = id.replace(/[.-]([a-z])/g, (_, c) => c.toUpperCase());
+    const result = client ? await client[name + "Download"](sink) : await runtime.download(operations.get(id), {}, { baseUrl }, sink);
     equal(result.kind, "download", id + " streaming");
     equal(chunks, id === "file.gzip" ? Array.from({ length: 65536 }, (_, i) => i % 251) : id === "file.empty" ? [] : known, id + " streaming bytes");
     equal(result.file.bytesWritten, chunks.length, id + " size");
     results.push(id + ":streaming");
   }
   let errorWrites = 0;
-  const jsonError = await runtime.download(operations.get("file.union"), { status: 400 }, { baseUrl }, () => { errorWrites++; });
+  const refused = () => { errorWrites++; };
+  const jsonError = client ? await client.fileUnionDownload(refused, { status: 400 }) : await runtime.download(operations.get("file.union"), { status: 400 }, { baseUrl }, refused);
   equal(jsonError.kind, "response", "streaming JSON error");
   check(jsonError.data.id === 9007199254740993n, "streaming error precision"); equal(errorWrites, 0, "no error bytes written");
   const routes = [

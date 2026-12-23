@@ -26,10 +26,9 @@ export default defineNuxtConfig({
 <script setup lang="ts">
 // app/api: the client `dotnet tisilia generate` wrote
 import { semanticHash, apiId, usersGetOperation } from "~/api/index.js";
-import type { UsersGetArgs, UsersGetResult } from "~/api/index.js";
 
 const api = { semanticHash, apiId }; // the contract every envelope is bound to
-const user = await useTisiliaOperation<UsersGetArgs, UsersGetResult>(api, usersGetOperation, { id });
+const user = await useTisiliaOperation(api, usersGetOperation, { id }); // typed by the operation
 // user.result: the typed result, the same during SSR and in the browser (render from it);
 // user.serverResult: the full outcome behind a failure or a server-only case, during SSR only (status, logging)
 </script>
