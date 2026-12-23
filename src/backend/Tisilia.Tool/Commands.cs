@@ -332,7 +332,7 @@ public static partial class Commands
         foreach (var cause in report["causes"]!.AsArray())
         {
             var ids = string.Join(", ", cause!["operationIds"]!.AsArray().Select(id => id!.GetValue<string>()));
-            stdout.WriteLine($"cause {cause["reasonCode"]}: {cause["message"]}; operations: {ids}; Fix: {cause["fix"]}");
+            stdout.WriteLine($"cause {cause["reasonCode"]}: {cause["message"]}; {(ids.Length == 0 ? "stops the export as a whole" : "operations: " + ids)}; Fix: {cause["fix"]}");
         }
 
         foreach (var probe in report["bindingProbes"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>() ?? [])
@@ -406,6 +406,7 @@ public static partial class Commands
             ["report"] = output,
             ["overall"] = report["overall"]?.DeepClone(),
             ["analysisComplete"] = report["analysisComplete"]?.DeepClone(),
+            ["exportSucceeds"] = report["exportSucceeds"]?.DeepClone(),
             ["selectedCount"] = report["selectedCount"]?.DeepClone(),
             ["analyzedCount"] = report["analyzedCount"]?.DeepClone(),
             ["unanalyzedCount"] = report["unanalyzedCount"]?.DeepClone(),
@@ -425,6 +426,7 @@ public static partial class Commands
             version = TisiliaJson.DraftVersion,
             analysisComplete = false,
             overall = "analysis-incomplete",
+            exportSucceeds = false,
             selectedCount = 0,
             analyzedCount = 0,
             unanalyzedCount = 0,

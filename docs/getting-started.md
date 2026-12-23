@@ -1107,8 +1107,22 @@ the ASP.NET Core 10 source, and the [Streams standard](https://streams.spec.what
 `tests/datetime-sources.txt` the DateTime sources.
 
 Use `tisilia doctor --project ./MyApi --allow-execute-project --format json --output doctor.json` before export. It reports
-each selected operation, grouped causes, effective DateTime declarations, and selected/analyzed/unanalyzed counts. Each
-converter that serializes types without a binding is listed once (`unboundConverters`), with those types, the operations
+each selected operation, grouped causes, effective DateTime declarations, and selected/analyzed/unanalyzed counts. The
+`readiness` of an operation says what it needs:
+
+| readiness | the operation |
+| --- | --- |
+| `supported` | can be exported |
+| `requires-declaration` | has a response that its endpoint metadata does not describe: declare it |
+| `unsupported-feature` | uses something the contract cannot describe as it is; its causes name it and the fix |
+| `invalid-contract` | has a description that the contract's schema refuses, or an id used twice |
+| `analysis-incomplete` | could not be analyzed |
+
+`exportSucceeds` says whether `export` writes the contract. Documentation for an id the contract does not have, or a type two
+operations read with different settings, stops it although each operation is `supported`: such a cause lists the operations it
+names, or none.
+
+Each converter that serializes types without a binding is listed once (`unboundConverters`), with those types, the operations
 they reach and the fix — a factory with every closed type it creates, which one `AddPairedFactory` binds, and a generic
 converter (``Converter`1[T]``) with every type its closed forms serialize. The paired registrations without the delegates
 conformance runs need are listed once per converter (`conformanceGaps`), with the delegates they lack: `Project`, which

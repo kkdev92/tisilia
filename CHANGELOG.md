@@ -20,6 +20,7 @@ A generated client runs the contract guard as soon as it is given `semanticHashH
 ### Added
 
 - The Nuxt module takes `semanticHashHeaderPolicy`, so an application can refuse responses that do not name their contract.
+- The report of `doctor` and its summary say whether `export` writes the contract (`exportSucceeds`).
 
 ### Changed
 
@@ -46,6 +47,15 @@ A generated client runs the contract guard as soon as it is given `semanticHashH
 - A server whose contract cannot be exported logs the reason once. Its responses left the hash out without a word about it.
 - `export`, `doctor` and the contract route name the file of a codec module that cannot be read (SV44). Before, `export` and
   the contract route ended with the exception, and `doctor` said only that the analysis of the operations had failed.
+- A behavior that leaves the files of its module to the paired codec of the same module is exported whichever of them an
+  operation uses first, and also when no other operation of its contract group uses the codec. `export` failed with SV44.
+- `doctor` agrees with `export` on whether the contract can be exported. It looks at one operation at a time, and took the
+  documentation of the others for entries without a target (SV03), so an application that can be exported had blockers. It
+  also reports what stops the export only when the operations come together, and an application without an operation: both
+  passed as supported.
+- `doctor` answers `requires-declaration` for every response that endpoint metadata does not describe, such as
+  `Produces<IResult>()`, which was `unsupported-feature`. An operation that another error stops is no longer
+  `requires-declaration` because of a warning.
 
 ## [0.9.2-alpha] - 2026-12-22
 
