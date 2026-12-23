@@ -261,6 +261,15 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public void A_config_can_leave_out_the_settings_generation_does_not_read()
+    {
+        var (complete, _) = Plan(WriteConfig());
+        var (plan, bag) = Plan(WriteConfig(c => Assert.All(["selection", "modules", "portableProjects", "nuxt"], name => Assert.True(c.Remove(name), name))));
+        Assert.Empty(bag.Items);
+        Assert.Equal(complete!.Output.Files.Select(f => (f.Path, f.Content)), plan!.Output.Files.Select(f => (f.Path, f.Content)));
+    }
+
+    [Fact]
     public void Contract_diagnostics_name_the_contract_file_and_a_missing_module_its_place()
     {
         Directory.Delete(Path.Combine(_root, "api", "modules", "demo.portable"), recursive: true);

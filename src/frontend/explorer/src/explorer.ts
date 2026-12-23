@@ -137,7 +137,8 @@ export function summarize(model: ExplorerModel): OperationSummary[] {
     const missing: string[] = [];
     let hasRequestInput = true;
     if (op.requestBody.kind === "json" || op.requestBody.kind === "xml") {
-      const codec = model.document.codecs.find((c) => c.id === op.requestBody.kind && false) ?? model.document.codecs.find((c) => c.id === (op.requestBody as { use: { codecId: string } }).use.codecId);
+      const { codecId } = op.requestBody.use;
+      const codec = model.document.codecs.find((c) => c.id === codecId);
       if (codec?.capabilities.request === undefined) {
         missing.push("request");
       }
@@ -147,7 +148,8 @@ export function summarize(model: ExplorerModel): OperationSummary[] {
     }
     for (const r of op.responses) {
       if (r.body.kind === "json" || r.body.kind === "xml") {
-        const codec = model.document.codecs.find((c) => c.id === r.body.kind && false) ?? model.document.codecs.find((c) => c.id === (r.body as { use: { codecId: string } }).use.codecId);
+        const { codecId } = r.body.use;
+        const codec = model.document.codecs.find((c) => c.id === codecId);
         if (codec?.capabilities.response === undefined) {
           missing.push("response:" + r.id);
         }

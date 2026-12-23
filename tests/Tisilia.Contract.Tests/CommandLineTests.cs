@@ -46,6 +46,48 @@ public sealed class CommandLineTests
         Assert.Equal(["export", "./Api"], cli.Positional);
     }
 
+    [Theory]
+    // a list written with spaces: the command would run with its first value only
+    [InlineData("'generate' does not take 'b.json'; write the values of --evidence as one list, with commas and without spaces", "--evidence", "a.json", "b.json")]
+    [InlineData("'generate' does not take 'b.json', 'c.json'; write the values of --evidence as one list, with commas and without spaces", "--evidence", "a.json,", "b.json", "c.json", "--force")]
+    [InlineData("--evidence is given more than once; write its values as one list, with commas and without spaces", "--evidence", "a.json", "--evidence", "b.json")]
+    [InlineData("--config is given more than once", "--config", "other.json")]
+    // the default would take the place of a missing value
+    [InlineData("--evidence needs a value", "--evidence")]
+    [InlineData("--evidence needs a value", "--evidence", "--force")]
+    [InlineData("--evidence needs a value", "--evidence", "")]
+    [InlineData("--evidence needs a value", "--evidence=")]
+    [InlineData("--format needs a value", "--format")]
+    // and a flag with a value nobody reads would count as not given
+    [InlineData("--force takes no value, but is given 'yes'", "--force=yes")]
+    [InlineData("'generate' does not take './Api'", "--force", "./Api")]
+    [InlineData("'generate' does not take 'tisilia.json'", "--", "tisilia.json")]
+    public void An_argument_the_command_would_not_use_is_refused(string message, params string[] args)
+    {
+        var cli = new CommandLine(["generate", "--config", "tisilia.json", .. args]);
+        Assert.Equal(message, Assert.Throws<UsageException>(() => cli.Accept("generate", "config", "evidence", "force")).Message);
+    }
+
+    [Theory]
+    [InlineData("--force", true)]
+    [InlineData("--force=true", true)]
+    [InlineData("--force=1", true)]
+    [InlineData("--force=false", false)]
+    [InlineData("--force=0", false)]
+    public void A_flag_can_be_written_with_its_value(string flag, bool given)
+    {
+        Assert.Equal(given, new CommandLine(["generate", flag]).Accept("generate", "force").Flag("force"));
+    }
+
+    [Fact]
+    public void The_words_of_a_subcommand_are_no_arguments_of_it()
+    {
+        var cli = new CommandLine(["codec", "generate", "--project", "p.json"]).Accept("codec generate", "project");
+        Assert.Equal("p.json", cli.Option("project"));
+        Assert.Equal("'codec generate' does not take 'q.json'",
+            Assert.Throws<UsageException>(() => new CommandLine(["codec", "generate", "q.json"]).Accept("codec generate", "project")).Message);
+    }
+
     [Fact]
     public void Reading_an_option_the_command_did_not_declare_is_a_defect_of_the_command()
     {

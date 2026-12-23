@@ -532,6 +532,27 @@ public class PortableTests : IDisposable
         Assert.Equal(plan.TypescriptFiles.Select(f => f.Content), again.TypescriptFiles.Select(f => f.Content));
     }
 
+    [Theory]
+    [InlineData(null, "MIT")]
+    [InlineData("LicenseRef-Example", "LicenseRef-Example")]
+    public void The_generated_module_has_the_license_of_the_project(string? license, string expected)
+    {
+        if (license is not null)
+        {
+            var project = Project();
+            project["license"] = license;
+            SaveProject(project);
+        }
+
+        var bag = new DiagnosticBag();
+        var plan = PortableCodegen.Plan(ProjectPath, null, bag);
+        Assert.True(plan is not null, Messages(bag));
+        Assert.Equal(expected, plan.CodecManifest["module"]!["license"]!.GetValue<string>());
+        // one registration for each definition: the four of the project and the seven of its inline models
+        var registrations = plan.CsharpFiles.Single(f => f.Path == "Registrations.g.cs").Content;
+        Assert.Equal((11, 11), (registrations.Split("License = ").Length - 1, registrations.Split($"License = \"{expected}\",").Length - 1));
+    }
+
     [Fact]
     public void Response_program_with_a_token_union_is_rejected_SV42()
     {
@@ -800,6 +821,9 @@ public class PortableTests : IDisposable
     public void Text_of_a_portable_project_never_becomes_generated_code()
     {
         const string word = "out_of_place";
+        var project = Project();
+        project["license"] = "LicenseRef-Example";
+        SaveProject(project);
         char[] ends = ['"', '\n', '\r', (char)0x85, (char)0x2028, (char)0x2029];
         var tail = string.Concat(ends.Select(end => end + word));
         var quoted = PortableModel.Quote(tail)[1..^1];

@@ -29,7 +29,10 @@ public sealed record NuxtConfig
     public required bool SharedCache { get; init; }
 }
 
-/// <summary><c>tisilia.config</c> 0.1.</summary>
+/// <summary>
+/// <c>tisilia.config</c> 0.1. <see cref="Selection"/>, <see cref="Modules"/>, <see cref="PortableProjects"/> and <see cref="Nuxt"/>
+/// decide nothing: a config leaves them out, and one that has them stays valid.
+/// </summary>
 public sealed record ConfigDocument
 {
     public required string Format { get; init; }
@@ -38,12 +41,12 @@ public sealed record ConfigDocument
     public required string Contract { get; init; }
     public required string Output { get; init; }
     public required ConfigTarget Target { get; init; }
-    public required string Selection { get; init; }
+    public string? Selection { get; init; }
     public required CoveragePolicy CoveragePolicy { get; init; }
-    public required IReadOnlyList<string> Modules { get; init; }
-    public required IReadOnlyList<string> PortableProjects { get; init; }
+    public IReadOnlyList<string>? Modules { get; init; }
+    public IReadOnlyList<string>? PortableProjects { get; init; }
     public required Limits Limits { get; init; }
-    public required NuxtConfig Nuxt { get; init; }
+    public NuxtConfig? Nuxt { get; init; }
 }
 
 public enum ClosureCapability
@@ -275,6 +278,8 @@ public sealed record PortableProject
     public required IReadOnlyList<Equivalence> Equivalences { get; init; }
     public required IReadOnlyList<Binding> Bindings { get; init; }
     public required IReadOnlyList<Module> Modules { get; init; }
+    /// <summary>The license the contract names for the generated module; MIT when it is left out.</summary>
+    public string? License { get; init; }
     public required PortableOutput Output { get; init; }
 }
 

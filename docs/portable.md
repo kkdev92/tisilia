@@ -13,6 +13,9 @@
 | `<output.typescript>/.gitattributes` | written when the folder has none: `/<project>.portable.js -text` and the `.d.ts`, so that git does not convert the module's line endings on checkout (the contract records its bytes; Git for Windows checks text out with CRLF by default) |
 | `<output.csharp>/tisilia.portable-ownership.json` | file digests of the generation; existing files not owned by it are never overwritten, edited owned files only with `--force` (a CRLF checkout of a generated file is not an edit) |
 
+The contract names a license for each codec module. For a generated one that is the `license` of the project, or `MIT` when
+the project leaves it out.
+
 Nothing is executed: projections are C# static classes named by the projection's `dotnetImplementation` export
 (`ToClr`/`ToDomain`), and the generated source is only proven when the application compiles. The
 identity projection means the CLR type *is* the generated domain record.

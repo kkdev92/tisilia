@@ -1,0 +1,60 @@
+name: contract-diff
+
+# Changes a contract at every place, one value at a time, and expects `tisilia diff` to report each change. ci.yml tries one
+# change in ten; all of them take about 20 minutes, which is too long for every pull request. Start it by hand on a branch
+# that changes the comparison or what a contract can say.
+
+on:
+  schedule:
+    # Weekly, on Monday.
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  CI: true
+
+jobs:
+  every-change:
+    name: every change of a contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+          check-latest: true
+          cache: npm
+
+      - name: npm ci
+        run: npm ci
+
+      # Tisilia.Explorer embeds the page that this builds, and the tests reference it.
+      - name: Build the npm packages
+        run: npm run build
+
+      - name: Build
+        run: dotnet build tests/Tisilia.Contract.Tests -c Release
+
+      # Without the second setting a filter that matches no test is a success.
+      - name: Test every change
+        run: dotnet test tests/Tisilia.Contract.Tests -c Release --no-build --filter "FullyQualifiedName~ContractDiffEveryChangeTests" -- xUnit.Explicit=only RunConfiguration.TreatNoTestsAsError=true

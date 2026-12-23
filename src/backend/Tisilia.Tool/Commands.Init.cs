@@ -59,12 +59,8 @@ public static partial class Commands
             Contract = contract,
             Output = output,
             Target = new ConfigTarget { TypescriptMinimumMajor = 6, EcmaScript = "ES2022", ModuleMode = moduleMode.Value },
-            Selection = "explicit",
             CoveragePolicy = CoveragePolicy.Development,
-            Modules = [],
-            PortableProjects = [],
             Limits = Limits.Default,
-            Nuxt = new NuxtConfig { Enabled = false, Hydration = "browser-safe-only", SharedCache = false },
         };
         var node = JsonSerializer.SerializeToNode(config, TisiliaJson.IndentedOptions)!.AsObject();
         if (!TisiliaSchemas.Instance.ValidateStructure(DocumentKind.Config, node, bag))

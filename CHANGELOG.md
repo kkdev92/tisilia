@@ -17,10 +17,15 @@ conformance again where evidence is kept. A contract without codec modules keeps
 A generated client runs the contract guard as soon as it is given `semanticHashHeader`. Before, a client that was not given
 `expectedSemanticHash` too read the responses of another contract. Regenerate clients with the matching CLI and runtime.
 
+The CLI refuses arguments that it ignored before, with exit code 2. A script that passes one has run the command without it
+so far, and has to correct or drop it.
+
 ### Added
 
 - The Nuxt module takes `semanticHashHeaderPolicy`, so an application can refuse responses that do not name their contract.
 - The report of `doctor` and its summary say whether `export` writes the contract (`exportSucceeds`).
+- A portable project can name the license of its module (`license`). The contract named `MIT` for every one of them, and
+  still does for a project that leaves it out.
 
 ### Changed
 
@@ -33,6 +38,8 @@ A generated client runs the contract guard as soon as it is given `semanticHashH
   application that sets the header, the clients of `useTisiliaClient` are guarded as well as `useTisiliaOperation`.
 - The server computes the hash it sends once, when it has started. Before, the first response waited for the export of the
   contract.
+- `init` leaves out the settings that `generate` does not read: `selection`, `modules`, `portableProjects` and `nuxt`. A
+  configuration that has them stays valid.
 
 ### Fixed
 
@@ -56,6 +63,11 @@ A generated client runs the contract guard as soon as it is given `semanticHashH
 - `doctor` answers `requires-declaration` for every response that endpoint metadata does not describe, such as
   `Produces<IResult>()`, which was `unsupported-feature`. An operation that another error stops is no longer
   `requires-declaration` because of a warning.
+- The CLI refuses an argument that it would not use. `--evidence a.json b.json` checked the first record only, an option
+  without its value ran with the default, the last of two equal options won, and `--force=yes` counted as not given. An
+  empty value, as in `--output ""`, ended with a stack trace.
+- `conformance --project` takes the path of a project file too, as `export` does. That, and a folder that does not exist,
+  ended with a stack trace.
 
 ## [0.9.2-alpha] - 2026-12-22
 

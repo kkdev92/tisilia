@@ -39,7 +39,8 @@ public class ContractDiffEveryChangeTests(ITestOutputHelper output)
 
     /// <summary>
     /// Every change of the sample contract, which takes a minute: for a change to the comparison, or to what a contract can say.
-    /// <c>dotnet test --filter "FullyQualifiedName~ContractDiffEveryChangeTests" -- xUnit.Explicit=only</c> runs it and the next one.
+    /// <c>dotnet test --filter "FullyQualifiedName~ContractDiffEveryChangeTests" -- xUnit.Explicit=only</c> runs it and the next one,
+    /// as the workflow contract-diff does every week.
     /// </summary>
     [Fact(Explicit = true)]
     public void Every_change_to_one_value_of_the_sample_contract_is_reported()

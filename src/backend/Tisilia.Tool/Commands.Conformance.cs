@@ -24,7 +24,14 @@ public static partial class Commands
     {
         cli.Accept("conformance", "config", "project", "allow-execute-adapters", "client", "output", "report", "suite-output", "issuer", "seed", "cases", "operation", "environment", "no-build");
         var configPath = cli.Require("config");
+        // the folder of the application or its project file, as export takes it
         var project = Path.GetFullPath(cli.Require("project"));
+        if (!Path.Exists(project))
+        {
+            throw new UsageException($"--project '{cli.Require("project")}' does not exist");
+        }
+
+        var projectDirectory = Directory.Exists(project) ? project : Path.GetDirectoryName(project)!;
         var seed = cli.WholeNumber("seed", 1UL);
         var cases = Math.Max(2, cli.WholeNumber("cases", 12));
         if (!cli.Flag("allow-execute-adapters"))
@@ -100,7 +107,7 @@ public static partial class Commands
         string targetPath;
         if (!cli.Flag("no-build"))
         {
-            var build = await RunProcessAsync("dotnet", ["build", project, "-nologo", "-v", "q"], project, log).ConfigureAwait(false);
+            var build = await RunProcessAsync("dotnet", ["build", project, "-nologo", "-v", "q"], projectDirectory, log).ConfigureAwait(false);
             if (build != 0)
             {
                 log.WriteLine($"dotnet build failed with exit code {build}");
@@ -108,7 +115,7 @@ public static partial class Commands
             }
         }
 
-        var (targetExit, targetOutput) = await CaptureProcessAsync("dotnet", ["msbuild", project, "-getProperty:TargetPath", "-nologo"], project).ConfigureAwait(false);
+        var (targetExit, targetOutput) = await CaptureProcessAsync("dotnet", ["msbuild", project, "-getProperty:TargetPath", "-nologo"], projectDirectory).ConfigureAwait(false);
         targetPath = targetOutput.Trim();
         if (targetExit != 0 || !File.Exists(targetPath))
         {
@@ -122,7 +129,7 @@ public static partial class Commands
         var dotnetEnvPath = Path.Combine(tempDir.FullName, "dotnet.env.json");
         var nodeEnvPath = Path.Combine(tempDir.FullName, "node.env.json");
         var maxRecordBytes = config.Config.Limits.MaxBodyBytes;
-        var dotnetLaunch = new RunnerLaunch("dotnet", "dotnet", [targetPath], project, new Dictionary<string, string>
+        var dotnetLaunch = new RunnerLaunch("dotnet", "dotnet", [targetPath], projectDirectory, new Dictionary<string, string>
         {
             [RunnerProtocol.ModeVariable] = "1",
             [RunnerProtocol.EnvironmentFileVariable] = dotnetEnvPath,
