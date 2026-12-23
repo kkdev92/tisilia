@@ -542,6 +542,78 @@ public sealed class PipelineTests : IDisposable
     }
 
     [Fact]
+    public void Evidence_of_generated_TypeScript_qualifies_what_generation_writes_now()
+    {
+        var configPath = WriteConfig(c => c["target"]!["moduleMode"] = "bundler");
+        var (plan, bag) = Plan(configPath);
+        var output = Path.Combine(_root, "web", "generated");
+        var evidence = TypeScriptEvidence(plan!, "users.get");
+
+        // nothing is generated yet, as in a checkout that ignores the output: what is about to be written is what the run observed
+        var (qualified, warnings) = WithEvidence(configPath, evidence);
+        Assert.Equal(CoverageStatus.Qualified, UsersGet(qualified!).Status);
+        Assert.Empty(warnings);
+        Assert.True(OwnedOutput.Write(output, qualified!.Output, previous: null, force: false, bag), string.Join("\n", bag.Items));
+        Assert.Empty(OwnedOutput.Check(output, WithEvidence(configPath, evidence).Plan!.Output));
+
+        // the compiled file is what a bundler loads, and nothing observed it
+        File.WriteAllText(Path.Combine(output, "client.js"), "");
+        Assert.Equal([Generator.Conformance.EvidenceValidator.ReasonArtifactMismatch], UsersGet(WithEvidence(configPath, evidence).Plan!).ReasonCodes);
+        File.Delete(Path.Combine(output, "client.js"));
+
+        // a run on the output of an earlier generator, which is still on disk: this generation replaces what it observed
+        const string earlier = "// generated before\n";
+        File.WriteAllText(Path.Combine(output, "client.ts"), earlier);
+        var ofEarlier = TypeScriptEvidence(plan!, "users.get", file => file.Path == "client.ts" ? Generator.Canonical.TisiliaHash.Sha256OfBytes(System.Text.Encoding.UTF8.GetBytes(earlier)) : file.Digest);
+        var (replaced, refusal) = WithEvidence(configPath, ofEarlier);
+        Assert.Equal([Generator.Conformance.EvidenceValidator.ReasonArtifactMismatch], UsersGet(replaced!).ReasonCodes);
+        var warning = Assert.Single(refusal);
+        Assert.Equal((TisiliaCodes.EvidenceInvalid, DiagnosticSeverity.Warning, ofEarlier), (warning.Code, warning.Severity, warning.File));
+        Assert.Contains("not what this generate writes", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Evidence_of_every_operation_or_of_the_published_ones_keeps_a_qualified_only_output()
+    {
+        var (every, _) = Plan(WriteConfig());
+        var published = WriteConfig(c => c["coveragePolicy"] = "qualified-only");
+
+        // the first run is on a client with every operation, as nothing is qualified before it
+        var first = TypeScriptEvidence(every!, "users.get");
+        var (plan, warnings) = WithEvidence(published, first);
+        Assert.Equal(["users.get"], plan!.Index.Operations.Keys);
+        Assert.NotEqual(ClientOf(every), ClientOf(plan));
+        Assert.DoesNotContain(warnings, d => d.Code == TisiliaCodes.EvidenceInvalid);
+
+        // a later run is on the output there is, which has the published operations only
+        var later = TypeScriptEvidence(plan, "users.get");
+        Assert.Equal(ClientOf(plan), ClientOf(WithEvidence(published, later).Plan));
+
+        // and with neither, nothing is qualified
+        var (none, errors) = WithEvidence(published, TypeScriptEvidence(plan, "users.get", _ => "sha256:" + new string('0', 64)));
+        Assert.Null(none);
+        Assert.Contains(errors, d => d.Code == TisiliaCodes.CoverageNotQualified && d.Severity == DiagnosticSeverity.Error);
+    }
+
+    /// <summary>The evidence of a run that compiled the generated TypeScript of <paramref name="plan"/> itself.</summary>
+    private string TypeScriptEvidence(Pipeline.Plan plan, string operationId, Func<Documents.GeneratedFile, string>? digest = null)
+    {
+        var artifacts = plan.Output.Manifest.Files.Select(f => new Artifact { Target = ArtifactTarget.Node, Path = "web/generated/" + f.Path, Digest = digest?.Invoke(f) ?? f.Digest }).ToList();
+        var (evidence, _) = ConformanceTests.SyntheticEvidence(plan.Index, Generator.Closure.ContractClosure.Compute(plan.Index, [operationId]), clientArtifacts: artifacts);
+        var path = Path.Combine(_root, "typescript-" + Guid.NewGuid().ToString("N") + ".evidence.json");
+        File.WriteAllText(path, evidence.ToJsonString(TisiliaJson.Options));
+        return path;
+    }
+
+    private static (Pipeline.Plan? Plan, IReadOnlyList<Diagnostic> Diagnostics) WithEvidence(string configPath, string evidencePath)
+    {
+        var bag = new DiagnosticBag { File = configPath };
+        return (Pipeline.BuildPlan(Pipeline.LoadConfig(configPath, bag)!, bag, [evidencePath], new HashSet<string> { "ci" }), bag.Items);
+    }
+
+    private static CoverageEntry UsersGet(Pipeline.Plan plan) => plan.Output.Manifest.Coverage.Single(c => c.OperationId == "users.get");
+
+    [Fact]
     public void Generation_warns_about_JavaScript_compiled_from_a_file_it_changed_or_removed()
     {
         // a bundler loads client.js before client.ts: JavaScript compiled from the previous output keeps the application on the

@@ -235,7 +235,11 @@ public sealed class SuiteBuilder
 
     /// <summary>The categories a closure requires (seed-independent): what a valid evidence must list in <c>requiredTests</c>.</summary>
     public static IReadOnlyList<string> RequiredCategories(ContractIndex index, ContractClosure closure)
-        => Build(index, closure, new SuiteOptions { Seed = 1, CasesPerCodec = 2, KeyCasesPerCodec = 1 }).RequiredTests;
+        => Smallest(index, closure).RequiredTests;
+
+    /// <summary>The smallest suite with every kind of case the closure requires.</summary>
+    internal static ConformanceSuite Smallest(ContractIndex index, ContractClosure closure)
+        => Build(index, closure, new SuiteOptions { Seed = 1, CasesPerCodec = 2, KeyCasesPerCodec = 1 });
 
     /// <summary>
     /// Generated values cannot anticipate the domain rules of module (paired/portable) codecs; inputs that the

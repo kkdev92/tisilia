@@ -73,10 +73,11 @@ public static partial class Commands
         var config = Pipeline.LoadConfig(configPath, bag);
         var evidencePaths = EvidencePaths(cli);
         var plan = config is null ? null : Pipeline.BuildPlan(config, bag, evidencePaths, TrustedIssuers(cli));
-        if (config is null || plan is null)
+        if (config is null || plan is null || bag.HasErrors)
         {
+            // with evidence that cannot be read there is a plan, but not the one to compare the output with: an error, as for generate
             Output.Report(bag, json, null);
-            return Task.FromResult(config is null ? ExitCodes.ConfigOrSchema : PlanFailureExit(bag));
+            return Task.FromResult(config is not null && plan is null ? PlanFailureExit(bag) : ExitCodes.ConfigOrSchema);
         }
 
         var differences = OwnedOutput.Check(config.OutputRoot, plan.Output);

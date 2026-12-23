@@ -17,8 +17,10 @@ public static partial class Commands
     /// <summary>
     /// <c>conformance --config file --project dir [--client dir] --allow-execute-adapters [--output evidence.json]</c>:
     /// builds and starts the application in runner mode and the generated client in the Node runner, executes the
-    /// standard suite and writes a <c>tisilia.conformance-evidence</c> record.
-    /// Exit 5 when the verdict is failed, 6 when a runner could not be started, 7 without the explicit permission.
+    /// standard suite and writes a <c>tisilia.conformance-evidence</c> record. Generated TypeScript that is not compiled is compiled
+    /// for the run, and the output gets no JavaScript.
+    /// Exit 5 when an operation of the run is not shown to conform, 6 when the client does not compile or a runner could not be started,
+    /// 7 without the explicit permission.
     /// </summary>
     public static async Task<int> ConformanceAsync(CommandLine cli, bool json)
     {
@@ -85,15 +87,8 @@ public static partial class Commands
             }
         }
 
-        var clientDir = Path.GetFullPath(cli.Option("client") ?? config.OutputRoot);
-        var clientIndex = Path.Combine(clientDir, "index.js");
-        var clientRegistry = Path.Combine(clientDir, "registry.js");
-        if (!File.Exists(clientIndex) || !File.Exists(clientRegistry))
-        {
-            bag.Error(TisiliaCodes.ConfigInvalid, "SV39", "/output", $"compiled generated client not found under {clientDir} (index.js/registry.js); run generate and tsc first");
-        }
-
-        if (bag.HasErrors)
+        var client = ConformanceClient.Find(cli.Option("client"), config, index.Document.SemanticHash, bag);
+        if (client is null || bag.HasErrors)
         {
             Output.Report(bag, json, null);
             return ExitCodes.SemanticOrUnsupported;
@@ -103,7 +98,23 @@ public static partial class Commands
         var timeout = TimeSpan.FromMilliseconds(config.Config.Limits.TimeoutMs);
         var suiteOptions = new SuiteOptions { Seed = seed, CasesPerCodec = cases, KeyCasesPerCodec = Math.Max(1, cases / 2) };
 
-        // 1. build the application (dotnet run would mix MSBuild output into the protocol stream)
+        // 1. the client, then the application (dotnet run would mix MSBuild output into the protocol stream)
+        using var scratch = new ScratchFolder("tisilia-conformance-");
+        string? typescript = null;
+        if (client.Sources is not null)
+        {
+            (typescript, var exitCode) = await client.CompileAsync(scratch.Path, config.Config.Target.TypescriptMinimumMajor, bag, log).ConfigureAwait(false);
+            if (typescript is null)
+            {
+                if (bag.HasErrors)
+                {
+                    Output.Report(bag, json, null);
+                }
+
+                return exitCode;
+            }
+        }
+
         string targetPath;
         if (!cli.Flag("no-build"))
         {
@@ -115,19 +126,18 @@ public static partial class Commands
             }
         }
 
-        var (targetExit, targetOutput) = await CaptureProcessAsync("dotnet", ["msbuild", project, "-getProperty:TargetPath", "-nologo"], projectDirectory).ConfigureAwait(false);
+        var (targetExit, targetOutput, targetError) = await CaptureProcessAsync("dotnet", ["msbuild", project, "-getProperty:TargetPath", "-nologo"], projectDirectory).ConfigureAwait(false);
         targetPath = targetOutput.Trim();
         if (targetExit != 0 || !File.Exists(targetPath))
         {
-            log.WriteLine($"could not resolve the application's TargetPath (exit {targetExit}): {targetOutput}");
+            log.WriteLine($"could not resolve the application's TargetPath (exit {targetExit}): {targetOutput}{targetError}");
             return ExitCodes.ExternalProcessFailed;
         }
 
         // 2. start both runners with a fresh session
         var sessionId = RunnerProtocol.NewSessionId();
-        var tempDir = Directory.CreateTempSubdirectory("tisilia-conformance-");
-        var dotnetEnvPath = Path.Combine(tempDir.FullName, "dotnet.env.json");
-        var nodeEnvPath = Path.Combine(tempDir.FullName, "node.env.json");
+        var dotnetEnvPath = Path.Combine(scratch.Path, "dotnet.env.json");
+        var nodeEnvPath = Path.Combine(scratch.Path, "node.env.json");
         var maxRecordBytes = config.Config.Limits.MaxBodyBytes;
         var dotnetLaunch = new RunnerLaunch("dotnet", "dotnet", [targetPath], projectDirectory, new Dictionary<string, string>
         {
@@ -137,20 +147,7 @@ public static partial class Commands
             ["ASPNETCORE_URLS"] = "http://127.0.0.1:0",
             ["DOTNET_CLI_UI_LANGUAGE"] = "en",
         });
-        // one line: node -e discards code that starts with a newline on Windows; bare specifiers resolve from the client directory (cwd)
-        var bootstrap = string.Join(" ",
-            "import { pathToFileURL } from \"node:url\";",
-            "const runner = await import(\"@kkdev92/tisilia-runtime/conformance/runner\");",
-            "const client = await import(pathToFileURL(process.env.TISILIA_RUNNER_CLIENT).href);",
-            "const registry = await import(pathToFileURL(process.env.TISILIA_RUNNER_REGISTRY).href);",
-            "await runner.runRunner({ registry: client.createRegistry(), moduleExport: registry.moduleExport, contractPath: process.env.TISILIA_RUNNER_CONTRACT, environmentPath: process.env.TISILIA_RUNNER_ENV });");
-        var nodeLaunch = new RunnerLaunch("node", "node", ["--input-type=module", "-e", bootstrap], clientDir, new Dictionary<string, string>
-        {
-            ["TISILIA_RUNNER_CLIENT"] = clientIndex,
-            ["TISILIA_RUNNER_REGISTRY"] = clientRegistry,
-            [RunnerProtocol.ContractVariable] = config.ContractPath,
-            [RunnerProtocol.EnvironmentFileVariable] = nodeEnvPath,
-        });
+        var nodeLaunch = client.Launch(scratch.Path, config.ContractPath, nodeEnvPath);
 
         log.WriteLine($"tisilia conformance: session {sessionId}, {closure.OperationIds.Count()} operation(s), seed {seed}");
         RunnerClient? dotnet = null;
@@ -195,7 +192,7 @@ public static partial class Commands
                 return ExitCodes.SemanticOrUnsupported;
             }
 
-            var matrix = BuildMatrix(dotnetEnv, nodeEnv, bag);
+            var matrix = BuildMatrix(dotnetEnv, nodeEnv, typescript, bag);
             if (matrix is null)
             {
                 Output.Report(bag, json, null);
@@ -226,7 +223,7 @@ public static partial class Commands
 
             suiteOptions = suiteOptions with { TimeZoneId = dotnetZone };
             log.WriteLine($"tisilia conformance: datetime-local-wire expectations computed for the runner's zone '{dotnetZone}'");
-            var applicationArtifacts = ReadArtifacts(dotnetEnv["applicationArtifacts"]).Concat(ClientArtifacts(clientDir, config.ConfigDirectory)).ToList();
+            var applicationArtifacts = ReadArtifacts(dotnetEnv["applicationArtifacts"]).Concat(client.Files).ToList();
             var runnerDigest = TisiliaHash.Sha256OfBytes(Jcs.Serialize(new JsonObject
             {
                 ["dotnet"] = dotnetEnv["runnerDigest"]?.GetValue<string>() ?? "",
@@ -288,6 +285,17 @@ public static partial class Commands
                 File.WriteAllText(reportPath, JsonSerializer.Serialize(report, TisiliaJson.IndentedOptions) + "\n");
             }
 
+            // 6. whether it qualifies the client: the verdict is about the files as the run read them, and generate looks at them again
+            SuiteFailures.Report(index, suite, results, bag);
+            var refusals = new DiagnosticBag();
+            var accepted = EvidenceValidator.Check(output, index, new HashSet<string>(StringComparer.Ordinal) { built.Evidence.IssuerId }, refusals, config.ConfigDirectory, config.OutputRoot);
+            if (built.Evidence.Verdict == Verdict.Passed)
+            {
+                // a client named with --client can be another one than generate looks at: of that one the verdict is all there is
+                bag.AddRange(cli.Option("client") is null ? refusals.Items.Select(refusal => refusal with { Severity = DiagnosticSeverity.Error }) : refusals.Items);
+            }
+
+            var coverage = EvidenceValidator.Coverage(index, [accepted]).Where(entry => suite.OperationIds.Contains(entry.OperationId, StringComparer.Ordinal)).ToList();
             var counts = built.Evidence.Counts;
             var summary = new
             {
@@ -299,10 +307,12 @@ public static partial class Commands
                 skipped = counts.Skipped,
                 requiredTests = suite.RequiredTests.Count,
                 closureDigest = built.Evidence.ClosureDigest,
+                client = new { folder = client.Directory, executed = client.Sources is null ? "compiled" : "typescript", typescript = matrix.Typescript },
+                operations = coverage,
                 failures = results.Where(r => r.Status != CaseStatus.Passed).Take(25).Select(r => r.Id + ": " + r.Message),
             };
-            Output.Report(bag, json, summary);
-            return built.Evidence.Verdict == Verdict.Passed ? ExitCodes.Success : ExitCodes.ConformanceFailed;
+            Output.Report(bag, json, summary, ConformanceText(built.Evidence, output, client, typescript, coverage));
+            return bag.HasErrors ? ExitCodes.ConformanceFailed : ExitCodes.Success;
         }
         finally
         {
@@ -315,23 +325,33 @@ public static partial class Commands
             {
                 await dotnet.DisposeAsync().ConfigureAwait(false);
             }
-
-            try
-            {
-                tempDir.Delete(recursive: true);
-            }
-            catch (IOException)
-            {
-            }
         }
     }
 
-    private static RuntimeMatrix? BuildMatrix(JsonObject dotnetEnv, JsonObject nodeEnv, DiagnosticBag bag)
+    /// <summary>The result for people: what agrees, what was executed, and what a run never observes. What failed is in the diagnostics.</summary>
+    private static string ConformanceText(ConformanceEvidence evidence, string path, ConformanceClient client, string? typescript, IReadOnlyList<CoverageEntry> coverage)
+    {
+        var withoutCodec = coverage.Where(entry => entry.ReasonCodes.Contains("codec-not-applicable", StringComparer.Ordinal)).Select(entry => entry.OperationId).ToList();
+        string[] lines =
+        [
+            evidence.Verdict == Verdict.Passed
+                ? $"the codecs of {coverage.Count - withoutCodec.Count} operation(s) agree with the server: {evidence.Counts.Passed} case(s) passed"
+                : $"the codecs do not agree with the server: {evidence.Counts.Failed} of {evidence.Counts.Passed + evidence.Counts.Failed} case(s) failed (--report <file> writes every case)",
+            .. withoutCodec.Count == 0 ? [] : new[] { "without a codec, so with nothing to observe here: " + string.Join(", ", withoutCodec) },
+            "not observed: HTTP (routes, parameter binding, binary transport, authentication, CORS)",
+            client.Sources is null ? $"executed: the compiled client in {client.Directory}" : $"executed: the generated TypeScript in {client.Directory}, compiled for this run by TypeScript {typescript}",
+            "evidence: " + path,
+        ];
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    /// <param name="compiledBy">The TypeScript that compiled the client in this run; otherwise the one the runner finds is taken for it.</param>
+    private static RuntimeMatrix? BuildMatrix(JsonObject dotnetEnv, JsonObject nodeEnv, string? compiledBy, DiagnosticBag bag)
     {
         var d = dotnetEnv["matrix"] as JsonObject;
         var n = nodeEnv["matrix"] as JsonObject;
         string? Get(JsonObject? o, string name) => o?[name]?.GetValue<string>();
-        var typescript = Get(n, "typescript");
+        var typescript = compiledBy ?? Get(n, "typescript");
         if (typescript is null)
         {
             bag.Error(TisiliaCodes.ConfigInvalid, "SV39", "/target", "the Node runner could not resolve the TypeScript version (typescript must be installed next to the generated client); the evidence matrix requires it");
@@ -428,21 +448,6 @@ public static partial class Commands
             : null;
     }
 
-    /// <summary>The compiled client files the Node runner executes (application artifacts are recorded, never hashed into the contract).</summary>
-    private static IEnumerable<Artifact> ClientArtifacts(string clientDir, string configDir)
-    {
-        foreach (var file in Directory.EnumerateFiles(clientDir, "*.js", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
-        {
-            var relative = Path.GetRelativePath(configDir, file).Replace('\\', '/');
-            if (relative.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
-            {
-                relative = Path.GetRelativePath(clientDir, file).Replace('\\', '/');
-            }
-
-            yield return new Artifact { Target = ArtifactTarget.Node, Path = relative, Digest = TisiliaHash.Sha256OfFile(file) };
-        }
-    }
-
     private static async Task<int> RunProcessAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory, TextWriter log)
     {
         var psi = new ProcessStartInfo(fileName) { UseShellExecute = false, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = ChildOutput.Bytes, StandardErrorEncoding = ChildOutput.Bytes };
@@ -466,7 +471,7 @@ public static partial class Commands
         return process.ExitCode;
     }
 
-    private static async Task<(int ExitCode, string Output)> CaptureProcessAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory)
+    internal static async Task<(int ExitCode, string Output, string Error)> CaptureProcessAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory)
     {
         var psi = new ProcessStartInfo(fileName) { UseShellExecute = false, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = ChildOutput.Bytes, StandardErrorEncoding = ChildOutput.Bytes };
         psi.Environment["MSBUILDDISABLENODEREUSE"] = "1";
@@ -479,6 +484,6 @@ public static partial class Commands
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync().ConfigureAwait(false);
-        return (process.ExitCode, ChildOutput.Text(await stdout.ConfigureAwait(false)) + ChildOutput.Text(await stderr.ConfigureAwait(false)));
+        return (process.ExitCode, ChildOutput.Text(await stdout.ConfigureAwait(false)), ChildOutput.Text(await stderr.ConfigureAwait(false)));
     }
 }
