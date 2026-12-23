@@ -1,5 +1,9 @@
 import { addImports, addPlugin, createResolver, defineNuxtModule } from "@nuxt/kit";
+import type { ClientOptions } from "@kkdev92/tisilia-runtime";
 import { defu } from "defu";
+
+type SemanticHashHeaderPolicy = NonNullable<ClientOptions["semanticHashHeaderPolicy"]>;
+const headerPolicies: readonly SemanticHashHeaderPolicy[] = ["if-present", "required", "required-on-success"];
 
 /**
  * Module options. Only `browser-safe-only` hydration and `sharedCache: false` exist; other
@@ -12,8 +16,10 @@ export interface ModuleOptions {
   serverBaseUrl?: string;
   /** Incoming request headers forwarded to the API during SSR; credentials go through the credential provider. */
   forwardHeaders?: string[];
-  /** Response header carrying the server's semantic hash for the opt-in contract guard. */
+  /** Response header carrying the server's semantic hash: naming it turns the contract guard on for every call. */
   semanticHashHeader?: string;
+  /** What the guard makes of a response without the header: `if-present` (the default) accepts it, the others fail the call. */
+  semanticHashHeaderPolicy?: SemanticHashHeaderPolicy;
   hydration?: "browser-safe-only";
   sharedCache?: false;
 }
@@ -25,6 +31,7 @@ export interface ModuleOptions {
 export type PublicTisiliaRuntimeConfig = {
   baseUrl: string;
   semanticHashHeader: string;
+  semanticHashHeaderPolicy: SemanticHashHeaderPolicy;
 };
 
 export type PrivateTisiliaRuntimeConfig = {
@@ -52,8 +59,16 @@ export default defineNuxtModule<ModuleOptions>({
     if (options.sharedCache !== false) {
       throw new Error("@kkdev92/tisilia-nuxt: sharedCache must be false; shared caching of payloads is not a supported policy");
     }
+    const semanticHashHeaderPolicy = options.semanticHashHeaderPolicy ?? "if-present";
+    if (!headerPolicies.includes(semanticHashHeaderPolicy)) {
+      throw new Error(`@kkdev92/tisilia-nuxt: semanticHashHeaderPolicy must be one of ${headerPolicies.map((p) => `'${p}'`).join(", ")}`);
+    }
     const resolver = createResolver(import.meta.url);
-    const publicConfig: PublicTisiliaRuntimeConfig = { baseUrl: options.baseUrl ?? "", semanticHashHeader: options.semanticHashHeader ?? "" };
+    const publicConfig: PublicTisiliaRuntimeConfig = {
+      baseUrl: options.baseUrl ?? "",
+      semanticHashHeader: options.semanticHashHeader ?? "",
+      semanticHashHeaderPolicy,
+    };
     const privateConfig: PrivateTisiliaRuntimeConfig = { serverBaseUrl: options.serverBaseUrl ?? "", forwardHeaders: (options.forwardHeaders ?? []).map((h) => h.toLowerCase()), identityKey: "" };
     nuxt.options.runtimeConfig.public["tisilia"] = defu(nuxt.options.runtimeConfig.public["tisilia"] as Partial<PublicTisiliaRuntimeConfig> | undefined, publicConfig);
     nuxt.options.runtimeConfig["tisilia"] = defu(nuxt.options.runtimeConfig["tisilia"] as Partial<PrivateTisiliaRuntimeConfig> | undefined, privateConfig);

@@ -144,7 +144,14 @@ try {
       assert.equal(cors.headers.get("access-control-allow-origin"), browserOrigin.includes("4179") ? browserOrigin : null);
     }
   }
-  for (const [name, ops, client] of [["generated", operations, generated.createAdoptionApiClient({ baseUrl })], ["interpreter", interpreted.operations, undefined]]) {
+  // A generated client knows its contract, so naming the header turns the guard on: every generated call below passes it against the
+  // hash the running application computes for itself, and a response that names another contract is refused.
+  const guard = { baseUrl, semanticHashHeader: "x-tisilia-contract", semanticHashHeaderPolicy: "required" };
+  const otherContract = async (...request) => { const seen = await fetch(...request); const headers = new Headers(seen.headers); headers.set("x-tisilia-contract", "sha256:" + "0".repeat(64)); return new Response(seen.body, { status: seen.status, headers }); };
+  const refused = await generated.createAdoptionApiClient({ ...guard, transport: { fetch: otherContract } }).fileGet();
+  assert.equal(refused.kind, "contract-mismatch");
+  assert.equal(refused.expectedSemanticHash, document.semanticHash);
+  for (const [name, ops, client] of [["generated", operations, generated.createAdoptionApiClient(guard)], ["interpreter", interpreted.operations, undefined]]) {
     report.runs.push({ host: "Node", surface: name, cases: await runHttpCases(runtime, ops, client, baseUrl) });
   }
   for (const [mode, expected] of [["valid", 0], ["diagnostics", 3], ["excluded", 6], ["provider-failure", 6], ["startup-failure", 6], ["preserve", 0]]) {

@@ -6,8 +6,9 @@ import type { NuxtConfig, PublicRuntimeConfig, RuntimeConfig } from "@nuxt/schem
 import "../src/module.js";
 
 export const partialConfig: NuxtConfig = {
+  tisilia: { semanticHashHeader: "x-tisilia-contract", semanticHashHeaderPolicy: "required-on-success" },
   runtimeConfig: {
-    public: { tisilia: { baseUrl: "http://127.0.0.1:5000" } },
+    public: { tisilia: { baseUrl: "http://127.0.0.1:5000", semanticHashHeaderPolicy: "required" } },
     tisilia: { serverBaseUrl: "http://api.internal" },
   },
 };

@@ -7,7 +7,6 @@ namespace Tisilia.AspNetCore.Export;
 public sealed partial class TisiliaContractExporter
 {
     private readonly Dictionary<string, ExportResult> _groups = new(StringComparer.Ordinal);
-    private Dictionary<string, string>? _groupHashes;
 
     /// <summary>Exports one registered group with its own API id, profiles and reachable types.</summary>
     public ExportResult ExportGroup(string group)
@@ -22,24 +21,15 @@ public sealed partial class TisiliaContractExporter
         }
     }
 
-    internal string? GroupHash(string operationId)
+    /// <summary>
+    /// An export of which only the semantic hash and the operations are used, of one group or of every operation (null). It reads no
+    /// module file, so its artifact digests are not the files', and it is not kept.
+    /// </summary>
+    internal ExportResult ExportForHash(string? group)
     {
         lock (_gate)
         {
-            if (_groupHashes is null)
-            {
-                var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
-                foreach (var group in options.Value.ContractGroups.Keys)
-                {
-                    var result = ExportGroup(group);
-                    if (result.Index is not null && result.Root?["semanticHash"]?.GetValue<string>() is { } hash)
-                    {
-                        foreach (var id in result.Index.Operations.Keys) { hashes.Add(id, hash); }
-                    }
-                }
-                _groupHashes = hashes;
-            }
-            return _groupHashes.GetValueOrDefault(operationId);
+            return ExportCore(group: group, readModuleFiles: false);
         }
     }
 

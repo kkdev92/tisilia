@@ -68,6 +68,11 @@ public sealed class TisiliaOptions
     /// <summary>Name of the response header carrying the semantic hash when <see cref="EmitSemanticHashHeader"/> is enabled (opt-in).</summary>
     public string SemanticHashHeader { get; set; } = "x-tisilia-contract";
 
+    /// <summary>
+    /// Sends the semantic hash of the default export with every response of an operation, for the contract guard of the clients. It is
+    /// computed once, when the application has started, and reads no module file. When the contract cannot be exported, as in an
+    /// application published trimmed or with Native AOT, the responses carry no header and the log says why.
+    /// </summary>
     public bool EmitSemanticHashHeader { get; set; }
 
     /// <summary>Maps ApiExplorer group names to distinct API ids. When configured, every selected operation must belong to one group.</summary>

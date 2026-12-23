@@ -52,12 +52,11 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         {
             _cached = null;
             _groups.Clear();
-            _groupHashes = null;
             return Export();
         }
     }
 
-    private ExportResult ExportCore(IReadOnlySet<string>? selection = null, string? group = null)
+    private ExportResult ExportCore(IReadOnlySet<string>? selection = null, string? group = null, bool readModuleFiles = true)
     {
         var bag = new DiagnosticBag();
         var opts = options.Value;
@@ -79,6 +78,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         var profiles = new Dictionary<JsonSerializerOptions, ProfileContext>(ReferenceEqualityComparer.Instance);
         var mappers = new Dictionary<string, ClrTypeMapper>(StringComparer.Ordinal);
         var adapters = new Conformance.RunnerAdapterTable();
+        var files = new ModuleFiles(bag, readModuleFiles);
         var documentation = new ApiDocumentation();
         var xml = new XmlTypeMapper(builder, opts);
         var problemDetails = services.GetService<Microsoft.AspNetCore.Http.IProblemDetailsService>() is not null;
@@ -93,13 +93,13 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 return existing;
             }
 
-            var ctx = ProfileContext.Create(builder, builder.ApiId + ".profile." + suffix, source, opts.Resolvers, bag);
+            var ctx = ProfileContext.Create(builder, builder.ApiId + ".profile." + suffix, source, opts.Resolvers, bag, files);
             profiles[source] = ctx;
             // models are named by CLR type and direction: options that describe types otherwise than the minimal API's (MVC with its own
             // naming policy, converters …) or an endpoint's own options get their own model scope, so neither profile's description
             // replaces the other's
             var ownScope = suffix.StartsWith("endpoint.", StringComparison.Ordinal) || !ReferenceEquals(source, minimalJson) && !ProfileContext.DescribeTypesAlike(source, minimalJson);
-            mappers[ctx.Profile.Id] = new ClrTypeMapper(builder, ctx, opts, bag, adapters, ownScope ? ctx.Profile.Id : builder.ApiId);
+            mappers[ctx.Profile.Id] = new ClrTypeMapper(builder, ctx, opts, bag, adapters, ownScope ? ctx.Profile.Id : builder.ApiId) { Files = files };
             return ctx;
         }
 
@@ -225,7 +225,11 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         }
 
         var root = builder.BuildJson();
-        ReportUnstableArtifacts(root, bag);
+        if (readModuleFiles)
+        {
+            ReportUnstableArtifacts(root, bag);
+        }
+
         var text = root.ToJsonString(TisiliaJson.IndentedOptions) + "\n";
         // The exporter validates its own output: a contract that fails semantic validation is never written (fail closed).
         var loaded = ContractLoader.Load(text, bag);

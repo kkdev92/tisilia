@@ -3,7 +3,7 @@ import type { ClientOptions, OperationDescriptor } from "@kkdev92/tisilia-runtim
 import { decodeIdentityKey, noForwardedHeaders, operationHeaders, partitionForwardedHeaders, type ForwardedHeaders } from "../core.js";
 
 interface TisiliaRuntimeConfigView {
-  public: { tisilia?: { baseUrl?: string; semanticHashHeader?: string } };
+  public: { tisilia?: { baseUrl?: string; semanticHashHeader?: string; semanticHashHeaderPolicy?: ClientOptions["semanticHashHeaderPolicy"] } };
   tisilia?: { serverBaseUrl?: string; forwardHeaders?: string[]; identityKey?: string };
 }
 
@@ -14,6 +14,7 @@ export interface TisiliaRequestScope {
   /** Allowlisted incoming headers (SSR only), split into credentials and other headers. */
   readonly forwarded: ForwardedHeaders;
   readonly semanticHashHeader: string | undefined;
+  readonly semanticHashHeaderPolicy: ClientOptions["semanticHashHeaderPolicy"];
   /** Server-only HMAC key for request identities of requests that carry forwarded credentials. */
   readonly identityKey: Uint8Array | undefined;
 }
@@ -50,6 +51,7 @@ export function useTisiliaRequestScope(): TisiliaRequestScope {
     server,
     forwarded,
     semanticHashHeader: header.length > 0 ? header : undefined,
+    semanticHashHeaderPolicy: config.public.tisilia?.semanticHashHeaderPolicy,
     identityKey: server ? serverIdentityKey(config.tisilia?.identityKey) : undefined,
   };
 }
@@ -64,6 +66,7 @@ export function clientOptionsFor(scope: TisiliaRequestScope, operation: Operatio
     ...(headers.length > 0 ? { headers } : {}),
     ...(credentials.length > 0 ? { credentialProvider: () => credentials } : {}),
     ...(scope.semanticHashHeader !== undefined ? { semanticHashHeader: scope.semanticHashHeader } : {}),
+    ...(scope.semanticHashHeaderPolicy !== undefined ? { semanticHashHeaderPolicy: scope.semanticHashHeaderPolicy } : {}),
     ...overrides,
   };
 }

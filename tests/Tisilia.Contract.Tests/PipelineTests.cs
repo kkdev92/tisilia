@@ -214,8 +214,8 @@ public sealed class PipelineTests : IDisposable
         Assert.NotNull(plan);
         Assert.Empty(bag.Items);
         var client = ClientOf(plan);
-        // a call's overrides replace the client's options, and its limits merge with the client's entry by entry
-        Assert.Contains("limits: { ...options.limits, ...overrides?.limits } });", client, StringComparison.Ordinal);
+        // the client guards its own contract; a call's overrides replace the client's options, and its limits merge with the client's entry by entry
+        Assert.Contains("({ expectedSemanticHash: semanticHash, ...options, ...overrides, limits: { ...options.limits, ...overrides?.limits } });", client, StringComparison.Ordinal);
         Assert.Contains("execute(operations.usersGetOperation, args, merged(overrides))", client, StringComparison.Ordinal);
         Assert.DoesNotContain("configuredLimits", client, StringComparison.Ordinal);
     }
