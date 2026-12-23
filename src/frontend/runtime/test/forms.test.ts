@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { execute, prepareRequest, type OperationDescriptor } from "../src/http/client.js";
-import type { FormFieldDescriptor } from "../src/http/forms.js";
+import { encodeFormRequest, type FormFieldDescriptor } from "../src/http/forms.js";
 import { decimalFromString } from "../src/primitives/decimal.js";
 import { parseDateOnly, parseDateTime, parseDuration } from "../src/primitives/datetime.js";
 
 const operation: OperationDescriptor = {
   id: "form", method: "POST", route: "/form", parameters: [], requestExecution: "browser-allowed", requestHeaderAllowlist: [],
-  requestBody: { kind: "form", mediaType: "multipart/form-data", presence: "required", get: a => (a as { body: unknown }).body, fields: [
+  requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "multipart/form-data", presence: "required", get: a => (a as { body: unknown }).body, fields: [
     { name: "id", kind: "value", scalar: "int64", repeated: false, presence: "required" },
     { name: "tags", kind: "value", scalar: "string", repeated: true, presence: "optional" },
     { name: "files", kind: "file", repeated: true, presence: "optional" },
@@ -16,7 +16,7 @@ const operation: OperationDescriptor = {
 const base = { baseUrl: "http://api.test" };
 
 describe("encoded forms", () => {
-  const grouped: OperationDescriptor = { ...operation, requestBody: { kind: "form", mediaType: "multipart/form-data", presence: "required", get: a => a, fields: [
+  const grouped: OperationDescriptor = { ...operation, requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "multipart/form-data", presence: "required", get: a => a, fields: [
     { name: "Items", kind: "object", presence: "required", repeated: true, indexed: true, fields: [
       { name: "Id", kind: "value", scalar: "int64", repeated: false, presence: "optional" },
       { name: "Tags", kind: "value", scalar: "string", repeated: true, indexed: true, presence: "optional" },
@@ -56,29 +56,29 @@ describe("encoded forms", () => {
     expect(credentialProvider).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
   });
   it("rejects overlapping wire names in directly supplied descriptors", () => {
-    const op: OperationDescriptor = { ...grouped, requestBody: { kind: "form", mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [
+    const op: OperationDescriptor = { ...grouped, requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [
       ...(grouped.requestBody!.kind === "form" ? grouped.requestBody!.fields : []),
       { name: "items[0].id", kind: "value", scalar: "int64", repeated: false, presence: "optional" },
     ] } };
     expect(() => prepareRequest(op, { Items: [{ Id: 1n }], "items[0].id": 2n }, base)).toThrow("overlapping");
   });
   it("writes root scalar and complex collections without the argument name prefix", () => {
-    const op: OperationDescriptor = { ...grouped, requestBody: { kind: "form", mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [
+    const op: OperationDescriptor = { ...grouped, requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [
       { name: "values", kind: "value", scalar: "int64", repeated: true, indexed: true, wireName: "", presence: "required" },
     ] } };
     expect([...new URLSearchParams(prepareRequest(op, { values: [1n, 9007199254740993n] }, base).bodyText)]).toEqual([["[0]", "1"], ["[1]", "9007199254740993"]]);
-    const complex: OperationDescriptor = { ...grouped, requestBody: { ...grouped.requestBody!, kind: "form", mediaType: "application/x-www-form-urlencoded", fields: grouped.requestBody!.kind === "form" ? grouped.requestBody!.fields.map(f => ({ ...f, wireName: "" as const })) : [] } };
+    const complex: OperationDescriptor = { ...grouped, requestBody: { ...grouped.requestBody!, kind: "form", encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", fields: grouped.requestBody!.kind === "form" ? grouped.requestBody!.fields.map(f => ({ ...f, wireName: "" as const })) : [] } };
     expect([...new URLSearchParams(prepareRequest(complex, { Items: [{ Id: 1n }, { Id: 2n }] }, base).bodyText)]).toEqual([["[0].Id", "1"], ["[1].Id", "2"]]);
   });
   it("encodes indexed fields and refuses an empty collection that would disappear on the wire", async () => {
-    const op: OperationDescriptor = { ...operation, requestBody: { kind: "form", mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [{ name: "Details.Tags", kind: "value", scalar: "string", presence: "optional", repeated: true, indexed: true }] } };
+    const op: OperationDescriptor = { ...operation, requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [{ name: "Details.Tags", kind: "value", scalar: "string", presence: "optional", repeated: true, indexed: true }] } };
     const prepared = prepareRequest(op, { "Details.Tags": ["日本", "two"] }, base);
     expect([...new URLSearchParams(prepared.bodyText)]).toEqual([["Details.Tags[0]", "日本"], ["Details.Tags[1]", "two"]]);
     expect(() => prepareRequest(op, { "Details.Tags": [] }, base)).toThrow("at least one");
     expect(prepareRequest(op, {}, base).bodyText).toBe("");
   });
   it("matches .NET blank-to-null semantics, including NEL and excluding BOM", () => {
-    const op: OperationDescriptor = { ...operation, requestBody: { kind: "form", mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [{ name: "value", kind: "value", scalar: "string", presence: "required", repeated: false, rejectBlank: true }] } };
+    const op: OperationDescriptor = { ...operation, requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [{ name: "value", kind: "value", scalar: "string", presence: "required", repeated: false, rejectBlank: true }] } };
     for (const value of ["", "\u0085", "\t\n ", "\u3000"]) { expect(() => prepareRequest(op, { value }, base)).toThrow("blank"); }
     expect(prepareRequest(op, { value: "\ufeff" }, base).bodyText).toBe("value=%EF%BB%BF");
   });
@@ -96,7 +96,7 @@ describe("encoded forms", () => {
   });
 
   it("writes urlencoded fields with exact Unicode, reserved characters and repetitions", () => {
-    const op = { ...operation, requestBody: { ...operation.requestBody!, kind: "form" as const, mediaType: "application/x-www-form-urlencoded", fields: operation.requestBody!.kind === "form" ? operation.requestBody!.fields.slice(0, 2) : [] } };
+    const op = { ...operation, requestBody: { ...operation.requestBody!, kind: "form" as const, encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", fields: operation.requestBody!.kind === "form" ? operation.requestBody!.fields.slice(0, 2) : [] } };
     const prepared = prepareRequest(op, { body: { id: 9007199254740993n, tags: ["a +&=", "日本😀", ""] } }, base);
     expect([...new URLSearchParams(prepared.bodyText)]).toEqual([["id", "9007199254740993"], ["tags", "a +&="], ["tags", "日本😀"], ["tags", ""]]);
   });
@@ -106,7 +106,7 @@ describe("encoded forms", () => {
       ["dec", "decimal"], ["decWhole", "decimal"], ["decZero", "decimal"], ["dbl", "float64"], ["dblBig", "float64"], ["dblTiny", "float64"], ["dblMax", "float64"],
       ["f32", "float32"], ["negative", "int32"], ["day", "date-only"], ["when", "datetime"], ["span", "duration"],
     ] as const).map(([name, scalar]) => ({ name, kind: "value" as const, scalar, repeated: false, requestCulture: true, presence: "required" as const }));
-    const form = (requestCulture: boolean): OperationDescriptor => ({ ...operation, requestBody: { kind: "form", mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a,
+    const form = (requestCulture: boolean): OperationDescriptor => ({ ...operation, requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a,
       fields: fields.map(f => ({ ...f, requestCulture })) } });
     const args = {
       dec: decimalFromString("-1.50"), decWhole: decimalFromString("100"), decZero: decimalFromString("0.00"), dbl: 1.5, dblBig: 1e21, dblTiny: 1.5e-7, dblMax: Number.MAX_VALUE,
@@ -122,7 +122,7 @@ describe("encoded forms", () => {
   });
 
   it.each(["application/x-www-form-urlencoded", "multipart/form-data"])("writes dictionary entries as name[key] and a root dictionary as [key]: %s", async mediaType => {
-    const op = (fields: FormFieldDescriptor[]): OperationDescriptor => ({ ...operation, requestBody: { kind: "form", mediaType, presence: "required", get: a => a, fields } });
+    const op = (fields: FormFieldDescriptor[]): OperationDescriptor => ({ ...operation, requestBody: { kind: "form", encode: encodeFormRequest, mediaType, presence: "required", get: a => a, fields } });
     const model = op([
       { name: "Labels", kind: "map", key: "string", scalar: "string", repeated: false, presence: "optional" },
       { name: "Counts", kind: "map", key: "int64", scalar: "int64", repeated: false, presence: "optional" },
@@ -146,7 +146,7 @@ describe("encoded forms", () => {
   });
 
   it.each(["application/x-www-form-urlencoded", "multipart/form-data"])("writes member names with path or index delimiters as exactly those keys: %s", async mediaType => {
-    const op: OperationDescriptor = { ...operation, requestBody: { kind: "form", mediaType, presence: "required", get: a => a, fields: [
+    const op: OperationDescriptor = { ...operation, requestBody: { kind: "form", encode: encodeFormRequest, mediaType, presence: "required", get: a => a, fields: [
       { name: "a.b", kind: "value", scalar: "string", repeated: false, presence: "optional" },
       { name: "x[y]", kind: "value", scalar: "string", repeated: false, presence: "optional" },
       { name: "p]q", kind: "value", scalar: "string", repeated: false, presence: "optional" },

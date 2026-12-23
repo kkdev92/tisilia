@@ -601,10 +601,10 @@ function depthOf(element: XmlElement): number {
  * The XML document of a request body: the value's content in the root element. The server reads elements nested `maxDepth` levels
  * deep at most (the root is level 1); a deeper document is reported here instead of being sent.
  */
-export function writeXmlBody(codec: Codec<unknown>, root: XmlRoot, value: unknown, ctx: CodecContext, maxDepth: number): { readonly text: string; readonly depth: number } {
+export function writeXmlBody(codec: CodecRef<unknown>, root: XmlRoot, value: unknown, ctx: CodecContext, maxDepth: number): { readonly text: string; readonly depth: number } {
   const xml = resolve(codec);
   if (xml.writeXml === undefined) {
-    throw new CodecError("unsupported", ctx.path, `codec '${codec.id}' has no request capability`, codec.id);
+    throw new CodecError("unsupported", ctx.path, `codec '${xml.id}' has no request capability`, xml.id);
   }
   const element = elementOf(root.name, root.ns ?? "", xml.writeXml(value, ctx));
   const depth = depthOf(element);
@@ -615,17 +615,17 @@ export function writeXmlBody(codec: Codec<unknown>, root: XmlRoot, value: unknow
 }
 
 /** The value of a response body's root element; `xsi:nil="true"` on the root is null. */
-export function readXmlBody(codec: Codec<unknown>, root: XmlRoot, element: XmlElement, nullable: boolean, ctx: CodecContext): unknown {
+export function readXmlBody(codec: CodecRef<unknown>, root: XmlRoot, element: XmlElement, nullable: boolean, ctx: CodecContext): unknown {
   const xml = resolve(codec);
   if (xml.readXml === undefined) {
-    throw new CodecError("unsupported", ctx.path, `codec '${codec.id}' has no response capability`, codec.id);
+    throw new CodecError("unsupported", ctx.path, `codec '${xml.id}' has no response capability`, xml.id);
   }
   if (element.local !== root.name || element.ns !== (root.ns ?? "")) {
-    throw new CodecError("type-mismatch", ctx.path, `the root element is '${element.local}'${element.ns === "" ? "" : ` in '${element.ns}'`}, not '${root.name}'${root.ns === undefined ? "" : ` in '${root.ns}'`}`, codec.id);
+    throw new CodecError("type-mismatch", ctx.path, `the root element is '${element.local}'${element.ns === "" ? "" : ` in '${element.ns}'`}, not '${root.name}'${root.ns === undefined ? "" : ` in '${root.ns}'`}`, xml.id);
   }
   if (isNil(element, ctx.path)) {
     if (!nullable) {
-      throw new CodecError("null-not-allowed", ctx.path, "the server wrote a null body that the contract does not allow", codec.id);
+      throw new CodecError("null-not-allowed", ctx.path, "the server wrote a null body that the contract does not allow", xml.id);
     }
     return null;
   }

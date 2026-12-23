@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHydrationEnvelope, prepareRequest, scalarCodec, webNumbers, xmlElementCodec, xmlTextCodec, type OperationDescriptor, type PreparedRequest, type RawOutcome } from "@kkdev92/tisilia-runtime";
+import { createHydrationEnvelope, encodeFormRequest, encodeXmlRequest, prepareRequest, scalarCodec, webNumbers, xmlElementCodec, xmlTextCodec, type OperationDescriptor, type PreparedRequest, type RawOutcome } from "@kkdev92/tisilia-runtime";
 import { asyncDataKeyOf, decodeIdentityKey, envelopeMatchesScope, hiddenGuardHeader, hydrate, identityOf, identityRecordOf, operationHeaders, partitionForwardedHeaders } from "../src/runtime/core.js";
 
 const semanticHash = "sha256:" + "a".repeat(64);
@@ -38,7 +38,7 @@ it("binds raw upload identities to exact bytes and distinguishes empty from omit
 it("identifies an XML body by the document it sends", async () => {
   const name = xmlTextCodec({ id: "std.string.xml-string", typeId: "std.string", scalar: "string", grammar: "xml-string" });
   const item = xmlElementCodec({ id: "item", typeId: "item", attributes: [], elements: [{ property: "Name", name: "Name", codec: name, presence: "optional", wirePresence: "optional", nullable: false }], request: true, response: false });
-  const post: OperationDescriptor = { ...operation, method: "POST", requestBody: { kind: "xml", mediaType: "application/xml", codec: item, root: { name: "Item" }, presence: "required", maxDepth: 32, get: args => (args as { body: unknown }).body } };
+  const post: OperationDescriptor = { ...operation, method: "POST", requestBody: { kind: "xml", encode: encodeXmlRequest, mediaType: "application/xml", codec: item, root: { name: "Item" }, presence: "required", maxDepth: 32, get: args => (args as { body: unknown }).body } };
   const record = (value: string) => identityRecordOf(post, prepareRequest(post, { body: { Name: value } }, options), semanticHash, "scope");
   expect(record("a").bodyKind).toBe("binary");
   expect(new TextDecoder().decode(Uint8Array.from(atob(record("a").bodyText), c => c.charCodeAt(0)))).toBe("<Item><Name>a</Name></Item>");
@@ -68,7 +68,7 @@ describe("header forwarding", () => {
 
 describe("request identity", () => {
   it("identifies deterministic multipart bytes and distinguishes changed file content", () => {
-    const form: OperationDescriptor = { ...operation, method: "POST", requestBody: { kind: "form", mediaType: "multipart/form-data", presence: "required", get: a => a, fields: [{ name: "file", kind: "file", presence: "required", repeated: false }] } };
+    const form: OperationDescriptor = { ...operation, method: "POST", requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "multipart/form-data", presence: "required", get: a => a, fields: [{ name: "file", kind: "file", presence: "required", repeated: false }] } };
     const record = (byte: number) => identityRecordOf(form, prepareRequest(form, { file: { fileName: "file.bin", bytes: new Uint8Array([byte]) } }, options), semanticHash, "scope");
     expect(record(0)).toEqual(record(0)); expect(record(0).bodyKind).toBe("binary");
     expect(asyncDataKeyOf(record(0))).not.toBe(asyncDataKeyOf(record(255)));

@@ -27,6 +27,15 @@ export function lastEventIdHeader(id: string, bytesAsTheyAre: boolean): { readon
   return { value: Array.from(bytes, byte => String.fromCharCode(byte)).join("") };
 }
 
+/** Reads the events of a complete response body: the `decode` of its descriptor. `decode` reads the data of one event. */
+export function decodeEventsResponse(bytes: Uint8Array, decode: (event: ServerSentEvent<string>) => ServerSentEvent<unknown>): readonly ServerSentEvent<unknown>[] {
+  const parser = new SseParser();
+  const events: ServerSentEvent<unknown>[] = [];
+  for (const event of parser.push(bytes)) { events.push(decode(event)); }
+  parser.finish();
+  return events;
+}
+
 /** Incremental line parser; completed events are yielded before later input is inspected. */
 export class SseParser {
   private readonly decoder = new TextDecoder("utf-8", { fatal: true });

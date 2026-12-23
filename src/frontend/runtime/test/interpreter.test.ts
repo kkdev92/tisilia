@@ -1,12 +1,16 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { createContractRegistry, type ContractDocument } from "../src/contract/interpreter.js";
+import { createContractRegistry, type ContractDocument, type ContractRequestBody, type ContractResponseBody } from "../src/contract/interpreter.js";
 import { createCodecContext, type CodecContext } from "../src/codec/abi.js";
 import { parseJson } from "../src/json/parser.js";
 import { writeJson } from "../src/json/writer.js";
 import { formatDecimal, type Decimal } from "../src/primitives/decimal.js";
 import { prepareRequest } from "../src/http/client.js";
+import { decodeFileResponse } from "../src/http/filename.js";
+import { encodeFormRequest } from "../src/http/forms.js";
+import { decodeEventsResponse } from "../src/http/sse.js";
+import { decodeXmlResponse, encodeXmlRequest } from "../src/http/xmlBody.js";
 import { guid } from "../src/primitives/text.js";
 import { int64 } from "../src/primitives/integers.js";
 import * as money from "../../../../tests/fixtures/modules/demo.money/money.js";
@@ -36,6 +40,18 @@ describe("contract interpreter (the same registry/codecs as the generated client
       expect(prepareRequest(op, args, { baseUrl: "http://api.test" }).queryEntries).toEqual([]);
       expect(prepareRequest(op, { ...args, [name]: 2 }, { baseUrl: "http://api.test" }).queryEntries).toEqual([{ name, value: "2" }]);
     }
+  });
+
+  const text = { typeId: "std.string", codecId: "std.string", semanticNullable: false };
+  it.each<[string, ContractRequestBody, unknown, ContractResponseBody, unknown]>([
+    ["a form and a file", { kind: "form", mediaType: "multipart/form-data", presence: "required", fields: [] }, encodeFormRequest, { kind: "binary", mediaType: "application/pdf" }, decodeFileResponse],
+    ["XML documents", { kind: "xml", mediaType: "application/xml", root: { name: "a" }, use: text, presence: "required", maxDepth: 32 }, encodeXmlRequest, { kind: "xml", mediaType: "application/xml", root: { name: "a" }, use: text }, decodeXmlResponse],
+    ["events", { kind: "none" }, undefined, { kind: "sse", mediaType: "text/event-stream", dataFormat: "text", use: text }, decodeEventsResponse],
+  ])("names the functions for %s, as a generated client does", (_, requestBody, encode, body, decode) => {
+    const operations = document.operations.map(o => o.id !== "users.put" ? o : { ...o, requestBody, responses: [{ ...o.responses[0]!, body }] });
+    const operation = createContractRegistry({ ...document, operations }, { modules }).operations.get("users.put")!;
+    expect(operation.requestBody).toEqual(encode === undefined ? undefined : expect.objectContaining({ kind: requestBody.kind, encode }));
+    expect(operation.responses[0]!.body).toMatchObject({ kind: body.kind, decode });
   });
 
   it("decodes the example contract's response wire with precise int64, decimal scale and 100 ns ticks", () => {

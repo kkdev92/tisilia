@@ -4,6 +4,8 @@ import type { ScalarName } from "../codec/scalars.js";
 import { ordinalUpper } from "../primitives/ordinalCasing.js";
 import { sha256 } from "../sha256.js";
 import { formatScalarForBinding, formatScalarForRequestCulture } from "./binders.js";
+import { RequestLimitError, type EncodedRequestBody } from "./bodies.js";
+import type { FormRequestBodyDescriptor } from "./client.js";
 import { encodeQueryComponent } from "./url.js";
 import { parseMediaType } from "./mediaType.js";
 
@@ -32,9 +34,7 @@ export interface FormFieldDescriptor {
   readonly presence: "required" | "optional";
 }
 
-export class FormLimitError extends CodecError {
-  constructor() { super("limit", "/body", "encoded form exceeds maxBodyBytes"); }
-}
+const tooLarge = (): RequestLimitError => new RequestLimitError("maxBodyBytes", "/body", "encoded form exceeds maxBodyBytes");
 
 function safeName(value: unknown, path: string, file: boolean): string {
   if (typeof value !== "string" || value.length === 0 || /[\x00-\x1f\x7f"\\]/.test(value) || (file && value.includes("/"))) {
@@ -44,15 +44,16 @@ function safeName(value: unknown, path: string, file: boolean): string {
   return value;
 }
 
-export function encodeForm(fields: readonly FormFieldDescriptor[], mediaType: string, raw: unknown, context: CodecContext): { bytes: Uint8Array; contentType: string; text?: string } {
+/** Writes a form: the `encode` of its descriptor. */
+export function encodeFormRequest({ fields, mediaType }: Pick<FormRequestBodyDescriptor, "fields" | "mediaType">, raw: unknown, context: CodecContext): EncodedRequestBody {
   const encoder = new TextEncoder();
   const multipart = mediaType === "multipart/form-data";
   const parts: { headers: string; bytes: Uint8Array }[] = [];
   const pairs: string[] = [];
   let size = 0;
-  const reserve = (length: number): void => { size += length; if (size > context.limits.maxBodyBytes) { throw new FormLimitError(); } };
+  const reserve = (length: number): void => { size += length; if (size > context.limits.maxBodyBytes) { throw tooLarge(); } };
   const textBytes = (text: string): Uint8Array => {
-    if (text.length > context.limits.maxBodyBytes) { throw new FormLimitError(); }
+    if (text.length > context.limits.maxBodyBytes) { throw tooLarge(); }
     const bytes = encoder.encode(text); reserve(bytes.byteLength); return bytes;
   };
   let emitted = 0;
@@ -139,7 +140,7 @@ export function encodeForm(fields: readonly FormFieldDescriptor[], mediaType: st
             : (field.requestCulture === true ? formatScalarForRequestCulture : formatScalarForBinding)(field.scalar!, item, itemContext.path);
           // binder text is never empty, as for parameters: ASP.NET Core skips an empty item of an optional array element type
           if (field.format !== undefined && text.length === 0) { throw new CodecError("grammar", itemContext.path, "this form value cannot be empty"); }
-          if (text.length > context.limits.maxBodyBytes) { throw new FormLimitError(); }
+          if (text.length > context.limits.maxBodyBytes) { throw tooLarge(); }
           // String.IsNullOrWhiteSpace includes NEL and excludes BOM, unlike JavaScript trim().
           if (field.rejectBlank === true && /^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/.test(text)) { throw new CodecError("grammar", itemContext.path, "this form binder converts blank strings to null; omit optional fields instead"); }
           encodeQueryComponent(text);

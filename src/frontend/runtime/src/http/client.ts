@@ -11,12 +11,13 @@ import type { BodylessCaseResult, ContractMismatch, DownloadCaseResult, Response
 import { sendChecked, sendsHeaderBytes, supportsRequestStreams, type TransportOptions } from "./transport.js";
 import { buildUrl, encodePathSegment, encodeQueryComponent, isCredentialHeader, validateHeaderName, validateHeaderToken, validateHeaderValue, type QueryEntry } from "./url.js";
 import { buildPlannedUrl, type RoutePlan } from "./routes.js";
-import { suggestedFileName } from "./filename.js";
+import { suggestedFileName, type decodeFileResponse } from "./filename.js";
 import { BudgetEnded, discard, ExecutionBudget } from "./budget.js";
-import { lastEventIdHeader, SseParser, type ServerSentEvent } from "./sse.js";
-import { encodeForm, FormLimitError, type FormFieldDescriptor } from "./forms.js";
-import { readXmlBody, writeXmlBody, type XmlRoot } from "../codec/xml.js";
-import { parseXmlBytes, XmlParseError } from "../xml/parser.js";
+import { RequestLimitError, ResponseBodyError, withinByteLimit, type EncodedRequestBody } from "./bodies.js";
+import { lastEventIdHeader, SseParser, type decodeEventsResponse, type ServerSentEvent } from "./sse.js";
+import type { encodeFormRequest, FormFieldDescriptor } from "./forms.js";
+import type { decodeXmlResponse, encodeXmlRequest } from "./xmlBody.js";
+import type { XmlRoot } from "../codec/xml.js";
 import { exposedResponseHeaders, isCredentialResponseHeader } from "./responseHeaders.js";
 
 export type HttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
@@ -32,6 +33,11 @@ export interface ParameterDescriptor {
   readonly get: (args: unknown) => unknown;
 }
 
+/**
+ * A form or an XML document names the function that writes it (`encode`), as the response bodies that are neither JSON nor text
+ * name the one that reads them (`decode`). This module does not refer to these functions, so an application holds only those
+ * of the bodies that its operations have.
+ */
 export type RequestBodyDescriptor = JsonRequestBodyDescriptor | BinaryRequestBodyDescriptor | FormRequestBodyDescriptor | XmlRequestBodyDescriptor;
 
 /** A UTF-8 XML document read by MVC's XmlSerializerInputFormatter: the value's content in the root element. */
@@ -44,6 +50,7 @@ export interface XmlRequestBodyDescriptor {
   /** The deepest element nesting the server reads (the formatter's MaxDepth; the root is level 1). */
   readonly maxDepth: number;
   readonly get: (args: unknown) => unknown;
+  readonly encode: typeof encodeXmlRequest;
 }
 
 export interface FormRequestBodyDescriptor {
@@ -52,6 +59,7 @@ export interface FormRequestBodyDescriptor {
   readonly presence: "required" | "optional";
   readonly fields: readonly FormFieldDescriptor[];
   readonly get: (args: unknown) => unknown;
+  readonly encode: typeof encodeFormRequest;
 }
 
 export interface BinaryRequestBodyDescriptor {
@@ -73,12 +81,22 @@ export interface JsonRequestBodyDescriptor {
 }
 
 export type ResponseBodyDescriptor =
-  | { readonly kind: "sse"; readonly mediaType: string; readonly dataFormat: "text" | "json"; readonly codec: CodecRef<unknown>; readonly nullable: boolean; readonly profileId?: string; readonly resume?: "last-event-id" }
+  | { readonly kind: "sse"; readonly mediaType: string; readonly dataFormat: "text" | "json"; readonly codec: CodecRef<unknown>; readonly nullable: boolean; readonly profileId?: string; readonly resume?: "last-event-id"; readonly decode: typeof decodeEventsResponse }
   | { readonly kind: "none" }
   | { readonly kind: "json"; readonly mediaType: string; readonly codec: CodecRef<unknown>; readonly nullable: boolean; readonly profileId?: string }
   | { readonly kind: "text"; readonly mediaType: string }
-  | { readonly kind: "binary"; readonly mediaType: string }
-  | { readonly kind: "xml"; readonly mediaType: string; readonly codec: CodecRef<unknown>; readonly root: XmlRoot; readonly nullable: boolean };
+  | { readonly kind: "binary"; readonly mediaType: string; readonly decode: typeof decodeFileResponse }
+  | XmlResponseBodyDescriptor;
+
+/** A UTF-8 XML document written by MVC's XmlSerializerOutputFormatter: the value's content in the root element. */
+export interface XmlResponseBodyDescriptor {
+  readonly kind: "xml";
+  readonly mediaType: string;
+  readonly codec: CodecRef<unknown>;
+  readonly root: XmlRoot;
+  readonly nullable: boolean;
+  readonly decode: typeof decodeXmlResponse;
+}
 
 /** Complete content-decoded bytes. Uint8Array elements remain mutable. */
 export interface BufferedFile {
@@ -186,6 +204,14 @@ function resolveCodec(ref: CodecRef<unknown>): Codec<unknown> {
   return typeof ref === "function" ? ref() : ref;
 }
 
+/** The `encode` or `decode` of a descriptor. The type has it; a client that an earlier version generated has none when nobody checks its types. */
+function named<T>(convert: T | undefined, path = ""): T {
+  if (convert === undefined) {
+    throw new CodecError("unsupported", path, "the client does not name the function for this body, because an earlier version of Tisilia generated it: generate it again");
+  }
+  return convert;
+}
+
 /**
  * Encodes arguments into a concrete request without sending it (Explorer preview uses the same writer).
  * Throws CodecError for domain / binder / URL violations.
@@ -272,15 +298,19 @@ export function prepareRequest<TArgs = unknown>(operation: TypedOperation<TArgs>
   if (operation.requestBody !== undefined) {
     const raw = operation.requestBody.get(args);
     const bctx = context.child("body");
+    const written = (body: EncodedRequestBody): void => {
+      bodyBytes = body.bytes;
+      bodyText = body.text;
+      headers.push(["content-type", body.contentType]);
+    };
     if (raw === undefined) {
       if (operation.requestBody.presence === "required") {
         throw new CodecError("missing-required", bctx.path, "request body is required");
       }
     } else if (operation.requestBody.kind === "form") {
-      const form = encodeForm(operation.requestBody.fields, operation.requestBody.mediaType, raw, bctx);
-      bodyBytes = form.bytes;
-      bodyText = form.text;
-      headers.push(["content-type", form.contentType]);
+      written(named(operation.requestBody.encode, bctx.path)(operation.requestBody, raw, bctx));
+    } else if (operation.requestBody.kind === "xml") {
+      written(named(operation.requestBody.encode, bctx.path)(operation.requestBody, raw, bctx));
     } else if (operation.requestBody.kind === "binary" && raw instanceof ReadableStream) {
       // Sent as it is read; maxBodyBytes is counted while fetch reads it. Browsers send a stream as text or as nothing, or refuse
       // it, so it is refused before sending wherever fetch is not known to stream a request body (supportsRequestStreams).
@@ -291,22 +321,6 @@ export function prepareRequest<TArgs = unknown>(operation: TypedOperation<TArgs>
         throw new CodecError("unsupported", bctx.path, "the request body stream is already being read");
       }
       bodyStream = raw as ReadableStream<Uint8Array>;
-      headers.push(["content-type", operation.requestBody.mediaType]);
-    } else if (operation.requestBody.kind === "xml") {
-      if (raw === null) {
-        throw new CodecError("null-not-allowed", bctx.path, "an XML request body is never null; leave an optional body out");
-      }
-      // the server reads elements nested MaxDepth levels deep at most (XmlDictionaryReaderQuotas, the root is level 1)
-      const maxDepth = Math.min(context.limits.maxDepth, operation.requestBody.maxDepth);
-      const written = writeXmlBody(resolveCodec(operation.requestBody.codec), operation.requestBody.root, raw, bctx, maxDepth);
-      if (written.depth > maxDepth) {
-        throw new RequestLimitError("maxDepth", bctx.path, `request body nests ${written.depth} elements; the limit is ${maxDepth}`);
-      }
-      bodyBytes = new TextEncoder().encode(written.text);
-      if (bodyBytes.byteLength > context.limits.maxBodyBytes) {
-        throw new RequestLimitError("maxBodyBytes", bctx.path, `request body has ${bodyBytes.byteLength} bytes; the limit is ${context.limits.maxBodyBytes}`);
-      }
-      bodyText = written.text;
       headers.push(["content-type", operation.requestBody.mediaType]);
     } else if (operation.requestBody.kind === "binary") {
       if (!(raw instanceof Uint8Array)) {
@@ -339,12 +353,8 @@ export function prepareRequest<TArgs = unknown>(operation: TypedOperation<TArgs>
       if (depth > maxDepth) {
         throw new RequestLimitError("maxDepth", bctx.path, `request body nests ${depth} containers; the limit is ${maxDepth}`);
       }
-      bodyBytes = writeJsonBytes(wire);
-      if (bodyBytes.byteLength > context.limits.maxBodyBytes) {
-        throw new RequestLimitError("maxBodyBytes", bctx.path, `request body has ${bodyBytes.byteLength} bytes; the limit is ${context.limits.maxBodyBytes}`);
-      }
-      bodyText = new TextDecoder().decode(bodyBytes);
-      headers.push(["content-type", operation.requestBody.mediaType]);
+      const bytes = withinByteLimit(writeJsonBytes(wire), bctx);
+      written({ bytes, contentType: operation.requestBody.mediaType, text: new TextDecoder().decode(bytes) });
     }
   }
   if (operation.method === "GET" || operation.method === "HEAD") {
@@ -476,8 +486,8 @@ function contractGuard(operationId: string, options: ClientOptions) {
 
 /** Classify a preparation error the same way for direct calls and adapters that prepare requests before execution. */
 export function requestEncodingFailure(operationId: string, error: CodecError): RuntimeFailure {
-  if (error instanceof RequestLimitError || error instanceof FormLimitError) {
-    return { kind: "limit-failure", operationId, limit: error instanceof FormLimitError ? "maxBodyBytes" : error.limit };
+  if (error instanceof RequestLimitError) {
+    return { kind: "limit-failure", operationId, limit: error.limit };
   }
   if (error.code === "cancelled") {
     return { kind: "cancelled", operationId };
@@ -641,18 +651,14 @@ export function decodeResponse(operation: OperationDescriptor, raw: RawOutcome, 
   try {
     budget?.check();
     if (selected.body.kind === "sse") {
-      const parser = new SseParser();
-      const events: ServerSentEvent<unknown>[] = [];
-      for (const event of parser.push(raw.body)) {
+      const data = named(selected.body.decode)(raw.body, event => {
         context.checkpoint();
-        events.push(decodeSseEvent(operation, selected, event, raw.metadata, options, budget));
-      }
-      parser.finish();
-      return { kind: "response", caseId: selected.caseId, status: raw.status, headers, data: events };
+        return decodeSseEvent(operation, selected, event, raw.metadata, options, budget);
+      });
+      return { kind: "response", caseId: selected.caseId, status: raw.status, headers, data };
     }
     if (selected.body.kind === "binary") {
-      const filename = suggestedFileName(headers.find(([name]) => name.toLowerCase() === "content-disposition")?.[1]);
-      const data: BufferedFile = { bytes: raw.body, contentType: raw.mediaType!, ...(filename === undefined ? {} : { suggestedFileName: filename }) };
+      const data = named(selected.body.decode)(raw.body, raw.mediaType!, headers.find(([name]) => name.toLowerCase() === "content-disposition")?.[1]);
       return { kind: "response", caseId: selected.caseId, status: raw.status, headers, data };
     }
     if (selected.body.kind === "text") {
@@ -660,11 +666,7 @@ export function decodeResponse(operation: OperationDescriptor, raw: RawOutcome, 
       return { kind: "response", caseId: selected.caseId, status: raw.status, headers, data: text };
     }
     if (selected.body.kind === "xml") {
-      if (raw.body.byteLength === 0) {
-        return { kind: "codec-failure", operationId: operation.id, caseId: selected.caseId, metadata: raw.metadata, code: "empty-body", path: "", message: "declared XML case received an empty body", ...retained };
-      }
-      const element = parseXmlBytes(raw.body, { limits, checkpoint: context.checkpoint });
-      const data = readXmlBody(resolveCodec(selected.body.codec), selected.body.root, element, selected.body.nullable, context);
+      const data = named(selected.body.decode)(selected.body, raw.body, context);
       return { kind: "response", caseId: selected.caseId, status: raw.status, headers, data };
     }
     if (raw.body.byteLength === 0) {
@@ -687,11 +689,11 @@ export function decodeResponse(operation: OperationDescriptor, raw: RawOutcome, 
     return { kind: "response", caseId: selected.caseId, status: raw.status, headers, data };
   } catch (error) {
     if (error instanceof SseDecodeFailure) { return error.failure; }
-    if (error instanceof XmlParseError) {
-      if (error.code === "depth-limit" || error.code === "token-limit") {
-        return { kind: "limit-failure", operationId: operation.id, limit: error.code === "depth-limit" ? "maxDepth" : "maxTokens", metadata: raw.metadata };
+    if (error instanceof ResponseBodyError) {
+      if ("limit" in error.reason) {
+        return { kind: "limit-failure", operationId: operation.id, limit: error.reason.limit, metadata: raw.metadata };
       }
-      return { kind: "codec-failure", operationId: operation.id, caseId: selected.caseId, metadata: raw.metadata, code: "xml-" + error.code, path: "", message: error.message, ...retained };
+      return { kind: "codec-failure", operationId: operation.id, caseId: selected.caseId, metadata: raw.metadata, code: error.reason.code, path: "", message: error.message, ...retained };
     }
     if (error instanceof JsonParseError) {
       if (error.code === "depth-limit" || error.code === "token-limit" || error.code === "number-length-limit") {
@@ -712,17 +714,6 @@ export function decodeResponse(operation: OperationDescriptor, raw: RawOutcome, 
       return { kind: "codec-failure", operationId: operation.id, caseId: selected.caseId, metadata: raw.metadata, code: codecError.code, path: codecError.path, message: codecError.message, ...retained };
     }
     throw error;
-  }
-}
-
-/** A request body beyond a limit: reported as a limit failure, never sent. */
-export class RequestLimitError extends CodecError {
-  constructor(
-    readonly limit: "maxDepth" | "maxBodyBytes",
-    path: string,
-    message: string,
-  ) {
-    super("limit", path, message);
   }
 }
 

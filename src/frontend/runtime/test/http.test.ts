@@ -8,6 +8,7 @@ import { xmlTextCodec } from "../src/codec/xml.js";
 import { standardBinder } from "../src/http/binders.js";
 import { execute, prepareRequest, type OperationDescriptor, type ResponseCaseDescriptor } from "../src/http/client.js";
 import { buildUrl, encodePathSegment, encodeQueryComponent, validateHeaderValue } from "../src/http/url.js";
+import { decodeXmlResponse } from "../src/http/xmlBody.js";
 import { parseMediaType } from "../src/http/mediaType.js";
 import { computeRequestIdentity, createRequestIdentityRecord, requestIdentityBytes } from "../src/identity.js";
 import { parseHydrationEnvelope } from "../src/envelope.js";
@@ -439,7 +440,7 @@ describe("execute", () => {
     await expect(answer(counts, '{"00000012":12345678}', { maxNumberCharacters: 8 })).resolves.toMatchObject({ kind: "response" });
     await expect(answer(counts, '{"00000012":123456789}', { maxNumberCharacters: 8 })).resolves.toMatchObject(tooLong);
     await expect(answer(counts, '{"000000012":12345678}', { maxNumberCharacters: 8 })).resolves.toMatchObject(tooLong);
-    const quantity: ResponseCaseDescriptor["body"] = { kind: "xml", mediaType: "application/xml", codec: xmlTextCodec({ id: "q", typeId: "std.int32", scalar: "int32", grammar: "xml-integer" }), root: { name: "Quantity" }, nullable: false };
+    const quantity: ResponseCaseDescriptor["body"] = { kind: "xml", decode: decodeXmlResponse, mediaType: "application/xml", codec: xmlTextCodec({ id: "q", typeId: "std.int32", scalar: "int32", grammar: "xml-integer" }), root: { name: "Quantity" }, nullable: false };
     await expect(answer(quantity, "<Quantity>\n  00000012\n</Quantity>", { maxNumberCharacters: 8 })).resolves.toMatchObject({ kind: "response", data: 12 });
     await expect(answer(quantity, "<Quantity>000000012</Quantity>", { maxNumberCharacters: 8 })).resolves.toMatchObject(tooLong);
   });

@@ -11,7 +11,10 @@ import type { XmlScalarGrammar } from "../xml/lexical.js";
 import type { KeyComparer } from "../codec/map.js";
 import { codecBinder, enumBinder, standardBinder, type NullPolicy, type ParameterLocation } from "../http/binders.js";
 import type { HttpMethod, OperationDescriptor, ParameterDescriptor, ResponseBodyDescriptor, ResponseCaseDescriptor } from "../http/client.js";
-import type { FormFieldDescriptor } from "../http/forms.js";
+import { decodeFileResponse } from "../http/filename.js";
+import { encodeFormRequest, type FormFieldDescriptor } from "../http/forms.js";
+import { decodeEventsResponse } from "../http/sse.js";
+import { decodeXmlResponse, encodeXmlRequest } from "../http/xmlBody.js";
 import type { JsonValue } from "../json/ast.js";
 import { validateRoutePlan } from "../http/routes.js";
 
@@ -670,17 +673,17 @@ function responseDescriptor({ registry }: ContractLookup, r: ContractResponse): 
   } else if (r.body.kind === "text") {
     body = { kind: "text", mediaType: r.body.mediaType };
   } else if (r.body.kind === "binary") {
-    body = { kind: "binary", mediaType: r.body.mediaType };
+    body = { kind: "binary", mediaType: r.body.mediaType, decode: decodeFileResponse };
   } else if (r.body.kind === "sse") {
     const codecId = r.body.use.codecId;
     body = { kind: "sse", mediaType: r.body.mediaType, dataFormat: r.body.dataFormat, codec: () => registry.get(codecId), nullable: r.body.use.semanticNullable, ...(r.body.profileId === undefined ? {} : { profileId: r.body.profileId }),
-      ...(r.body.resume === "last-event-id" ? { resume: "last-event-id" as const } : {}) };
+      ...(r.body.resume === "last-event-id" ? { resume: "last-event-id" as const } : {}), decode: decodeEventsResponse };
   } else if (r.body.kind === "json") {
     const codecId = r.body.use.codecId;
     body = { kind: "json", profileId: r.body.profileId, mediaType: r.body.mediaType, codec: () => registry.get(codecId), nullable: r.body.use.semanticNullable };
   } else if (r.body.kind === "xml") {
     const codecId = r.body.use.codecId;
-    body = { kind: "xml", mediaType: r.body.mediaType, codec: () => registry.get(codecId), root: { name: r.body.root.name, ...(r.body.root.namespace !== undefined ? { ns: r.body.root.namespace } : {}) }, nullable: r.body.use.semanticNullable };
+    body = { kind: "xml", mediaType: r.body.mediaType, codec: () => registry.get(codecId), root: { name: r.body.root.name, ...(r.body.root.namespace !== undefined ? { ns: r.body.root.namespace } : {}) }, nullable: r.body.use.semanticNullable, decode: decodeXmlResponse };
   } else {
     throw new Error("unknown response body kind; re-export with matching Tisilia tooling");
   }
@@ -713,10 +716,10 @@ function operationDescriptor(lookup: ContractLookup, op: ContractOperation): Ope
     routePlan: op.routePlan,
     ...(profileOf(op) === "" ? {} : { profileId: profileOf(op) }),
     parameters,
-    ...(requestBody.kind === "form" ? { requestBody: { kind: "form" as const, mediaType: requestBody.mediaType, presence: requestBody.presence, fields: requestBody.fields.map((field) => formDescriptor(lookup, field)), get: (args: unknown) => (args as { body?: unknown }).body } } : {}),
+    ...(requestBody.kind === "form" ? { requestBody: { kind: "form" as const, mediaType: requestBody.mediaType, presence: requestBody.presence, fields: requestBody.fields.map((field) => formDescriptor(lookup, field)), get: (args: unknown) => (args as { body?: unknown }).body, encode: encodeFormRequest } } : {}),
     ...(requestBody.kind === "binary" ? { requestBody: { kind: "binary" as const, mediaType: requestBody.mediaType, presence: requestBody.presence, get: (args: unknown) => (args as { body?: unknown }).body } } : {}),
     ...(requestBody.kind === "xml"
-      ? { requestBody: { kind: "xml" as const, mediaType: requestBody.mediaType, codec: () => registry.get(requestBody.use.codecId), root: { name: requestBody.root.name, ...(requestBody.root.namespace !== undefined ? { ns: requestBody.root.namespace } : {}) }, presence: requestBody.presence, maxDepth: requestBody.maxDepth, get: (args: unknown) => (args as { body?: unknown }).body } }
+      ? { requestBody: { kind: "xml" as const, mediaType: requestBody.mediaType, codec: () => registry.get(requestBody.use.codecId), root: { name: requestBody.root.name, ...(requestBody.root.namespace !== undefined ? { ns: requestBody.root.namespace } : {}) }, presence: requestBody.presence, maxDepth: requestBody.maxDepth, get: (args: unknown) => (args as { body?: unknown }).body, encode: encodeXmlRequest } }
       : {}),
     ...(requestBody.kind === "json"
       ? { requestBody: { mediaType: requestBody.mediaType, codec: () => registry.get(requestBody.use.codecId), presence: requestBody.presence, nullable: requestBody.use.semanticNullable, get: (args: unknown) => (args as { body?: unknown }).body, ...maxDepthOf(document, requestBody.profileId) } }

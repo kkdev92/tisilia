@@ -28,6 +28,12 @@ public sealed record TsGenerationOptions
 /// </summary>
 public sealed class TsGenerator
 {
+    /// <summary>
+    /// Stands before the calls that build the generated constants. A bundler cannot see that they have no effect, and without the
+    /// mark it keeps every operation and codec, also in an application that imports only some of the operations.
+    /// </summary>
+    private const string Pure = "/* @__PURE__ */ ";
+
     private readonly ContractIndex _index;
     private readonly ContractDocument _doc;
     private readonly TsGenerationOptions _options;
@@ -478,7 +484,7 @@ public sealed class TsGenerator
                 var inner = codec.Id[..^".nullable".Length];
                 if (_codecNames.TryGetValue(inner, out var innerName))
                 {
-                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)} | null> = nullableCodec(() => {innerName}, {TsNames.Quote(codec.Id)});");
+                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)} | null> = {Pure}nullableCodec(() => {innerName}, {TsNames.Quote(codec.Id)});");
                     w.Line();
                     continue;
                 }
@@ -487,10 +493,10 @@ public sealed class TsGenerator
             switch (model.Shape)
             {
                 case PrimitiveShape prim:
-                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = scalarCodec<{TypeNameOf(codec.TypeId)}>({TsNames.Quote(ScalarName(prim.PrimitiveId))}, {{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, numbers: {NumbersOf(codec)}{StringLengthOptions(codec)}{ScalarContextOption(codec)} }});");
+                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}scalarCodec<{TypeNameOf(codec.TypeId)}>({TsNames.Quote(ScalarName(prim.PrimitiveId))}, {{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, numbers: {NumbersOf(codec)}{StringLengthOptions(codec)}{ScalarContextOption(codec)} }});");
                     break;
                 case ObjectShape obj:
-                    w.Open($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = objectCodec<{TypeNameOf(codec.TypeId)}>({{");
+                    w.Open($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}objectCodec<{TypeNameOf(codec.TypeId)}>({{");
                     w.Line($"id: {TsNames.Quote(codec.Id)},");
                     w.Line($"typeId: {TsNames.Quote(codec.TypeId)},");
                     w.Open("properties: [");
@@ -532,18 +538,18 @@ public sealed class TsGenerator
                     break;
                 case ArrayShape arr:
                     // element types live in models/index.ts, so they are qualified like every other type reference of this file
-                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = arrayCodec<{TypeRefModels(arr.Element with { SemanticNullable = false })}>({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, element: () => {_codecNames[arr.Element.CodecId]}, elementNullable: {(arr.Element.SemanticNullable ? "true" : "false")}{ReferenceMetadataOption(codec)}{RequestReferenceMetadataOption(codec)} }}) as Codec<{TypeNameOf(codec.TypeId)}>;");
+                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}arrayCodec<{TypeRefModels(arr.Element with { SemanticNullable = false })}>({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, element: () => {_codecNames[arr.Element.CodecId]}, elementNullable: {(arr.Element.SemanticNullable ? "true" : "false")}{ReferenceMetadataOption(codec)}{RequestReferenceMetadataOption(codec)} }}) as Codec<{TypeNameOf(codec.TypeId)}>;");
                     break;
                 case MapShape map:
-                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = mapCodec<{TypeRefModels(map.Key)}, {TypeRefModels(map.Value with { SemanticNullable = false })}>({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, key: () => {_codecNames[map.Key.CodecId]}, value: () => {_codecNames[map.Value.CodecId]}, valueNullable: {(map.Value.SemanticNullable ? "true" : "false")}, comparer: {TsNames.Quote(ComparerOf(map.ComparerId))}{ReferenceMetadataOption(codec)}{RequestReferenceMetadataOption(codec)} }}) as Codec<{TypeNameOf(codec.TypeId)}>;");
+                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}mapCodec<{TypeRefModels(map.Key)}, {TypeRefModels(map.Value with { SemanticNullable = false })}>({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, key: () => {_codecNames[map.Key.CodecId]}, value: () => {_codecNames[map.Value.CodecId]}, valueNullable: {(map.Value.SemanticNullable ? "true" : "false")}, comparer: {TsNames.Quote(ComparerOf(map.ComparerId))}{ReferenceMetadataOption(codec)}{RequestReferenceMetadataOption(codec)} }}) as Codec<{TypeNameOf(codec.TypeId)}>;");
                     break;
                 case EnumShape en when en.NameDomain == true:
-                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = enumNameCodec({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, names: [{string.Join(", ", DomainNames(en).Select(TsNames.Quote))}] }}) as Codec<{TypeNameOf(codec.TypeId)}>;");
+                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}enumNameCodec({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, names: [{string.Join(", ", DomainNames(en).Select(TsNames.Quote))}] }}) as Codec<{TypeNameOf(codec.TypeId)}>;");
                     break;
                 case EnumShape en:
                 {
                     var stringForm = codec.Capabilities.Response is { } cap && _index.Wires[cap.Wire.WireId].Shape is TokenUnionWire;
-                    w.Open($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = enumCodec({{");
+                    w.Open($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}enumCodec({{");
                     w.Line($"id: {TsNames.Quote(codec.Id)},");
                     w.Line($"typeId: {TsNames.Quote(codec.TypeId)},");
                     w.Line($"underlying: {TsNames.Quote(ScalarName(en.UnderlyingPrimitiveId))},");
@@ -564,7 +570,7 @@ public sealed class TsGenerator
                         break;
                     }
 
-                    w.Open($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = taggedUnionCodec<{TypeNameOf(codec.TypeId)}>({{");
+                    w.Open($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}taggedUnionCodec<{TypeNameOf(codec.TypeId)}>({{");
                     w.Line($"id: {TsNames.Quote(codec.Id)},");
                     w.Line($"typeId: {TsNames.Quote(codec.TypeId)},");
                     w.Line($"discriminator: {TsNames.Quote(wire.Discriminator)},");
@@ -580,7 +586,7 @@ public sealed class TsGenerator
                 }
 
                 case BrandShape brand:
-                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = brandCodec<{TypeNameOf(codec.TypeId)}>({TsNames.Quote(codec.Id)}, {TsNames.Quote(codec.TypeId)}, () => {_codecNames[brand.Base.CodecId]});");
+                    w.Line($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}brandCodec<{TypeNameOf(codec.TypeId)}>({TsNames.Quote(codec.Id)}, {TsNames.Quote(codec.TypeId)}, () => {_codecNames[brand.Base.CodecId]});");
                     break;
             }
 
@@ -639,10 +645,10 @@ public sealed class TsGenerator
         switch (model.Shape, wire)
         {
             case (PrimitiveShape primitive, XmlTextWire text):
-                w.Line($"export const {name}: Codec<{type}> = xmlTextCodec<{type}>({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, scalar: {TsNames.Quote(ScalarName(primitive.PrimitiveId))}, grammar: {TsNames.Quote(Grammar(text.GrammarId))} }});");
+                w.Line($"export const {name}: Codec<{type}> = {Pure}xmlTextCodec<{type}>({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, scalar: {TsNames.Quote(ScalarName(primitive.PrimitiveId))}, grammar: {TsNames.Quote(Grammar(text.GrammarId))} }});");
                 break;
             case (EnumShape en, XmlTextWire text):
-                w.Open($"export const {name}: Codec<{type}> = xmlEnumCodec({{");
+                w.Open($"export const {name}: Codec<{type}> = {Pure}xmlEnumCodec({{");
                 w.Line($"id: {TsNames.Quote(codec.Id)},");
                 w.Line($"typeId: {TsNames.Quote(codec.TypeId)},");
                 w.Line($"underlying: {TsNames.Quote(ScalarName(en.UnderlyingPrimitiveId))},");
@@ -660,7 +666,7 @@ public sealed class TsGenerator
                     return $"{{ property: {TsNames.Quote(m.Property)}{(m.Name is null ? "" : ", name: " + TsNames.Quote(m.Name))}{Ns(m.Namespace)}, codec: () => {_codecNames[value.CodecId]}, presence: {TsNames.Quote(Lower(property.Presence))}, wirePresence: {TsNames.Quote(Lower(m.Presence))}, nullable: {(value.SemanticNullable ? "true" : "false")}{(m.Nillable == true ? ", nillable: true" : "")}{(m.Repeated == true ? ", repeated: true" : "")}{(m.Default is null ? "" : ", default: " + TsNames.Quote(m.Default))} }}";
                 }
 
-                w.Open($"export const {name}: Codec<{type}> = xmlElementCodec<{type}>({{");
+                w.Open($"export const {name}: Codec<{type}> = {Pure}xmlElementCodec<{type}>({{");
                 w.Line($"id: {TsNames.Quote(codec.Id)},");
                 w.Line($"typeId: {TsNames.Quote(codec.TypeId)},");
                 w.Line($"attributes: [{string.Join(", ", element.Attributes.Select(Member))}],");
@@ -676,7 +682,7 @@ public sealed class TsGenerator
             }
 
             case (ArrayShape array, XmlItemsWire items):
-                w.Line($"export const {name}: Codec<{type}> = xmlItemsCodec<{TypeRefModels(array.Element with { SemanticNullable = false })}>({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, item: {{ name: {TsNames.Quote(items.Item.Name)}{Ns(items.Item.Namespace)}{(items.Item.Nillable == true ? ", nillable: true" : "")} }}, element: () => {_codecNames[array.Element.CodecId]}, elementNullable: {(array.Element.SemanticNullable ? "true" : "false")}, {directions} }}) as Codec<{type}>;");
+                w.Line($"export const {name}: Codec<{type}> = {Pure}xmlItemsCodec<{TypeRefModels(array.Element with { SemanticNullable = false })}>({{ id: {TsNames.Quote(codec.Id)}, typeId: {TsNames.Quote(codec.TypeId)}, item: {{ name: {TsNames.Quote(items.Item.Name)}{Ns(items.Item.Namespace)}{(items.Item.Nillable == true ? ", nillable: true" : "")} }}, element: () => {_codecNames[array.Element.CodecId]}, elementNullable: {(array.Element.SemanticNullable ? "true" : "false")}, {directions} }}) as Codec<{type}>;");
                 break;
             default:
                 _bag.Error(TisiliaCodes.XmlWireInvalid, "SV55", "/codecs", $"XML codec '{codec.Id}' does not convert a {model.Shape.Kind} model through a {wire?.Kind ?? "missing"} wire", [codec.Id]);
@@ -959,21 +965,72 @@ public sealed class TsGenerator
 
     // ------------------------------------------------------------------ operations
 
+    /// <summary>The descriptor of a response body. One that is neither JSON nor text names the runtime's function that reads it.</summary>
+    private string ResponseBodyExpression(ResponseBody body) => body switch
+    {
+        NoResponseBody => "{ kind: \"none\" }",
+        JsonResponseBody json => $"{{ kind: \"json\", profileId: {TsNames.Quote(json.ProfileId)}, mediaType: {TsNames.Quote(json.MediaType)}, codec: () => codecs.{_codecNames[json.Use.CodecId]}, nullable: {(json.Use.SemanticNullable ? "true" : "false")} }}",
+        TextResponseBody text => $"{{ kind: \"text\", mediaType: {TsNames.Quote(text.MediaType)} }}",
+        BinaryResponseBody binary => $"{{ kind: \"binary\", mediaType: {TsNames.Quote(binary.MediaType)}, decode: decodeFileResponse }}",
+        XmlResponseBody xml => $"{{ kind: \"xml\", mediaType: {TsNames.Quote(xml.MediaType)}, codec: () => codecs.{_codecNames[xml.Use.CodecId]}, root: {XmlRootExpression(xml.Root)}, nullable: {(xml.Use.SemanticNullable ? "true" : "false")}, decode: decodeXmlResponse }}",
+        SseResponseBody sse => $"{{ kind: \"sse\", mediaType: \"text/event-stream\", dataFormat: {TsNames.Quote(sse.DataFormat)}, codec: () => codecs.{_codecNames[sse.Use.CodecId]}, nullable: {(sse.Use.SemanticNullable ? "true" : "false")}{(sse.ProfileId is null ? "" : ", profileId: " + TsNames.Quote(sse.ProfileId))}{(sse.Resume is null ? "" : ", resume: " + TsNames.Quote(sse.Resume))}, decode: decodeEventsResponse }}",
+        _ => throw new InvalidOperationException(),
+    };
+
+    /// <summary>
+    /// Writes each JSON or XML body that more than one response declares once, as a constant of the file, and returns the names by the
+    /// descriptor. The failures of an API are mostly such bodies: every operation declares the same problem details for each status.
+    /// </summary>
+    private Dictionary<string, string> WriteSharedResponseBodies(CodeWriter w, List<Operation> operations)
+    {
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var claimed = new HashSet<string>(StringComparer.Ordinal);
+        var repeated = operations.SelectMany(o => o.Responses)
+            .Select(r => (Codec: r.Body switch { JsonResponseBody json => json.Use.CodecId, XmlResponseBody xml => xml.Use.CodecId, _ => null }, Expression: ResponseBodyExpression(r.Body)))
+            .Where(b => b.Codec is not null)
+            .GroupBy(b => b.Expression, StringComparer.Ordinal)
+            .Where(g => g.Count() > 1);
+        foreach (var body in repeated)
+        {
+            // problemDetailsResponseCodec → problemDetailsResponseBody; one codec has several bodies when the profile, the media type or the null differs
+            var codec = _codecNames[body.First().Codec!];
+            var at = codec.LastIndexOf("Codec", StringComparison.Ordinal);
+            var stem = codec[..at] + "Body" + codec[(at + "Codec".Length)..];
+            var name = stem;
+            for (var i = 2; !claimed.Add(name); i++)
+            {
+                name = stem + i.ToString(CultureInfo.InvariantCulture);
+            }
+
+            names.Add(body.Key, name);
+            w.Line($"const {name}: ResponseBodyDescriptor = {body.Key};");
+        }
+
+        if (names.Count > 0)
+        {
+            w.Line();
+        }
+
+        return names;
+    }
+
     private string GenerateOperations()
     {
         var w = new CodeWriter();
         w.Line("// Generated by Tisilia. Operation descriptors, argument types and case-narrowed result unions.");
         w.Line("// Evidence covers codec conformance only. HTTP routing and binary transfer are unobserved by the codec suite.");
-        w.Line($"import {{ standardBinder, codecBinder, enumBinder }} from {TsNames.Quote(_options.RuntimeImport)};");
+        w.Line($"import {{ standardBinder, codecBinder, enumBinder, encodeFormRequest, encodeXmlRequest, decodeXmlResponse, decodeEventsResponse, decodeFileResponse }} from {TsNames.Quote(_options.RuntimeImport)};");
         // the types of an operation may carry the name of a runtime type too: `download.case` has a DownloadCaseResult of its own
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         string Runtime(string name) => aliases.GetValueOrDefault(name, name);
-        var imports = ImportedTypes("TypedOperation, RuntimeFailure, ResponseCaseResult, BodylessCaseResult, DownloadCaseResult, SubscriptionCaseResult, BufferedFile, ServerSentEvent, UploadFile, " + RuntimeTypeImports, _doc.Operations.SelectMany(OperationTypeNames).ToHashSet(StringComparer.Ordinal), aliases);
+        var imports = ImportedTypes("TypedOperation, RuntimeFailure, ResponseCaseResult, BodylessCaseResult, DownloadCaseResult, SubscriptionCaseResult, BufferedFile, ServerSentEvent, UploadFile, ResponseBodyDescriptor, " + RuntimeTypeImports, _doc.Operations.SelectMany(OperationTypeNames).ToHashSet(StringComparer.Ordinal), aliases);
         w.Line($"import type {{ {imports} }} from {TsNames.Quote(_options.RuntimeImport)};");
         w.Line($"import type * as models from \"../models/index{Ext}\";");
         w.Line($"import * as codecs from \"../codecs/index{Ext}\";");
         w.Line();
-        foreach (var op in _doc.Operations.OrderBy(o => o.Id, StringComparer.Ordinal))
+        var operations = _doc.Operations.OrderBy(o => o.Id, StringComparer.Ordinal).ToList();
+        var sharedBodies = WriteSharedResponseBodies(w, operations);
+        foreach (var op in operations)
         {
             var method = TsNames.OperationMethodName(op.Id);
             var argsName = TsNames.TypeName(op.Id, "Args");
@@ -1108,10 +1165,10 @@ public sealed class TsGenerator
                 }
 
                 var binderExpression = primitiveBinder
-                    ? $"standardBinder({TsNames.Quote(scalar)}, {TsNames.Quote(Enum(p.Location))}, {{ {string.Join(", ", binderOptions)} }})"
+                    ? $"{Pure}standardBinder({TsNames.Quote(scalar)}, {TsNames.Quote(Enum(p.Location))}, {{ {string.Join(", ", binderOptions)} }})"
                     : _index.Types[binder.TypeId].Shape is EnumShape members
-                        ? $"enumBinder(() => codecs.{_codecNames[valueCodec]}, [{string.Join(", ", members.Members.Select(m => BinderMember(members, m)))}], {TsNames.Quote(Enum(p.Location))}, {{ {string.Join(", ", binderOptions)} }})"
-                        : $"codecBinder(() => codecs.{_codecNames[valueCodec]}, {TsNames.Quote(Enum(p.Location))}, {{ {string.Join(", ", binderOptions)} }})";
+                        ? $"{Pure}enumBinder(() => codecs.{_codecNames[valueCodec]}, [{string.Join(", ", members.Members.Select(m => BinderMember(members, m)))}], {TsNames.Quote(Enum(p.Location))}, {{ {string.Join(", ", binderOptions)} }})"
+                        : $"{Pure}codecBinder(() => codecs.{_codecNames[valueCodec]}, {TsNames.Quote(Enum(p.Location))}, {{ {string.Join(", ", binderOptions)} }})";
                 var key = TsNames.Quote(p.Name);
                 w.Line($"{{ id: {TsNames.Quote(p.Id)}, name: {key}, location: {TsNames.Quote(Enum(p.Location))}, binder: {binderExpression}, presence: {TsNames.Quote(Lower(p.Presence))}, nullable: {(p.Use.SemanticNullable ? "true" : "false")}, get: (args) => {key} in (args as object) && Object.hasOwn(args as object, {key}) ? (args as {argsName})[{key}] : undefined }},");
             }
@@ -1124,7 +1181,7 @@ public sealed class TsGenerator
 
             if (op.RequestBody is XmlRequestBody xmlRequest)
             {
-                w.Line($"requestBody: {{ kind: \"xml\", mediaType: {TsNames.Quote(xmlRequest.MediaType)}, codec: () => codecs.{_codecNames[xmlRequest.Use.CodecId]}, root: {XmlRootExpression(xmlRequest.Root)}, presence: {TsNames.Quote(Lower(xmlRequest.Presence))}, maxDepth: {xmlRequest.MaxDepth.ToString(System.Globalization.CultureInfo.InvariantCulture)}, get: (args) => (args as {argsName}).body }},");
+                w.Line($"requestBody: {{ kind: \"xml\", mediaType: {TsNames.Quote(xmlRequest.MediaType)}, codec: () => codecs.{_codecNames[xmlRequest.Use.CodecId]}, root: {XmlRootExpression(xmlRequest.Root)}, presence: {TsNames.Quote(Lower(xmlRequest.Presence))}, maxDepth: {xmlRequest.MaxDepth.ToString(System.Globalization.CultureInfo.InvariantCulture)}, get: (args) => (args as {argsName}).body, encode: encodeXmlRequest }},");
             }
 
             if (op.RequestBody is BinaryRequestBody rawBody)
@@ -1136,11 +1193,12 @@ public sealed class TsGenerator
                 w.Open($"requestBody: {{ kind: \"form\", mediaType: {TsNames.Quote(form.MediaType)}, presence: {TsNames.Quote(Lower(form.Presence))}, get: (args) => (args as {argsName}).body, fields: [");
                 string FormDescriptor(FormField field)
                 {
-                    // a module type's value is its request codec's canonical text, as its parameter binder writes it
+                    // a module type's value is its request codec's canonical text, as its parameter binder writes it; the member of a
+                    // call is read inside the marked one, because a bundler keeps an expression that reads a member
                     var scalar = field.Use is null ? "" : field.GrammarId is not null
-                        ? $", format: codecBinder<unknown>(() => codecs.{_codecNames[field.Use.CodecId]}, \"query\").format"
+                        ? $", format: {Pure}(() => codecBinder<unknown>(() => codecs.{_codecNames[field.Use.CodecId]}, \"query\").format)()"
                         : _index.Types[field.Use.TypeId].Shape is EnumShape en
-                        ? $", format: enumBinder<unknown>(() => codecs.{_codecNames[field.Use.CodecId]}, [{string.Join(", ", en.Members.Select(m => BinderMember(en, m)))}], \"query\", {{ flags: {(en.Flags ? "true" : "false")}, definedOnly: {(field.EnumDefinedOnly ? "true" : "false")} }}).format"
+                        ? $", format: {Pure}(() => enumBinder<unknown>(() => codecs.{_codecNames[field.Use.CodecId]}, [{string.Join(", ", en.Members.Select(m => BinderMember(en, m)))}], \"query\", {{ flags: {(en.Flags ? "true" : "false")}, definedOnly: {(field.EnumDefinedOnly ? "true" : "false")} }}).format)()"
                         : $", scalar: {TsNames.Quote(ScalarName(((PrimitiveShape)_index.Types[field.Use.TypeId].Shape).PrimitiveId))}";
                     var children = field.Fields is null ? "" : $", fields: [{string.Join(", ", field.Fields.Select(FormDescriptor))}]";
                     var mapKey = field.KeyUse is null ? "" : $", key: {TsNames.Quote(ScalarName(((PrimitiveShape)_index.Types[field.KeyUse.TypeId].Shape).PrimitiveId))}";
@@ -1148,22 +1206,13 @@ public sealed class TsGenerator
                     return $"{{ name: {TsNames.Quote(field.Name)}, kind: {TsNames.Quote(field.Kind)}, presence: {TsNames.Quote(Lower(field.Presence))}, repeated: {(field.Repeated ? "true" : "false")}{(field.RejectBlank ? ", rejectBlank: true" : "")}{(field.RequestCulture ? ", requestCulture: true" : "")}{(field.Indexed ? ", indexed: true" : "")}{wire}{mapKey}{children}{scalar} }}";
                 }
                 foreach (var field in form.Fields) { w.Line(FormDescriptor(field) + ","); }
-                w.Close("] },");
+                w.Close("], encode: encodeFormRequest },");
             }
             w.Open("responses: [");
             foreach (var r in op.Responses)
             {
-                var bodyExpr = r.Body switch
-                {
-                    NoResponseBody => "{ kind: \"none\" }",
-                    JsonResponseBody json => $"{{ kind: \"json\", profileId: {TsNames.Quote(json.ProfileId)}, mediaType: {TsNames.Quote(json.MediaType)}, codec: () => codecs.{_codecNames[json.Use.CodecId]}, nullable: {(json.Use.SemanticNullable ? "true" : "false")} }}",
-                    TextResponseBody text => $"{{ kind: \"text\", mediaType: {TsNames.Quote(text.MediaType)} }}",
-                    BinaryResponseBody binary => $"{{ kind: \"binary\", mediaType: {TsNames.Quote(binary.MediaType)} }}",
-                    XmlResponseBody xml => $"{{ kind: \"xml\", mediaType: {TsNames.Quote(xml.MediaType)}, codec: () => codecs.{_codecNames[xml.Use.CodecId]}, root: {XmlRootExpression(xml.Root)}, nullable: {(xml.Use.SemanticNullable ? "true" : "false")} }}",
-                    SseResponseBody sse => $"{{ kind: \"sse\", mediaType: \"text/event-stream\", dataFormat: {TsNames.Quote(sse.DataFormat)}, codec: () => codecs.{_codecNames[sse.Use.CodecId]}, nullable: {(sse.Use.SemanticNullable ? "true" : "false")}{(sse.ProfileId is null ? "" : ", profileId: " + TsNames.Quote(sse.ProfileId))}{(sse.Resume is null ? "" : ", resume: " + TsNames.Quote(sse.Resume))} }}",
-                    _ => throw new InvalidOperationException(),
-                };
-                w.Line($"{{ caseId: {TsNames.Quote(r.Id)}, status: {r.Status}, body: {bodyExpr}, hydration: {TsNames.Quote(Enum(r.Hydration))}, exposedHeaders: [{string.Join(", ", r.ExposedHeaders.Select(TsNames.Quote))}] }},");
+                var bodyExpr = ResponseBodyExpression(r.Body);
+                w.Line($"{{ caseId: {TsNames.Quote(r.Id)}, status: {r.Status}, body: {sharedBodies.GetValueOrDefault(bodyExpr, bodyExpr)}, hydration: {TsNames.Quote(Enum(r.Hydration))}, exposedHeaders: [{string.Join(", ", r.ExposedHeaders.Select(TsNames.Quote))}] }},");
             }
 
             w.Close("],");

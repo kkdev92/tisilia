@@ -30,6 +30,12 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 - `conformance` says in words how many operations agree with the server, what was executed and what a run does not observe.
   `--format json` has the former result, with the client and the operations added.
+- The bundle of an application is smaller. It has the runtime's code for forms, XML, event streams and file names only when one
+  of its operations has such a body, and an application that imports single operations (`usersGetOperation`) no longer holds
+  the others. A response body that several responses declare is written once.
+- A client that an earlier version generated does not compile with this runtime if one of its operations has a form, an XML
+  body, events or a file: generate it again. When it runs all the same, a call to such an operation returns a failure that
+  says so.
 - The result of a subscription method (`eventsReadSubscribe`) names the responses the operation declares, with their data.
 - Arguments that do not fit a generated operation are a compile error in `execute`, `download`, `subscribe` and
   `useTisiliaOperation`. `useTisiliaOperation<UsersGetArgs, UsersGetResult>(…)` compiles as before.
