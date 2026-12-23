@@ -190,7 +190,7 @@ const client = createWeatherApiClient({ baseUrl: "https://localhost:7001" });
 const result = await client.weatherForecast();
 if (result.kind === "response") {
   for (const forecast of result.data) {
-    if (forecast === null) continue;          // see "null" below
+    if (forecast === null) continue;          // see "null in collections" below
     console.log(formatDateOnly(forecast.date), forecast.temperatureC, forecast.summary);
   }
 } else {
@@ -410,12 +410,36 @@ The other .NET types Tisilia supports — `Int128`, `BigInteger`, `Uri`, `IPAddr
 **null.** System.Text.Json writes `null` for a reference member whenever the value is null, whatever its annotation, so
 response members are `T | null` unless the profile enforces annotations:
 `builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.RespectNullableAnnotations = true)` (controllers:
-`AddJsonOptions`). Elements of collections stay nullable in responses: no option makes System.Text.Json refuse to write a
-null element. A client that relies on an API never writing one checks it where the data enters the application, and treats
-a null element as a failed response rather than a value. A handler's own return value follows its annotation: `Item? (…) => …` and methods returning
+`AddJsonOptions`). A handler's own return value follows its annotation: `Item? (…) => …` and methods returning
 `Item?` give `Item | null` (minimal APIs write the JSON `null`), controllers write a null value as 204 (a `no-content` case),
 and code without annotations (`#nullable disable`) counts as nullable. A lambda whose return type is inferred carries no
 annotation at all, so its value counts as not null — declare the return type when it can return null.
+
+**null in collections.** The items of a collection and the values of a dictionary may be null whatever their annotation says,
+because System.Text.Json has no option that refuses a null there: `List<string>` is `readonly (string | null)[]`. An
+application that writes none where its code has no `?` says so once:
+
+```csharp
+builder.Services.AddTisilia(o => o.Collections.RespectNullableAnnotations = true);
+```
+
+`List<string>` is then `readonly string[]`, and `List<string?>` stays `readonly (string | null)[]`, in requests and in
+responses. Whether the member that holds the collection may be null is still the setting above. The server writes what it
+wrote before, so this is the application's word. `conformance` cannot check it, because it runs the converters and not the
+handlers. A null that arrives all the same is a `codec-failure` whose `path` names the item (`/items/1`). A type with a `?`
+inside is a model of its own, named with `OrNull` (`StringOrNullArray`, `PageOfStringOrNullResponse`). Turning the option on
+changes the contract, so generate the clients again.
+
+The annotation is read where the compiler records it: at a member, at a parameter, at the return type of a method, and at the
+base type of a collection of your own (`class Tags : List<string?>`). Elsewhere:
+
+- Items count as not null in a value that a handler passes to `TypedResults.Ok(…)` or `Results.Ok(…)` without declaring its
+  return type, and in a type that only metadata names (`Produces<List<string>>()`), because neither has a place for the `?`.
+  Declare the return type where an item can be null: `Ok<List<string?>> () => …`.
+- Items may be null, as without the option, in code without annotations, in an anonymous type and in a collection type that
+  implements `IEnumerable<T>` itself.
+
+XML bodies follow XmlSerializer whatever the option says.
 
 **Leaving a member out.** A PATCH body often needs three states for a member: left out (leave it as it is), `null` (clear
 it) and a value. A generic struct that holds whether the member was sent — an `Optional<T>` whose converter reads the

@@ -380,7 +380,7 @@ public sealed class ProfileContext
     /// <summary>Records a scope for a reached CLR type or member.</summary>
     public void AddScope(string clrPath, ScopeKind kind, string? readCodecId, string? writeCodecId, bool readRequired, Nullability getterNullable, Nullability setterNullable, ObjectCreationHandling creation, IgnoreCondition ignore, IReadOnlyList<string>? behaviorIds = null)
     {
-        var id = _profile.Id + ".scope." + IdPart(_profile.Id + ".scope.", clrPath, "", 0);
+        var id = _profile.Id + ".scope." + IdPart(_profile.Id + ".scope.", IdText(clrPath), "", 0);
         if (!_scopeIds.Add(id))
         {
             // the scope was recorded by the other direction first: it contributes its own codec id (a request model's codec has no
@@ -486,6 +486,12 @@ public sealed class ProfileContext
         var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw)))[..16];
         return part[..Math.Max(1, budget - hash.Length - 1)] + "-" + hash;
     }
+
+    /// <summary>
+    /// A CLR path as the text of an id. It spells out the <c>?</c> of a type that may be null inside another one: <see cref="Sanitize"/>
+    /// turns every punctuation into one character, and <c>List&lt;List&lt;string?&gt;&gt;</c> and <c>List&lt;List&lt;string&gt;?&gt;</c> need two ids.
+    /// </summary>
+    internal static string IdText(string clrPath) => clrPath.Replace("?", "-nullable", StringComparison.Ordinal);
 
     public static string Sanitize(string raw)
     {

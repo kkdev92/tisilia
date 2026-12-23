@@ -99,7 +99,8 @@ public sealed class DomainProjector(ContractIndex index, RunnerAdapterTable adap
                 foreach (var variant in u.Variants)
                 {
                     var vm = index.Types[variant.Use.TypeId];
-                    if (vm.ClrIdentity == clrName && vm.Shape is ObjectShape vs)
+                    // the contract writes the '?' of a type argument that may be null, which the value's CLR type does not show
+                    if (vm.ClrIdentity.Replace("?", "", StringComparison.Ordinal) == clrName && vm.Shape is ObjectShape vs)
                     {
                         return ProjectObject(value, vm, vs, options, profileId, path, variant.Tag);
                     }
