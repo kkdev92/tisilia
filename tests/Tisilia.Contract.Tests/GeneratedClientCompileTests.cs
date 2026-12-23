@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -356,10 +357,44 @@ public sealed class GeneratedClientCompileTests : IDisposable
 
     public sealed record Lot(int Id, int Size);
 
-    private static async Task<ExportResult> ExportAsync(string apiId, Action<WebApplication> map)
+    [Fact]
+    public async Task Items_of_a_collection_are_typed_as_the_code_annotates_them_where_the_application_says_so()
+    {
+        static void Map(WebApplication app)
+        {
+            app.MapPost("/lots", (LotFilter filter) => TypedResults.Ok(new List<Lot>())).WithTisiliaOperation("lots.find");
+            app.MapGet("/slots", Ok<List<Lot?>> () => TypedResults.Ok(new List<Lot?>())).WithTisiliaOperation("slots.list");
+        }
+
+        const string Sizes = "export const sizes: readonly number[] = found.kind === \"response\" ? found.data.map(lot => lot.size) : [];";
+        const string Find = """
+            import { createItemTypesClient } from "./generated/index.js";
+            const client = createItemTypesClient({ baseUrl: "http://localhost" });
+            const found = await client.lotsFind({ body: { names: ["a"] } });
+
+            """;
+        await CompileAsync((await ExportAsync("item-types", Map, o => o.Collections.RespectNullableAnnotations = true)).Index!, Find + Sizes + """
+
+            const slots = await client.slotsList();
+            // @ts-expect-error an item of a List<Lot?> may be null
+            export const slotSizes = slots.kind === "response" ? slots.data.map(slot => slot.size) : [];
+            // @ts-expect-error an item of a List<string> takes no null
+            export const refused = client.lotsFind({ body: { names: [null] } });
+            """);
+
+        // what the server can do, when the application says nothing
+        await CompileAsync((await ExportAsync("item-types", Map)).Index!, Find + "// @ts-expect-error an item may be null\n" + Sizes + """
+
+            export const sent = client.lotsFind({ body: { names: [null] } });
+            """);
+    }
+
+    public sealed record LotFilter(List<string> Names);
+
+    private static async Task<ExportResult> ExportAsync(string apiId, Action<WebApplication> map, Action<TisiliaOptions>? configure = null)
     {
         var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
-        builder.Services.AddTisilia(o => o.ApiId = apiId);
+        builder.Services.AddTisilia(o => { o.ApiId = apiId; configure?.Invoke(o); });
         await using var app = builder.Build();
         map(app);
         await app.StartAsync();

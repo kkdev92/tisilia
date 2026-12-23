@@ -20,7 +20,7 @@ namespace Tisilia.AspNetCore.Export;
 /// </summary>
 public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profile, TisiliaOptions options, DiagnosticBag bag, Conformance.RunnerAdapterTable adapters, string? modelScope = null)
 {
-    private readonly Dictionary<(Type, WireDirection), TypeUse?> _cache = new();
+    private readonly Dictionary<(Type, string, WireDirection), TypeUse?> _cache = new();
 
     /// <summary>What digests the files of the modules this mapper registers; an export shares one among its profiles.</summary>
     internal ModuleFiles Files { get; init; } = new(bag, read: true);
@@ -33,7 +33,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     /// <summary>Each paired registration this mapper bound a type with: what doctor checks for the delegates conformance runs need.</summary>
     internal List<(PairedCodecRegistration Registration, Type ClrType)> PairedBound { get; } = [];
-    private readonly HashSet<(Type, WireDirection)> _inProgress = [];
+    private readonly HashSet<(Type, string, WireDirection)> _inProgress = [];
     private readonly HashSet<string> _pairedRegistered = new(StringComparer.Ordinal);
     private readonly HashSet<PairedCodecRegistration> _pairedRefused = [];
     private readonly HashSet<Type> _enumDomainWarned = [];
@@ -197,13 +197,24 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     /// a root reference the server may write as the JSON null (a handler's nullable return value).
     /// </summary>
     public TypeUse? Map(Type type, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member = null, bool nullableRoot = false)
+        => Map(type, null, direction, path, isRoot, member, nullableRoot);
+
+    /// <summary>
+    /// Maps the type of a body with the annotations of the place that names it: the handler's parameter or its return type.
+    /// <paramref name="annotated"/> is asked only where the application takes the annotations of items
+    /// (<see cref="Bindings.JsonCollectionOptions.RespectNullableAnnotations"/>), and answers null for a body that only metadata names.
+    /// </summary>
+    internal TypeUse? MapBody(Type type, Func<AnnotatedType?> annotated, WireDirection direction, string path, bool nullableRoot = false)
+        => Map(type, options.Collections.RespectNullableAnnotations ? annotated() : null, direction, path, isRoot: true, member: null, nullableRoot);
+
+    private TypeUse? Map(Type type, AnnotatedType? annotated, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member = null, bool nullableRoot = false)
     {
         // the builder compares what each profile describes under one model id (ContractBuilder.ProfileConflicts)
         var outer = builder.ActiveProfileId;
         builder.ActiveProfileId = profile.Profile.Id;
         try
         {
-            return MapInProfile(type, direction, path, isRoot, member, nullableRoot);
+            return MapInProfile(type, annotated, direction, path, isRoot, member, nullableRoot);
         }
         finally
         {
@@ -211,7 +222,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    private TypeUse? MapInProfile(Type type, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member, bool nullableRoot)
+    private TypeUse? MapInProfile(Type type, AnnotatedType? annotated, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member, bool nullableRoot)
     {
         var numbers = NumbersFor(member);
         var nullable = false;
@@ -233,7 +244,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             nullable = direction == WireDirection.ServerWrite ? member.IsGetNullable || !profile.Options.RespectNullableAnnotations : member.IsSetNullable;
         }
 
-        var use = MapCore(type, direction, path, isRoot, member, numbers);
+        var use = MapCore(type, Annotations(type, annotated), direction, path, isRoot, member, numbers);
         if (use is null)
         {
             return null;
@@ -318,7 +329,19 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    private TypeUse? MapCore(Type type, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member, NumberProfile numbers)
+    /// <summary>The annotations to map a type with: none without the option, so that items stay what System.Text.Json allows; unknown ones where <paramref name="annotated"/> is another type.</summary>
+    private AnnotatedType? Annotations(Type type, AnnotatedType? annotated)
+    {
+        if (!options.Collections.RespectNullableAnnotations)
+        {
+            return null;
+        }
+
+        var named = annotated?.WithoutNullable() ?? AnnotatedType.Plain(type);
+        return named.Type == type ? named : AnnotatedType.Unknown(type);
+    }
+
+    private TypeUse? MapCore(Type type, AnnotatedType? annotated, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member, NumberProfile numbers)
     {
         if (member?.CustomConverter is { } custom && !IsBuiltinConverter(custom))
         {
@@ -344,7 +367,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             var anyOrNull = builder.Nullable(anyJson);
             RecordAdapter(anyOrNull, typeof(JsonNode), numbers);
             RecordTypeScope(type);
-            var nodesId = ModelId(type, direction);
+            var nodesId = ModelId(type, null, direction);
             TypeUse nodesUse;
             if (type == typeof(JsonObject))
             {
@@ -382,7 +405,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return scalarUse;
         }
 
-        var key = (type, direction);
+        // List<string> and List<string?> are one CLR type and two models
+        var key = (type, annotated is { HoldsNull: true } ? CleanName(type, annotated) : "", direction);
         if (_cache.TryGetValue(key, out var cached))
         {
             return cached;
@@ -390,7 +414,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         if (_inProgress.Contains(key))
         {
-            var id = ModelId(type, direction);
+            var id = ModelId(type, annotated, direction);
             return new TypeUse { TypeId = id, CodecId = id + ".codec", SemanticNullable = false };
         }
 
@@ -480,9 +504,9 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         {
             TypeUse? result = info.Kind switch
             {
-                JsonTypeInfoKind.Enumerable => MapEnumerable(type, info, direction, path),
-                JsonTypeInfoKind.Dictionary => MapDictionary(type, info, direction, path, numbers),
-                JsonTypeInfoKind.Object => MapObject(type, info, direction, path),
+                JsonTypeInfoKind.Enumerable => MapEnumerable(type, annotated, info, direction, path),
+                JsonTypeInfoKind.Dictionary => MapDictionary(type, annotated, info, direction, path, numbers),
+                JsonTypeInfoKind.Object => MapObject(type, annotated, info, direction, path),
                 _ when type.IsEnum => MapEnum(type, member),
                 _ => Unsupported(type, path, $"type '{type}' (JsonTypeInfoKind.None with converter {info.Converter.GetType().Name}) is not a standard Tisilia type; it needs a qualified additional codec — Int128, UInt128, Half, Uri and Version have one: TisiliaOptions.Codecs.AddAdditionalCodecs(contentRoot)"),
             };
@@ -586,10 +610,14 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    /// <summary>The nullable form of a collection item or dictionary value of reference type: System.Text.Json never enforces the nullability of collection elements (learn.microsoft.com "Respect nullable annotations", limitations), so null items are read and written.</summary>
-    private TypeUse NullableItem(TypeUse use, Type clrType)
+    /// <summary>
+    /// The nullable form of a collection item or dictionary value of reference type: System.Text.Json never enforces the nullability of
+    /// collection elements (learn.microsoft.com "Respect nullable annotations", limitations), so null items are read and written whatever
+    /// the annotation says, unless the application declares that its annotations hold (<paramref name="annotated"/>: the item as written).
+    /// </summary>
+    private TypeUse NullableItem(TypeUse use, Type clrType, AnnotatedType? annotated)
     {
-        if (use.SemanticNullable || clrType.IsValueType)
+        if (use.SemanticNullable || clrType.IsValueType || annotated is { MayBeNull: false })
         {
             return use;
         }
@@ -703,7 +731,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     private string ModelPrefix => (modelScope ?? options.ApiId) + ".";
 
-    private string ModelId(Type type, WireDirection direction) => ModelPrefix + ProfileContext.IdPart(ModelPrefix, CleanName(type), "." + DirectionSuffix(direction), IdReserve) + "." + DirectionSuffix(direction);
+    private string ModelId(Type type, AnnotatedType? annotated, WireDirection direction)
+        => ModelPrefix + ProfileContext.IdPart(ModelPrefix, ProfileContext.IdText(CleanName(type, annotated)), "." + DirectionSuffix(direction), IdReserve) + "." + DirectionSuffix(direction);
 
     private string NeutralModelId(Type type) => ModelPrefix + ProfileContext.IdPart(ModelPrefix, CleanName(type), ".string", IdReserve);
 
@@ -712,11 +741,13 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     /// index Roslyn assigns across the whole assembly: an unrelated anonymous type elsewhere can renumber them. Their identity in
     /// the contract is their shape — member names and types — which is all the wire depends on.
     /// </summary>
-    private static bool IsAnonymous(Type type)
+    internal static bool IsAnonymous(Type type)
         => type.Namespace is null && type.Name.Contains("AnonymousType", StringComparison.Ordinal) && type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), inherit: false);
 
-    internal static string CleanName(Type type)
+    /// <summary>The CLR name of a type in the contract; <paramref name="annotated"/> adds the <c>?</c> of the types inside it that may be null (<c>List&lt;System.String?&gt;</c>).</summary>
+    internal static string CleanName(Type type, AnnotatedType? annotated = null)
     {
+        string Inner(Type inner, int index) => annotated?.Arguments[index] is { } part ? CleanName(inner, part) + (part.MayBeNull ? "?" : "") : CleanName(inner);
         if (IsAnonymous(type))
         {
             return "Anonymous{" + string.Join(",", type.GetProperties().Select(p => p.Name + ":" + CleanName(p.PropertyType))) + "}";
@@ -731,22 +762,24 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 name = name[..tick];
             }
 
-            return name + "<" + string.Join(",", type.GetGenericArguments().Select(CleanName)) + ">";
+            return name + "<" + string.Join(",", type.GetGenericArguments().Select(Inner)) + ">";
         }
 
         if (type.IsArray)
         {
-            return CleanName(type.GetElementType()!) + "[]";
+            return Inner(type.GetElementType()!, 0) + "[]";
         }
 
         return type.FullName ?? type.Name;
     }
 
-    internal static string BaseTsName(Type type)
+    /// <summary>The stem of a type's TypeScript name; <paramref name="annotated"/> marks the types inside it that may be null (<c>PageOfStringOrNull</c>).</summary>
+    internal static string BaseTsName(Type type, AnnotatedType? annotated = null)
     {
+        string Inner(Type inner, int index) => annotated?.Arguments[index] is { } part ? BaseTsName(inner, part) + OrNull(part) : BaseTsName(inner);
         if (type.IsArray)
         {
-            return BaseTsName(type.GetElementType()!) + "Array";
+            return Inner(type.GetElementType()!, 0) + "Array";
         }
 
         if (IsAnonymous(type))
@@ -756,7 +789,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         // closed generic DTOs (Page<User>, Page<Order>) are different models: their arguments are part of the TypeScript name
-        var arguments = type.IsGenericType && !type.IsGenericTypeDefinition ? "Of" + string.Join("And", type.GetGenericArguments().Select(BaseTsName)) : "";
+        var arguments = type.IsGenericType && !type.IsGenericTypeDefinition ? "Of" + string.Join("And", type.GetGenericArguments().Select(Inner)) : "";
         var name = type.Name;
         var tick = name.IndexOf('`', StringComparison.Ordinal);
         if (tick >= 0)
@@ -767,6 +800,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var s = AsciiNamePart(name) + arguments;
         return s.Length == 0 || char.IsAsciiDigit(s[0]) ? "T" + s : s;
     }
+
+    private static string OrNull(AnnotatedType? item) => item is { MayBeNull: true } ? "OrNull" : "";
 
     /// <summary>
     /// A name part for a TypeScript name, which the contract schema restricts to ASCII (<c>^[A-Za-z_$][A-Za-z0-9_$]*$</c>): ASCII letters, digits and
@@ -820,7 +855,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         return s.Length == 0 ? "Variant" : char.ToUpperInvariant(s[0]) + s[1..];
     }
 
-    private TypeUse? MapEnumerable(Type type, JsonTypeInfo info, WireDirection direction, string path)
+    private TypeUse? MapEnumerable(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path)
     {
         var elementType = info.ElementType;
         if (elementType is null)
@@ -828,17 +863,18 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return Unsupported(type, path, $"collection '{type}' has no element type");
         }
 
-        var element = Map(elementType, direction, path + "/element", isRoot: false);
+        var item = annotated?.Item(elementType, dictionary: false);
+        var element = Map(elementType, item, direction, path + "/element", isRoot: false);
         if (element is null)
         {
             return null;
         }
 
-        var elementName = builder.GetType(element.TypeId)?.TsName ?? "Item";
-        element = NullableItem(element, elementType);
-        RecordTypeScope(type);
-        var arrayId = ModelId(type, direction);
-        var arrayUse = builder.ArrayOf(arrayId, UniqueTsName(Capitalize(elementName) + "Array", arrayId, direction), CleanName(type), element,
+        var elementName = (builder.GetType(element.TypeId)?.TsName ?? "Item") + OrNull(item);
+        element = NullableItem(element, elementType, item);
+        RecordTypeScope(type, annotated);
+        var arrayId = ModelId(type, annotated, direction);
+        var arrayUse = builder.ArrayOf(arrayId, UniqueTsName(Capitalize(elementName) + "Array", arrayId, direction), CleanName(type, annotated), element,
             writeReferenceMetadata: WritesReferenceMetadata(type, info.Converter, direction, path), readReferenceMetadata: ReadsReferenceMetadata(type, info, direction));
         // the model has both capabilities whichever direction built it: the read normalizes for every use of the CLR type
         if (NormalizingCollection(type) is { } aspects)
@@ -871,7 +907,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    private TypeUse? MapDictionary(Type type, JsonTypeInfo info, WireDirection direction, string path, NumberProfile numbers)
+    private TypeUse? MapDictionary(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path, NumberProfile numbers)
     {
         var keyType = info.KeyType;
         var valueType = info.ElementType;
@@ -920,21 +956,22 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return null;
         }
 
-        var value = Map(valueType, direction, path + "/value", isRoot: false);
+        var item = annotated?.Item(valueType, dictionary: true);
+        var value = Map(valueType, item, direction, path + "/value", isRoot: false);
         if (value is null)
         {
             return null;
         }
 
-        var valueName = builder.GetType(value.TypeId)?.TsName ?? "Value";
-        value = NullableItem(value, valueType);
+        var valueName = (builder.GetType(value.TypeId)?.TsName ?? "Value") + OrNull(item);
+        value = NullableItem(value, valueType, item);
 
         // The comparer is an instance property invisible in metadata: the ordinal default is recorded and API authors
         // register a comparer binding for case-insensitive dictionaries.
         var comparerId = builder.StandardComparer(keyScalar ?? (keyType == typeof(DateTime) ? DateTimeScalar(null) : "string"));
-        RecordTypeScope(type);
-        var mapId = ModelId(type, direction);
-        var mapUse = builder.MapOf(mapId, UniqueTsName(Capitalize(valueName) + "Map", mapId, direction), CleanName(type), key, value, comparerId,
+        RecordTypeScope(type, annotated);
+        var mapId = ModelId(type, annotated, direction);
+        var mapUse = builder.MapOf(mapId, UniqueTsName(Capitalize(valueName) + "Map", mapId, direction), CleanName(type, annotated), key, value, comparerId,
             writeReferenceMetadata: WritesReferenceMetadata(type, info.Converter, direction, path), readReferenceMetadata: ReadsReferenceMetadata(type, info, direction));
         // DictionaryKeyPolicy is applied when System.Text.Json writes string and enum keys, never when it reads them (observed on .NET 11):
         // the response does not keep the key names of the value the server holds
@@ -1162,13 +1199,13 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     private sealed record MemberPlan(JsonPropertyInfo Property, Presence Presence, IgnoreCondition Ignore, bool CanRead, bool CanWrite);
 
-    private TypeUse? MapObject(Type type, JsonTypeInfo info, WireDirection direction, string path, string? variantId = null, string? variantTsName = null)
+    private TypeUse? MapObject(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path, string? variantId = null, string? variantTsName = null)
     {
         // a variant of a polymorphic type is the derived type's own contract plus the discriminator: even when the derived type is
         // itself polymorphic (the base listed as one of its own variants), the variant is a plain object, never the union again
         if (variantId is null && info.PolymorphismOptions is { } poly)
         {
-            return MapPolymorphic(type, poly, direction, path);
+            return MapPolymorphic(type, annotated, poly, direction, path);
         }
 
         // Populate (type-level attribute or options preference) applies to every member that can be populated; each such member
@@ -1177,7 +1214,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         // The effect of constructors, initializers and serialization callbacks is registered per type; callbacks
         // (IJsonOnDeserializing etc.) are detected and need a registration, other kinds are declared by the application
-        var id = variantId ?? ModelId(type, direction);
+        var id = variantId ?? ModelId(type, annotated, direction);
         var hasCallbacks = info.OnDeserializing is not null || info.OnDeserialized is not null || info.OnSerializing is not null || info.OnSerialized is not null;
         var typeRegistration = options.Behaviors.FindType(type);
         if (hasCallbacks && typeRegistration?.Kind != BehaviorKind.Callback)
@@ -1190,7 +1227,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var opaque = false;
         if (typeRegistration is not null)
         {
-            var typeBehaviorId = RegisterBehavior(type, null, typeRegistration, path);
+            var typeBehaviorId = RegisterBehavior(type, annotated, null, typeRegistration, path);
             if (typeBehaviorId is null)
             {
                 return null;
@@ -1298,7 +1335,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 continue;
             }
 
-            var use = wrapper is not null ? MapWrapped(prop, wrapper, direction, pPath) : Map(prop.PropertyType, direction, pPath, isRoot: false, prop);
+            var written = MemberAnnotations(annotated, prop, direction);
+            var use = wrapper is not null ? MapWrapped(prop, written, wrapper, direction, pPath) : Map(prop.PropertyType, written, direction, pPath, isRoot: false, prop);
             if (use is null)
             {
                 failed = true;
@@ -1352,7 +1390,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             IReadOnlyList<string>? behaviorIds = null;
             if (memberRegistration is not null)
             {
-                var behaviorId = RegisterBehavior(type, prop.Name, memberRegistration, pPath);
+                var behaviorId = RegisterBehavior(type, annotated, prop.Name, memberRegistration, pPath);
                 if (behaviorId is null)
                 {
                     failed = true;
@@ -1376,11 +1414,11 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
             // the use is direction-specific (a request model's codec has no response capability): each direction records its own codec
             // id and the scope merges the two when the type is used both ways (SV20)
-            profile.AddScope(CleanName(type) + "." + prop.Name, ScopeKind.Member, canRead && direction == WireDirection.ServerRead ? use.CodecId : null, canWrite && direction == WireDirection.ServerWrite ? use.CodecId : null, prop.IsRequired,
+            profile.AddScope(CleanName(type, annotated) + "." + prop.Name, ScopeKind.Member, canRead && direction == WireDirection.ServerRead ? use.CodecId : null, canWrite && direction == WireDirection.ServerWrite ? use.CodecId : null, prop.IsRequired,
                 prop.IsGetNullable ? Nullability.Yes : Nullability.No, prop.IsSetNullable ? Nullability.Yes : Nullability.No, creation, ignore, behaviorIds);
             if (wrapper is not null)
             {
-                profile.SetPresenceWrapper(CleanName(type) + "." + prop.Name, new Contract.PresenceWrapper { ClrType = CleanName(wrapper.OpenType), PresentMember = wrapper.PresentMember, ValueMember = wrapper.ValueMember });
+                profile.SetPresenceWrapper(CleanName(type, annotated) + "." + prop.Name, new Contract.PresenceWrapper { ClrType = CleanName(wrapper.OpenType), PresentMember = wrapper.PresentMember, ValueMember = wrapper.ValueMember });
             }
             props.Add(new PropertySpec(prop.Name, use, presence, presence, presence));
             documented.Add(new DocumentedMember(prop.Name, prop.PropertyType, memberInfo, prop.AssociatedParameter?.AttributeProvider, OptionsFor(prop)));
@@ -1391,8 +1429,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return null;
         }
 
-        RecordTypeScope(type, typeBehaviorIds);
-        var objectUse = builder.ObjectOf(id, variantTsName ?? ObjectTsName(BaseTsName(type), id, direction), CleanName(type), props, profile.NameMatchingId, profile.DuplicatePolicyId,
+        RecordTypeScope(type, annotated, typeBehaviorIds);
+        var objectUse = builder.ObjectOf(id, variantTsName ?? ObjectTsName(BaseTsName(type, annotated), id, direction), CleanName(type, annotated), props, profile.NameMatchingId, profile.DuplicatePolicyId,
             readAdditional: additional, writeAdditional: additional, extension: extension,
             emitRead: direction == WireDirection.ServerRead, emitWrite: direction == WireDirection.ServerWrite,
             writeReferenceMetadata: WritesReferenceMetadata(type, info.Converter, direction, path), readReferenceMetadata: ReadsReferenceMetadata(type, info, direction));
@@ -1427,11 +1465,28 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     /// The value of a presence wrapper member: the wrapper's type argument as the wrapper's converter reads and writes it, with the
     /// profile's options, and nullable when the member's own converter reads JSON null as a present wrapper that holds null (observed).
     /// </summary>
-    private TypeUse? MapWrapped(JsonPropertyInfo prop, PresenceWrapperRegistration wrapper, WireDirection direction, string path)
+    private TypeUse? MapWrapped(JsonPropertyInfo prop, AnnotatedType? annotated, PresenceWrapperRegistration wrapper, WireDirection direction, string path)
     {
         var value = prop.PropertyType.GetGenericArguments()[0];
         var nullable = ReadsNullAsPresent(prop, wrapper);
-        return Map(nullable ? value : Nullable.GetUnderlyingType(value) ?? value, direction, path, isRoot: false, member: null, nullableRoot: nullable);
+        return Map(nullable ? value : Nullable.GetUnderlyingType(value) ?? value, annotated?.Arguments[0], direction, path, isRoot: false, member: null, nullableRoot: nullable);
+    }
+
+    /// <summary>
+    /// The type of a member as C# wrote it: at the constructor parameter that a request is read into, else at the property or field.
+    /// Unknown for a member that a type info modifier added or gave another type.
+    /// </summary>
+    private static AnnotatedType? MemberAnnotations(AnnotatedType? owner, JsonPropertyInfo prop, WireDirection direction)
+    {
+        if (owner is null)
+        {
+            return null;
+        }
+
+        var read = direction == WireDirection.ServerRead ? prop.AssociatedParameter?.AttributeProvider as ParameterInfo : null;
+        return prop.AttributeProvider is MemberInfo member && owner.Member(member, read) is { } written && written.Type == prop.PropertyType
+            ? written
+            : AnnotatedType.Unknown(prop.PropertyType);
     }
 
     private bool ReadsNullAsPresent(JsonPropertyInfo prop, PresenceWrapperRegistration wrapper)
@@ -1512,7 +1567,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     private static string Trimmed(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 
-    private TypeUse? MapPolymorphic(Type type, JsonPolymorphismOptions poly, WireDirection direction, string path)
+    private TypeUse? MapPolymorphic(Type type, AnnotatedType? annotated, JsonPolymorphismOptions poly, WireDirection direction, string path)
     {
         if (poly.UnknownDerivedTypeHandling != JsonUnknownDerivedTypeHandling.FailSerialization)
         {
@@ -1531,8 +1586,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         var discriminator = poly.TypeDiscriminatorPropertyName ?? "$type";
-        var id = ModelId(type, direction);
-        var unionTsName = ObjectTsName(BaseTsName(type), id, direction);
+        var id = ModelId(type, annotated, direction);
+        var unionTsName = ObjectTsName(BaseTsName(type, annotated), id, direction);
         var variants = new List<UnionVariant>();
         var wireVariants = new List<TaggedVariant>();
         var deps = new List<string>();
@@ -1555,9 +1610,14 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             // the variant's own model: the same derived type used directly (declared type Dog, no discriminator on the wire) is a
             // different model, and the base type may be one of its own variants
             // under the mapper's model scope like every other model: a profile with its own scope describes its variants itself
-            var variantId = ModelPrefix + ProfileContext.IdPart(ModelPrefix, CleanName(type) + "." + tagText, "." + DirectionSuffix(direction), IdReserve) + "." + DirectionSuffix(direction);
-            var variantTsName = ObjectTsName(derived.DerivedType == type ? BaseTsName(type) + TagName(tagText) : BaseTsName(derived.DerivedType), variantId, direction, unionTsName);
-            var derivedUse = MapDerivedWithDiscriminator(type, derived.DerivedType, derivedInfo, discriminator, tag, direction, path + "/" + derived.DerivedType.Name, variantId, variantTsName);
+            var variantId = ModelPrefix + ProfileContext.IdPart(ModelPrefix, ProfileContext.IdText(CleanName(type, annotated)) + "." + tagText, "." + DirectionSuffix(direction), IdReserve) + "." + DirectionSuffix(direction);
+            // [JsonDerivedType] names a derived type without annotations: where a type argument of the base type may be null, so may those of
+            // a generic derived type
+            var variant = derived.DerivedType == type ? annotated
+                : annotated is null ? null
+                : annotated.HoldsNull ? AnnotatedType.Unknown(derived.DerivedType) : AnnotatedType.Plain(derived.DerivedType);
+            var variantTsName = ObjectTsName(derived.DerivedType == type ? BaseTsName(type, annotated) + TagName(tagText) : BaseTsName(derived.DerivedType, variant), variantId, direction, unionTsName);
+            var derivedUse = MapDerivedWithDiscriminator(type, derived.DerivedType, variant, derivedInfo, discriminator, tag, direction, path + "/" + derived.DerivedType.Name, variantId, variantTsName);
             if (derivedUse is null)
             {
                 return null;
@@ -1587,7 +1647,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return Unsupported(type, path, $"polymorphic type '{type}' declares no derived types");
         }
 
-        builder.AddType(new Model { Id = id, TsName = unionTsName, ClrIdentity = CleanName(type), Shape = new UnionShape { Variants = variants } });
+        builder.AddType(new Model { Id = id, TsName = unionTsName, ClrIdentity = CleanName(type, annotated), Shape = new UnionShape { Variants = variants } });
         Documented.Add(new DocumentedType(id, type, []));
         var wireId = id + (direction == WireDirection.ServerRead ? ".read" : ".write");
         // a value written before is {"$ref": id} whichever variant it is; each variant's own wire carries its $id
@@ -1633,14 +1693,14 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             Dependencies = deps.Distinct(StringComparer.Ordinal).ToList(),
             ProfileIds = [],
         });
-        RecordTypeScope(type);
+        RecordTypeScope(type, annotated);
         return new TypeUse { TypeId = id, CodecId = id + ".codec", SemanticNullable = false };
     }
 
     /// <summary>A derived type as an object model whose wire carries the discriminator as a required literal property (SV13/SV50).</summary>
-    private TypeUse? MapDerivedWithDiscriminator(Type baseType, Type derivedType, JsonTypeInfo derivedInfo, string discriminator, DiscriminatorTag tag, WireDirection direction, string path, string variantId, string variantTsName)
+    private TypeUse? MapDerivedWithDiscriminator(Type baseType, Type derivedType, AnnotatedType? annotated, JsonTypeInfo derivedInfo, string discriminator, DiscriminatorTag tag, WireDirection direction, string path, string variantId, string variantTsName)
     {
-        var baseUse = MapObject(derivedType, derivedInfo, direction, path, variantId, variantTsName);
+        var baseUse = MapObject(derivedType, annotated, derivedInfo, direction, path, variantId, variantTsName);
         if (baseUse is not null)
         {
             // the derived codec's runner adapter serializes and deserializes through the polymorphic base type: System.Text.Json
@@ -1766,9 +1826,9 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         return (IgnoreCondition)Enum.Parse(typeof(IgnoreCondition), prop.Options.DefaultIgnoreCondition.ToString());
     }
 
-    private void RecordTypeScope(Type type, IReadOnlyList<string>? behaviorIds = null)
+    private void RecordTypeScope(Type type, AnnotatedType? annotated = null, IReadOnlyList<string>? behaviorIds = null)
     {
-        profile.AddScope(CleanName(type), ScopeKind.Type, null, null, false, Nullability.Unknown, Nullability.Unknown,
+        profile.AddScope(CleanName(type, annotated), ScopeKind.Type, null, null, false, Nullability.Unknown, Nullability.Unknown,
             profile.Options.PreferredObjectCreationHandling == JsonObjectCreationHandling.Populate ? ObjectCreationHandling.Populate : ObjectCreationHandling.Replace,
             (IgnoreCondition)Enum.Parse(typeof(IgnoreCondition), profile.Options.DefaultIgnoreCondition.ToString()), behaviorIds);
     }
@@ -2151,15 +2211,15 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     /// affected model to itself — the suite projects the generated value with it and both runners must agree —
     /// and opaque effects make the owner's equivalences G1 (the caller downgrades them).
     /// </summary>
-    private string? RegisterBehavior(Type type, string? memberName, BehaviorRegistration reg, string pPath)
+    private string? RegisterBehavior(Type type, AnnotatedType? annotated, string? memberName, BehaviorRegistration reg, string pPath)
     {
-        var clrPath = CleanName(type) + (memberName is null ? "" : "." + memberName);
+        var clrPath = CleanName(type, annotated) + (memberName is null ? "" : "." + memberName);
         if (_behaviors.TryGetValue(clrPath, out var known))
         {
             return known;
         }
 
-        var modelId = ModelId(type, IsWriteSide(reg.Kind) ? WireDirection.ServerWrite : WireDirection.ServerRead);
+        var modelId = ModelId(type, annotated, IsWriteSide(reg.Kind) ? WireDirection.ServerWrite : WireDirection.ServerRead);
         var normalized = reg.Effect == BehaviorEffect.Normalized;
         if (normalized && (reg.ProjectionDotnetExport is null || reg.ProjectionTypescriptExport is null))
         {
@@ -2216,7 +2276,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             {
                 AddExport(reg.ProjectionDotnetExport!, ExportRole.Projection, ArtifactTarget.Dotnet);
                 AddExport(reg.ProjectionTypescriptExport!, ExportRole.Projection, ArtifactTarget.Browser, ArtifactTarget.Node);
-                projectionId = reg.ModuleId + ".projection." + ProfileContext.IdPart(reg.ModuleId + ".projection.", clrPath, "", 0);
+                projectionId = reg.ModuleId + ".projection." + ProfileContext.IdPart(reg.ModuleId + ".projection.", ProfileContext.IdText(clrPath), "", 0);
                 builder.AddProjection(new Projection
                 {
                     Id = projectionId,
@@ -2234,7 +2294,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             implementation = new ModuleImpl { ModuleId = reg.ModuleId, ExportName = reg.DotnetBehaviorExport };
         }
 
-        var behaviorId = profile.Profile.Id + ".behavior." + ProfileContext.IdPart(profile.Profile.Id + ".behavior.", clrPath, "", 0);
+        var behaviorId = profile.Profile.Id + ".behavior." + ProfileContext.IdPart(profile.Profile.Id + ".behavior.", ProfileContext.IdText(clrPath), "", 0);
         profile.AddBehavior(new Behavior
         {
             Id = behaviorId,

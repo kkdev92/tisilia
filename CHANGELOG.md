@@ -21,6 +21,10 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   them, and `execute` and `useTisiliaOperation` return the result of the operation, without type arguments.
 - A client has a second method for an operation that answers with a file: `reportsGetDownload` writes the file to a sink as it
   arrives, with the options and the contract guard of the client. Until now that took `download` of the runtime and the operation.
+- `TisiliaOptions.Collections.RespectNullableAnnotations` takes the items of collections and the values of dictionaries as the
+  C# code annotates them. With it a `List<string>` is `readonly string[]` in the client, and a null that the server writes
+  there all the same is a `codec-failure` that names the item. By default an item may be null, because System.Text.Json has no
+  option that refuses one, and contracts stay as they are.
 
 ### Changed
 

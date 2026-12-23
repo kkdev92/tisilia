@@ -218,6 +218,9 @@ as part of development and CI. It generates clients for ASP.NET Core APIs and re
   can be held by its names (`TisiliaOptions.Enums`, or a [paired codec](docs/paired-codecs.md#an-enum-held-by-name) for a
   converter of your own); one whose converter reads integers and a `[Flags]` enum keep their
   integers, with a warning (SV49).
+- **Null items.** System.Text.Json reads and writes a null item of a `List<string>` whatever the annotation says, so the
+  items of collections and the values of dictionaries may be null in the client. `TisiliaOptions.Collections` takes them as
+  the C# code annotates them: that is the application's word, and a null that arrives all the same is a `codec-failure`.
 - **Members a request leaves out.** A presence wrapper (`TisiliaOptions.PresenceWrappers`) makes an object member
   optional in both directions; inside a collection, a dictionary or a body it is a converter like any other. A response
   member whose absent state System.Text.Json would write, and a request member the server holds as present when it is

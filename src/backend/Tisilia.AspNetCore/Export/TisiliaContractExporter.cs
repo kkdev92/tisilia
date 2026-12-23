@@ -463,7 +463,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 return;
             }
 
-            var use = mapper().Map(type, WireDirection.ServerRead, pPath, isRoot: true);
+            var use = mapper().MapBody(type, () => ParameterAnnotations(p.ParameterDescriptor), WireDirection.ServerRead, pPath);
             if (use is null)
             {
                 return;
@@ -910,7 +910,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                             "declare the event data type (SseItem<T> with a string or a JSON type) to have the client decode it");
                     }
                     var textEvents = dataType == typeof(string) || opaqueEvents;
-                    var eventUse = textEvents ? builder.Scalar("string") : eventMapper().Map(dataType, WireDirection.ServerWrite, rPath + "/body/use", isRoot: true, nullableRoot: !dataType.IsValueType);
+                    var eventUse = textEvents ? builder.Scalar("string") : eventMapper().MapBody(dataType, () => AnnotatedType.Response(handler, dataType), WireDirection.ServerWrite, rPath + "/body/use", nullableRoot: !dataType.IsValueType);
                     if (eventUse is null) { continue; }
                     _responses.Add(new Response
                     {
@@ -1125,7 +1125,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
                 var mapped = nullIsNoContent ? Nullable.GetUnderlyingType(bodyType!) ?? bodyType!
                     : returnsValue && returnedValueMayBeNull && bodyType!.IsValueType && Nullable.GetUnderlyingType(bodyType) is null ? typeof(Nullable<>).MakeGenericType(bodyType) : bodyType!;
-                var use = responseMapper(status).Map(mapped, WireDirection.ServerWrite, rPath, isRoot: true, nullableRoot: returnsValue && returnedValueMayBeNull && !nullIsNoContent);
+                var use = responseMapper(status).MapBody(mapped, () => AnnotatedType.Response(handler, bodyType!), WireDirection.ServerWrite, rPath, nullableRoot: returnsValue && returnedValueMayBeNull && !nullIsNoContent);
                 if (use is null)
                 {
                     continue;
@@ -1514,6 +1514,14 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
         return false;
     }
+
+    /// <summary>The type of a body as the handler's parameter, or the controller's bound property, writes it; null for a body that only metadata names.</summary>
+    private static AnnotatedType? ParameterAnnotations(Microsoft.AspNetCore.Mvc.Abstractions.ParameterDescriptor? descriptor) => descriptor switch
+    {
+        Microsoft.AspNetCore.Mvc.Infrastructure.IParameterInfoParameterDescriptor { ParameterInfo: { } parameter } => AnnotatedType.Of(parameter),
+        Microsoft.AspNetCore.Mvc.Infrastructure.IPropertyInfoParameterDescriptor { PropertyInfo: { DeclaringType: { } controller } property } => AnnotatedType.Plain(controller).Member(property, null),
+        _ => null,
+    };
 
     /// <summary>The value type a handler returns: T of T, Task&lt;T&gt;, ValueTask&lt;T&gt; and ActionResult&lt;T&gt;; null for results (IResult, IActionResult) and void.</summary>
     private static Type? ReturnedValueType(Type result)

@@ -51,6 +51,12 @@ public sealed class TisiliaOptions
     public EnumDomainCollection Enums { get; } = new();
 
     /// <summary>
+    /// Whether the items of JSON collections may be null: every item of a reference type (the default), or those the nullable
+    /// annotations of the C# code say. Never changes what the server reads or writes.
+    /// </summary>
+    public JsonCollectionOptions Collections { get; } = new();
+
+    /// <summary>
     /// Generic structs that hold whether an object member was sent (<c>Optional&lt;T&gt;</c>), so that a request can leave a member out,
     /// send null or send a value. A member of a declared wrapper type is the wrapper's value in the contract, and optional.
     /// </summary>
