@@ -113,7 +113,7 @@ dotnet tisilia generate --config tisilia.json
 `init` writes `tisilia.json` with the default settings and takes the `apiId` from the contract. Paths in the
 config are relative to it and may not leave its directory, so put it where both the contract and the output are below it
 (the repository root). `--module-mode nodenext` targets Node ESM; the default `bundler` targets Vite, Nuxt and other bundlers
-([A client the bundler compiles](conformance.md#a-client-the-bundler-compiles) says how conformance evidence qualifies one).
+([A client the bundler compiles](conformance.md#a-client-the-bundler-compiles) shows a conformance run for one).
 
 The output directory is owned by the generator (`tisilia.generation-manifest.json` records what it wrote): a file it did not
 write is never overwritten, and a generated file you edited only with `--force`. A manifest `generate` cannot read — broken,
@@ -1172,6 +1172,7 @@ header of [the contract guard](#the-contract-guard).
 | `the application did not finish the export within 120 s` | the application does not call `AddTisilia`, or its startup takes longer: `--timeout <seconds>` |
 | `1 difference(s) … run generate` (`check`, exit 4) | regenerate and commit the output |
 | `… check with that evidence before you generate` (`check`, exit 4, after a TIS1604 warning) | the output was generated with conformance evidence: pass `check` the same `--evidence` and `--trusted-issuer` |
+| `compiled files next to the generated ones` (`conformance`, TIS1507) | a bundler loads them in place of the generated TypeScript: delete them, or compile the whole output there ([details](conformance.md#a-client-the-bundler-compiles)) |
 | `… were compiled from the previous output, and generation changed or removed the .ts next to them` (`generate`, TIS1507) | compile the output again, run `conformance` again when evidence qualifies it, and delete the `.js` of a file generation removed |
 | a browser call returns `transport-failure`, `reason: "network"`, "Failed to fetch (the cause is not exposed to scripts …)", although the API is up | browsers do not tell scripts why a fetch failed; their developer console does. Usually CORS (section 5) or a redirect, which the client never follows: cookie authentication still sends unauthenticated calls of minimal API handlers returning `IResult` (`Results.Ok(…)`), `string` or `void` to its login page (302) — call `.DisableCookieRedirect()` on them or their group to get 401/403. Node's fetch names it: `reason: "redirect"` |
 | a controller call returns `unexpected-response` with status 400 | `[ApiController]` model validation answers 400 with a `ValidationProblemDetails` the action does not declare (responses the pipeline writes before the action runs are not part of its cases); declare `[ProducesResponseType<ValidationProblemDetails>(400)]` to get a typed case |

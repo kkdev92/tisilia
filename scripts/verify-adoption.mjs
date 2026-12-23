@@ -59,6 +59,21 @@ try {
   await writeFile(resolve(out, "tisilia.config.json"), JSON.stringify({ format: "tisilia.config", version: "0.1", apiId: "adoption-api", contract: "adoption.contract.json", output: "generated", target: { typescriptMinimumMajor: 6, ecmaScript: "ES2022", moduleMode: "bundler" }, selection: "explicit", coveragePolicy: "development", modules: [], portableProjects: [], limits: { maxBodyBytes: 16777216, maxDepth: 64, maxTokens: 1000000, maxNumberCharacters: 4096, timeoutMs: 30000, maxDiagnosticBytes: 262144 }, nuxt: { enabled: false, hydration: "browser-safe-only", sharedCache: false } }, null, 2));
   await command(["generate", "--config", resolve(out, "tisilia.config.json")]);
   await command(["check", "--config", resolve(out, "tisilia.config.json")]);
+  // The client is TypeScript only, for a bundler. A conformance run compiles it for itself and leaves the output as it is. What it
+  // observed is what qualified-only publishes, and a run on that smaller client finds the same operations.
+  const everyOperation = resolve(out, "tisilia.config.json"), qualifiedOnly = resolve(out, "qualified-only.config.json");
+  await writeFile(qualifiedOnly, JSON.stringify({ ...JSON.parse(await readFile(everyOperation, "utf8")), coveragePolicy: "qualified-only" }));
+  const conformance = async (config, evidence) => {
+    const files = () => readdir(resolve(out, "generated"), { recursive: true }), before = await files();
+    const { stdout } = await command(["conformance", "--config", config, "--project", project, "--allow-execute-adapters", "--no-build", "--cases", "2", "--output", evidence, "--format", "json"]);
+    assert.deepEqual(await files(), before);
+    const { result } = JSON.parse(stdout); assert.equal(result.client.executed, "typescript");
+    for (const name of ["generate", "check"]) await command([name, "--config", qualifiedOnly, "--evidence", evidence, "--trusted-issuer", "local"]);
+    return result.operations.filter(o => o.status === "qualified").map(o => o.operationId);
+  };
+  const observed = await conformance(everyOperation, resolve(out, "every-operation.evidence.json")); assert.equal(observed.length, 42);
+  assert.deepEqual(await conformance(qualifiedOnly, resolve(out, "qualified-only.evidence.json")), observed);
+  for (const name of ["generate", "check"]) await command([name, "--config", everyOperation]);
   const bundle = async (entry, file) => build({ entryPoints: [resolve(root, entry)], outfile: resolve(out, file), bundle: true, format: "esm", platform: "browser", target: "es2022", logLevel: "silent" });
   await bundle("src/frontend/explorer/src/snippets.ts", "snippets.mjs");
   const { clientSnippet } = await import(pathToFileURL(resolve(out, "snippets.mjs")));

@@ -439,7 +439,30 @@ public sealed class CliTests : IDisposable
     public void Conformance_finds_an_application_under_a_folder_named_outside_ASCII(bool byProjectFile)
     {
         InitFixtureProject();
-        // the assemblies the contract's modules name are not here: a file stands at each one's path, with its digest in the contract
+        PlaceModuleAssemblies();
+        // the files of a compiled client, and an application as far as this goes: a project whose TargetPath is a file that exists
+        Directory.CreateDirectory(Path.Combine(_dir, "web", "generated"));
+        File.WriteAllText(Path.Combine(_dir, "web", "generated", "index.js"), "");
+        File.WriteAllText(Path.Combine(_dir, "web", "generated", "registry.js"), "");
+        var word = string.Concat(new[] { 0x8A2D, 0x5B9A }.Select(char.ConvertFromUtf32));
+        var app = Path.Combine(_dir, word);
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(app, "app.proj"),
+            "<Project><PropertyGroup><TargetPath>$([System.IO.Path]::Combine($(MSBuildProjectDirectory), 'app.dll'))</TargetPath></PropertyGroup></Project>");
+        File.WriteAllText(Path.Combine(app, "app.dll"), "not an assembly");
+
+        // `dotnet msbuild -getProperty:TargetPath` answers in UTF-8 as well. Neither runner starts, as nothing here is an
+        // application: the command gets that far only once it has found the file the path names
+        var result = Run("conformance", "--config", "tisilia.json", "--project", byProjectFile ? Path.Combine(word, "app.proj") : word, "--allow-execute-adapters", "--no-build", "--operation", "users.get");
+        Assert.DoesNotContain("Unhandled exception", result.Stderr, StringComparison.Ordinal);
+        Assert.Equal(ExitCodes.ExternalProcessFailed, result.ExitCode);
+        Assert.DoesNotContain("could not resolve the application's TargetPath", result.Stderr, StringComparison.Ordinal);
+        Assert.Contains("tisilia conformance: session ", result.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>The assemblies the contract's modules name are not here: a file stands at each one's path, with its digest in the contract.</summary>
+    private void PlaceModuleAssemblies()
+    {
         var contractPath = Path.Combine(_dir, "api", "tisilia.contract.json");
         var contract = JsonNode.Parse(File.ReadAllText(contractPath))!;
         var placeholder = "not an assembly"u8.ToArray();
@@ -453,24 +476,25 @@ public sealed class CliTests : IDisposable
 
         File.WriteAllText(contractPath, contract.ToJsonString(TisiliaJson.IndentedOptions) + "\n");
         Assert.Equal(ExitCodes.Success, Run("hash", "--contract", contractPath, "--write").ExitCode);
-        // the files of a compiled client, and an application as far as this goes: a project whose TargetPath is a file that exists
-        Directory.CreateDirectory(Path.Combine(_dir, "web", "generated"));
-        File.WriteAllText(Path.Combine(_dir, "web", "generated", "index.js"), "");
-        File.WriteAllText(Path.Combine(_dir, "web", "generated", "registry.js"), "");
-        var word = string.Concat(new[] { 0x8A2D, 0x5B9A }.Select(char.ConvertFromUtf32));
-        var app = Path.Combine(_dir, word);
-        Directory.CreateDirectory(app);
-        File.WriteAllText(Path.Combine(app, "app.proj"),
-            "<Project><PropertyGroup><TargetPath>$([System.IO.Path]::Combine($(MSBuildProjectDirectory), 'app.dll'))</TargetPath></PropertyGroup></Project>");
-        File.WriteAllBytes(Path.Combine(app, "app.dll"), placeholder);
+    }
 
-        // `dotnet msbuild -getProperty:TargetPath` answers in UTF-8 as well. Neither runner starts, as nothing here is an
-        // application: the command gets that far only once it has found the file the path names
-        var result = Run("conformance", "--config", "tisilia.json", "--project", byProjectFile ? Path.Combine(word, "app.proj") : word, "--allow-execute-adapters", "--no-build", "--operation", "users.get");
-        Assert.DoesNotContain("Unhandled exception", result.Stderr, StringComparison.Ordinal);
-        Assert.Equal(ExitCodes.ExternalProcessFailed, result.ExitCode);
-        Assert.DoesNotContain("could not resolve the application's TargetPath", result.Stderr, StringComparison.Ordinal);
-        Assert.Contains("tisilia conformance: session ", result.Stderr, StringComparison.Ordinal);
+    [Fact]
+    public void Conformance_takes_generated_TypeScript_that_nothing_compiled()
+    {
+        InitFixtureProject();
+        PlaceModuleAssemblies();
+        File.WriteAllText(Path.Combine(_dir, "app.proj"), "<Project />");
+        (int ExitCode, string Stdout, string Stderr) Conformance() => Run("conformance", "--config", "tisilia.json", "--project", "app.proj", "--allow-execute-adapters", "--no-build");
+        var before = Conformance();
+        Assert.Equal(ExitCodes.SemanticOrUnsupported, before.ExitCode);
+        Assert.Contains("no generated client under", before.Stdout + before.Stderr, StringComparison.Ordinal);
+
+        // compiling it is part of the run, and takes the TypeScript of the project; here is none
+        Assert.Equal(ExitCodes.Success, Run("generate", "--config", "tisilia.json").ExitCode);
+        var generated = Conformance();
+        Assert.Equal(ExitCodes.ConfigOrSchema, generated.ExitCode);
+        Assert.Contains("install typescript in the project", generated.Stdout + generated.Stderr, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_dir, "web"), "*.js", SearchOption.AllDirectories));
     }
 
     [Fact]
@@ -608,6 +632,23 @@ public sealed class CliTests : IDisposable
             var diagnostics = System.Text.Json.Nodes.JsonNode.Parse(result.Stdout)!["diagnostics"]!.AsArray();
             Assert.All(diagnostics, d => Assert.EndsWith(Path.Combine("web", "generated", "tisilia.generation-manifest.json"), d!["file"]!.GetValue<string>(), StringComparison.Ordinal));
             Assert.Contains(diagnostics, d => d!["code"]!.GetValue<string>() == Generator.Diagnostics.TisiliaCodes.GenerationManifest);
+        }
+    }
+
+    [Theory]
+    [InlineData("no-such.evidence.json")]
+    [InlineData("broken.evidence.json")]
+    public void Evidence_that_cannot_be_read_fails_check_as_it_fails_generate(string evidence)
+    {
+        InitFixtureProject();
+        File.WriteAllText(Path.Combine(_dir, "broken.evidence.json"), "{");
+        Assert.Equal(ExitCodes.Success, Run("generate", "--config", "tisilia.json").ExitCode);
+        foreach (var command in new[] { "generate", "check" })
+        {
+            var result = Run(command, "--config", "tisilia.json", "--evidence", evidence, "--trusted-issuer", "ci");
+            Assert.Equal(ExitCodes.ConfigOrSchema, result.ExitCode);
+            Assert.Contains(evidence, result.Stdout, StringComparison.Ordinal);
+            Assert.DoesNotContain("up to date", result.Stdout, StringComparison.Ordinal);
         }
     }
 

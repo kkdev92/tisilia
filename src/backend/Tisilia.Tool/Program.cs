@@ -101,7 +101,8 @@ static int Help()
           doctor    --project <dir> --allow-execute-project [--allow-execute-binders --format json --output <report.json> --no-build --timeout <s>]
                                                                aggregate adoption diagnostics; startup executes user code; no handler probing and no sandbox
           conformance --config <file> --project <dir> --allow-execute-adapters [--client <dir> --output <evidence.json> --report <file> --suite-output <file> --issuer <id> --seed <n> --cases <n> --operation a,b --environment <e> --no-build]
-                                                               run the standard suite through the C# and TypeScript runners and write evidence
+                                                               run the standard suite through the C# and TypeScript runners and write evidence;
+                                                               generated TypeScript that is not compiled is compiled for the run
           codec generate --project <file> [--content-root <dir> --force]
                                                                portable codec C#/TypeScript generation
           codec install-additional --project <dir> [--force]   install the additional codec module (Int128, Half, Uri, …) under the content root

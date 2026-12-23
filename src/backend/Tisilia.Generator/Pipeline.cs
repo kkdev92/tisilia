@@ -3,6 +3,7 @@ using Tisilia.Contract;
 using Tisilia.Documents;
 using Tisilia.Generator.Canonical;
 using Tisilia.Generator.Closure;
+using Tisilia.Generator.Conformance;
 using Tisilia.Generator.Diagnostics;
 using Tisilia.Generator.Ownership;
 using Tisilia.Generator.TypeScript;
@@ -105,9 +106,50 @@ public static class Pipeline
             return null;
         }
 
-        var evidences = (evidencePaths ?? []).Select(p => Conformance.EvidenceValidator.Check(
-            p, index, trustedIssuers ?? new HashSet<string>(StringComparer.Ordinal), bag, config.ConfigDirectory, config.OutputRoot, config.Config.Limits)).ToList();
-        var coverage = Conformance.EvidenceValidator.Coverage(index, evidences);
+        var evidences = (evidencePaths ?? []).Select(p => EvidenceValidator.Check(
+            p, index, trustedIssuers ?? new HashSet<string>(StringComparer.Ordinal), bag, config.ConfigDirectory, config.OutputRoot, config.Config.Limits, generating: true)).ToList();
+        while (true)
+        {
+            var (planBag, planContractBag) = (new DiagnosticBag { File = bag.File }, new DiagnosticBag { File = contractBag.File });
+            var plan = BuildPlan(config, loaded, index, evidences, planBag, planContractBag);
+            var other = plan is null ? -1 : evidences.FindIndex(evidence => evidence.Valid && !Observed(evidence, config, index, plan));
+            if (other < 0)
+            {
+                bag.AddRange(planBag.Items);
+                contractBag.AddRange(planContractBag.Items);
+                return plan;
+            }
+
+            var refused = evidences[other];
+            bag.Add(new Diagnostic
+            {
+                Code = TisiliaCodes.EvidenceInvalid,
+                Severity = DiagnosticSeverity.Warning,
+                Rule = "SV45",
+                File = refused.Path,
+                RelatedIds = [refused.Evidence!.Id],
+                Message = $"evidence '{refused.Evidence.Id}': the generated TypeScript it observed is not what this generate writes for the contract; run conformance again on the new output",
+            });
+            evidences[other] = refused with { ReasonCodes = [EvidenceValidator.ReasonArtifactMismatch] };
+        }
+    }
+
+    /// <summary>
+    /// Whether an evidence of generated TypeScript is about the files written now: the ones with every operation, as they were before
+    /// anything qualified, or the ones with the published operations only. What an earlier generation left on disk does not count. The
+    /// evidence of a client that was compiled before names no generated file, and its check compared the compiled ones.
+    /// </summary>
+    private static bool Observed(EvidenceValidator.Checked evidence, LoadedConfig config, ContractIndex index, Plan plan)
+    {
+        var observed = evidence.GeneratedFiles.Select(file => (Path.GetFullPath(Path.Combine(config.ConfigDirectory, file.Path)), file.Digest)).ToHashSet();
+        bool Are(IReadOnlyList<TypeScript.GeneratedFile>? files) => files is not null && observed.SetEquals(files.Select(file => (Path.GetFullPath(Path.Combine(config.OutputRoot, file.Path)), file.Digest)));
+        return observed.Count == 0 || Are(plan.Output.Files)
+            || (plan.Index.Operations.Count < index.Operations.Count && Are(TsGenerator.Generate(index, GenerationOptions(config, new DiagnosticBag()), new DiagnosticBag(), out _)));
+    }
+
+    private static Plan? BuildPlan(LoadedConfig config, LoadedContract loaded, ContractIndex index, IReadOnlyList<EvidenceValidator.Checked> evidences, DiagnosticBag bag, DiagnosticBag contractBag)
+    {
+        var coverage = EvidenceValidator.Coverage(index, evidences);
         if (config.Config.CoveragePolicy == CoveragePolicy.QualifiedOnly)
         {
             var qualified = coverage.Where(c => c.Status == CoverageStatus.Qualified).Select(c => c.OperationId).ToHashSet(StringComparer.Ordinal);
@@ -131,8 +173,44 @@ public static class Pipeline
             }
         }
 
+        var files = TsGenerator.Generate(index, GenerationOptions(config, contractBag), contractBag, out var nameMappings);
+        if (files is null)
+        {
+            return null;
+        }
+
+        var closure = ContractClosure.Compute(index, index.Operations.Keys);
+        var moduleArtifacts = closure.DeclaredModuleArtifacts();
+        var manifest = new GenerationManifest
+        {
+            Format = TisiliaJson.Formats.GenerationManifest,
+            Version = TisiliaJson.DraftVersion,
+            ApiId = index.Document.ApiId,
+            SemanticHash = index.Document.SemanticHash,
+            // with CRLF read as LF: a CRLF checkout of the committed contract leaves the committed output up to date
+            ContractArtifactDigest = LineEndings.Sha256OfTextFile(config.ContractPath),
+            GeneratorVersion = GeneratorVersion,
+            Abi = TisiliaJson.DraftVersion,
+            TargetMode = config.Config.Target.ModuleMode,
+            Files = files.OrderBy(f => f.Path, StringComparer.Ordinal).Select(f => new Documents.GeneratedFile { Path = f.Path, Digest = f.Digest }).ToList(),
+            NameMappings = nameMappings.OrderBy(n => n.Kind).ThenBy(n => n.Id, StringComparer.Ordinal).ToList(),
+            ModuleArtifacts = moduleArtifacts,
+            Coverage = coverage,
+        };
+        var manifestNode = JsonSerializer.SerializeToNode(manifest, TisiliaJson.Options)!.AsObject();
+        if (!TisiliaSchemas.Instance.ValidateStructure(DocumentKind.GenerationManifest, manifestNode, bag))
+        {
+            return null;
+        }
+
+        return new Plan(loaded, index, new OutputPlan(files, manifest));
+    }
+
+    /// <summary>What generation depends on besides the contract. A module artifact that is not the declared one is an error in <paramref name="contractBag"/>.</summary>
+    private static TsGenerationOptions GenerationOptions(LoadedConfig config, DiagnosticBag contractBag)
+    {
         var contractDir = Path.GetDirectoryName(config.ContractPath)!;
-        var options = new TsGenerationOptions
+        return new TsGenerationOptions
         {
             ModuleMode = config.Config.Target.ModuleMode,
             GeneratorVersion = GeneratorVersion,
@@ -164,37 +242,6 @@ public static class Pipeline
                 return relative.StartsWith('.') ? relative : "./" + relative;
             },
         };
-        var files = TsGenerator.Generate(index, options, contractBag, out var nameMappings);
-        if (files is null)
-        {
-            return null;
-        }
-
-        var closure = ContractClosure.Compute(index, index.Operations.Keys);
-        var moduleArtifacts = closure.DeclaredModuleArtifacts();
-        var manifest = new GenerationManifest
-        {
-            Format = TisiliaJson.Formats.GenerationManifest,
-            Version = TisiliaJson.DraftVersion,
-            ApiId = index.Document.ApiId,
-            SemanticHash = index.Document.SemanticHash,
-            // with CRLF read as LF: a CRLF checkout of the committed contract leaves the committed output up to date
-            ContractArtifactDigest = LineEndings.Sha256OfTextFile(config.ContractPath),
-            GeneratorVersion = GeneratorVersion,
-            Abi = TisiliaJson.DraftVersion,
-            TargetMode = config.Config.Target.ModuleMode,
-            Files = files.OrderBy(f => f.Path, StringComparer.Ordinal).Select(f => new Documents.GeneratedFile { Path = f.Path, Digest = f.Digest }).ToList(),
-            NameMappings = nameMappings.OrderBy(n => n.Kind).ThenBy(n => n.Id, StringComparer.Ordinal).ToList(),
-            ModuleArtifacts = moduleArtifacts,
-            Coverage = coverage,
-        };
-        var manifestNode = JsonSerializer.SerializeToNode(manifest, TisiliaJson.Options)!.AsObject();
-        if (!TisiliaSchemas.Instance.ValidateStructure(DocumentKind.GenerationManifest, manifestNode, bag))
-        {
-            return null;
-        }
-
-        return new Plan(loaded, index, new OutputPlan(files, manifest));
     }
 
     /// <summary>Settings that generation does not act on are reported, so that setting them is never mistaken for an effect.</summary>

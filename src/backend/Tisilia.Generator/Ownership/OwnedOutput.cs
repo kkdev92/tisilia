@@ -128,6 +128,30 @@ public static partial class OwnedOutput
         return differences;
     }
 
+    /// <summary>
+    /// The files <paramref name="manifest"/> records that no longer hold what generation wrote, each with what became of it. Like
+    /// <see cref="Check"/>, this does not count line endings.
+    /// </summary>
+    public static IReadOnlyList<string> Changed(string outputRoot, GenerationManifest manifest)
+        => manifest.Files
+            .Select(file => (file.Path, file.Digest, Full: Path.Combine(outputRoot, file.Path.Replace('/', Path.DirectorySeparatorChar))))
+            .Where(file => !File.Exists(file.Full) || !LineEndings.StillWritten(File.ReadAllBytes(file.Full), file.Digest))
+            .Select(file => $"{file.Path} ({(File.Exists(file.Full) ? "edited" : "missing")})")
+            .ToList();
+
+    /// <summary>
+    /// The compiled files next to the generated files at <paramref name="paths"/>. A bundler that finds <c>client.js</c> next to
+    /// <c>client.ts</c> loads the <c>.js</c>.
+    /// </summary>
+    public static IReadOnlyList<string> CompiledNextTo(string outputRoot, IEnumerable<string> paths)
+        => paths
+            .Where(path => path.EndsWith(".ts", StringComparison.Ordinal) && !path.EndsWith(".d.ts", StringComparison.Ordinal))
+            .Select(path => path[..^".ts".Length] + ".js")
+            .Where(path => File.Exists(Path.Combine(outputRoot, path.Replace('/', Path.DirectorySeparatorChar))))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
     /// <summary>Writes the plan. Fails closed on foreign files, edited owned files (unless <paramref name="force"/>), traversal and reparse points.</summary>
     public static bool Write(string outputRoot, OutputPlan plan, GenerationManifest? previous, bool force, DiagnosticBag bag)
     {
@@ -291,19 +315,12 @@ public static partial class OwnedOutput
 
     /// <summary>
     /// Warns about JavaScript compiled from generated files this generation changed or removed. Generation never touches such a
-    /// file, and a bundler that finds <c>client.js</c> next to <c>client.ts</c> loads the <c>.js</c>, so the application would
-    /// keep running the previous client while TypeScript checks it against the new one.
+    /// file, and a bundler loads it before the <c>.ts</c> next to it (<see cref="CompiledNextTo"/>), so the application would keep
+    /// running the previous client while TypeScript checks it against the new one.
     /// </summary>
     private static void ReportStaleCompiledFiles(string root, OutputPlan plan, IEnumerable<string> changed, DiagnosticBag bag)
     {
-        var generated = plan.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
-        var stale = changed
-            .Where(path => path.EndsWith(".ts", StringComparison.Ordinal) && !path.EndsWith(".d.ts", StringComparison.Ordinal))
-            .Select(path => path[..^".ts".Length] + ".js")
-            .Where(path => !generated.Contains(path) && File.Exists(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar))))
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToList();
+        var stale = CompiledNextTo(root, changed).Except(plan.Files.Select(f => f.Path), StringComparer.Ordinal).ToList();
         if (stale.Count == 0)
         {
             return;

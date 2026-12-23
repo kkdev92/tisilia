@@ -18,7 +18,15 @@ public static class EvidenceValidator
     public sealed record Checked(string Path, ConformanceEvidence? Evidence, IReadOnlyList<string> ReasonCodes)
     {
         public bool Valid => Evidence is not null && ReasonCodes.Count == 0;
+
+        /// <summary>
+        /// The generated TypeScript the run executed, for a run that compiled it itself: relative to the config directory, each with the
+        /// digest generation records for it. Empty for the evidence of a client that was compiled before.
+        /// </summary>
+        internal IReadOnlyList<Artifact> GeneratedFiles => Evidence is null ? [] : Evidence.ApplicationArtifacts.Where(IsGenerated).ToList();
     }
+
+    private static bool IsGenerated(Artifact artifact) => artifact.Target != ArtifactTarget.Dotnet && artifact.Path.EndsWith(".ts", StringComparison.Ordinal);
 
     public const string ReasonNoEvidence = "no-evidence";
     public const string ReasonUnreadable = "evidence-unreadable";
@@ -39,9 +47,13 @@ public static class EvidenceValidator
     /// artifacts must still exist under the output with the recorded digests: evidence is bound to the executed client build.
     /// </summary>
     public static Checked Check(string path, ContractIndex index, IReadOnlySet<string> trustedIssuers, DiagnosticBag bag, string? artifactRoot = null, string? outputRoot = null)
-        => Check(path, index, trustedIssuers, bag, artifactRoot, outputRoot, expectedLimits: null);
+        => Check(path, index, trustedIssuers, bag, artifactRoot, outputRoot, expectedLimits: null, generating: false);
 
-    internal static Checked Check(string path, ContractIndex index, IReadOnlySet<string> trustedIssuers, DiagnosticBag bag, string? artifactRoot, string? outputRoot, Limits? expectedLimits)
+    /// <summary>
+    /// With <paramref name="generating"/> the generated files the evidence names are about to be written: the caller compares them with
+    /// those (<see cref="Checked.GeneratedFiles"/>), and what lies on disk under their names does not count.
+    /// </summary>
+    internal static Checked Check(string path, ContractIndex index, IReadOnlySet<string> trustedIssuers, DiagnosticBag bag, string? artifactRoot, string? outputRoot, Limits? expectedLimits, bool generating)
     {
         var full = Path.GetFullPath(path);
         if (!File.Exists(full))
@@ -141,14 +153,28 @@ public static class EvidenceValidator
                     break;
                 }
 
+                // the run compiled this file itself. A compiled one next to it is what a bundler loads, and nobody observed that
+                var generated = IsGenerated(artifact);
+                if (generated && File.Exists(Path.ChangeExtension(fullArtifact, ".js")))
+                {
+                    Reason(ReasonArtifactMismatch, $"a compiled file lies next to application artifact '{artifact.Path}', and a bundler loads it in place of the TypeScript the evidence observed; delete it, or compile the whole client there and run conformance again");
+                    break;
+                }
+
+                if (generated && generating)
+                {
+                    continue;
+                }
+
                 if (!File.Exists(fullArtifact))
                 {
                     Reason(ReasonArtifactMismatch, $"application artifact '{artifact.Path}' is not present under {artifactRoot}; the evidence observed a client build that no longer exists");
                     break;
                 }
 
+                // generated TypeScript in a CRLF checkout is the same client, as generate and check take it
                 var bytes = File.ReadAllBytes(fullArtifact);
-                var actual = TisiliaHash.Sha256OfBytes(bytes);
+                var actual = TisiliaHash.Sha256OfBytes(generated ? LineEndings.ToLf(bytes) : bytes);
                 if (!string.Equals(actual, artifact.Digest, StringComparison.Ordinal))
                 {
                     Reason(ReasonArtifactMismatch, $"application artifact '{artifact.Path}' has digest {actual} but the evidence observed {artifact.Digest}; " + (LineEndings.ArtifactHint(bytes, artifact.Digest, fullArtifact) ?? "rebuild the client and re-run conformance"));

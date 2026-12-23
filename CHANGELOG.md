@@ -13,6 +13,21 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 - `export --check` compares the contract file with what the application exports and writes nothing: exit code 4, with what
   differs, when they are not the same. It names the codec modules whose .NET assemblies are another build than the ones the
   contract names, which is no difference by itself.
+- `conformance` runs a client that is generated TypeScript only, as an application with a bundler has it. It compiles the
+  files for the run with the project's TypeScript and leaves the output directory as it is. The evidence names the generated
+  files and holds while generation writes them for the contract.
+
+### Changed
+
+- `conformance` says in words how many operations agree with the server, what was executed and what a run does not observe.
+  `--format json` has the former result, with the client and the operations added.
+
+### Fixed
+
+- `conformance` ended its output with `OK` when cases had failed; only the exit code told. It now reports each codec with
+  failed cases as an error that names the operations with that codec (TIS1603), and `ok` is `false` in the JSON result.
+- `check` reported an evidence file that it could not read and still ended with exit code 0. It is exit code 2 now, as for
+  `generate`.
 
 ## [0.10.0-alpha] - 2026-12-23
 

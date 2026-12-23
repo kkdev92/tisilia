@@ -160,7 +160,8 @@ module grammar binding gets the token negatives.
 ## Evidence and qualification (SV45/SV46/SV53)
 
 The record contains scope (operation ids, capabilities, equivalence ids of the closure), the runtime matrix, module
-artifacts, application artifacts (the application assembly and every compiled `.js` of the generated client), context,
+artifacts, application artifacts (the application assembly, and of the generated client every compiled `.js`, or the
+generated `.ts` files of [a run that compiled them itself](#running-it)), context,
 suite id/version/JCS digest/seed/runner digest/protocol, counts, required tests, limits and
 `claim: observed-conformance`. `closureDigest` is the SHA-256 of the canonical (RFC 8785) closure record built from
 exactly these inputs; the verdict is
@@ -170,7 +171,8 @@ exactly these inputs; the verdict is
 artifacts (the digests the contract declares now, whatever their paths), recomputed `closureDigest` and sorted scope, verdict
 and counts, required categories of the closure, trusted issuer,
 and that the recorded node/browser artifacts still exist under the generation output with the recorded digests
-(evidence is bound to the observed client build; a rebuilt client or another output directory does not qualify).
+(evidence is bound to the observed client build; a rebuilt client or another output directory does not qualify). Generated
+`.ts` files are compared with what generation writes now, not with what is on disk.
 Invalid records produce warnings and `unqualified` coverage with reason codes (`untrusted-issuer`,
 `evidence-hash-mismatch`, `evidence-closure-mismatch`, `evidence-artifact-mismatch`, `evidence-failed`,
 `evidence-skipped`, `missing-required-tests`, …). `generate` and `check` print the resulting coverage in their
@@ -190,49 +192,53 @@ dotnet tisilia conformance --config tisilia.json --project src/Api --allow-execu
 dotnet tisilia generate --config tisilia.json --evidence src/Api/tisilia.evidence.json --trusted-issuer local
 ```
 
-`conformance` runs the client as it was compiled — `index.js` and `registry.js` must be in the output directory, so run
-`tsc` after `generate` — under Node as the TypeScript runner, builds and starts the application as the .NET runner (its
-startup code runs, as it does for `export`), runs the suite and writes the evidence. `generate --evidence` then marks the
-operations the evidence covers as qualified. `TisiliaRunnerHostedService.IsRunnerMode` is true in the application the command
-started, for [startup work it leaves out of such a run](getting-started.md#3-export-the-contract).
+`conformance` runs the generated client under Node as the TypeScript runner, builds and starts the application as the .NET
+runner (its startup code runs, as it does for `export`), runs the suite and writes the evidence. `generate --evidence` then
+marks the operations the evidence covers as qualified. `TisiliaRunnerHostedService.IsRunnerMode` is true in the application
+the command started, for [startup work it leaves out of such a run](getting-started.md#3-export-the-contract).
 
-Exit codes: 0 verdict passed, 5 verdict failed, 6 a runner could not be started, 7 without `--allow-execute-adapters`.
+The client it runs is one of two, and the result says which:
+
+- **Compiled**: when `index.js` and `registry.js` are in the output directory, the JavaScript there, as it lies there.
+- **TypeScript**: otherwise the run compiles the generated files itself, with the `typescript` that the output directory
+  resolves (6 or later), into a temporary folder. The output directory stays as it is. Each file is compiled by itself, as a
+  bundler does; checking the types stays with your own build. The runtime and the codec modules are the ones the client in the
+  output directory imports. The output has to be what `generate` writes for the contract, so an edited or a missing file, or
+  the client of another contract or another version of Tisilia, is refused (exit code 3).
+
+The result names the operations without a codec, for which there is nothing to observe. When cases fail it names each codec
+with its operations and its first failed case; `--report <file>` writes every case.
+
+Exit codes: 0 the evidence qualifies the client, 2 no TypeScript 6 or later, 3 the output is not the client of the contract, 5
+verdict failed, 6 the client does not compile or a runner could not be started, 7 without `--allow-execute-adapters`.
 
 ## A client the bundler compiles
 
-With `moduleMode: bundler` the application's bundler compiles the generated `.ts` itself, while the evidence is bound to
-the `.js` that `conformance` ran: `generate --evidence` and `check --evidence` qualify operations only while each of those
-files is under the output directory with the bytes the evidence recorded, and a missing or changed one leaves them
-unqualified (`evidence-artifact-mismatch`). So compile the output in place, with a tsconfig of its own and no `outDir`
-(the generated code imports module scripts by paths relative to the output directory), and keep the compiled files next
-to the generated ones: `generate` and `check` leave files they did not write alone. For an output directory
-`src/web/src/api`, a `tsconfig.tisilia.json` beside `tisilia.json`:
-
-```json
-{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": [],
-    "noEmitOnError": true
-  },
-  "include": ["src/web/src/api"]
-}
-```
+With `moduleMode: bundler` the application's bundler compiles the generated `.ts` itself, and the output directory needs no
+JavaScript for a conformance run:
 
 ```text
-npx tsc -p tsconfig.tisilia.json
+dotnet tisilia generate --config tisilia.json
 dotnet tisilia conformance --config tisilia.json --project src/Api --allow-execute-adapters \
     --output src/Api/tisilia.evidence.json --issuer local
 dotnet tisilia generate --config tisilia.json --evidence src/Api/tisilia.evidence.json --trusted-issuer local
 ```
 
-Next to the `.ts`, the compiled files are what the bundler loads. Vite resolves an import that names a `.js` file to the
-`.ts` only when that `.js` does not exist, and tries `.js` before `.ts` for an import without an extension (its default
-`resolve.extensions`; Nuxt lists them in the same order). TypeScript still takes the types from the `.ts`. The
-application therefore runs the build the evidence observed: when `generate` changes the output, compile and run
-`conformance` again, and keep the compiled files wherever `generate --evidence` or `check --evidence` runs. A compiled
-file left from the previous output would keep the application on the previous client while TypeScript checks it against
-the new one, so `generate` warns (TIS1507) when it changes or removes a `.ts` whose `.js` is next to it.
+The evidence of such a run names the generated `.ts` files. It qualifies operations while generation writes these files for
+the contract, whether or not they are on disk yet: `generate --evidence` works in a checkout that leaves the output out. When
+an update of Tisilia changes the generated code, the operations are unqualified (`evidence-artifact-mismatch`) until
+`conformance` has run on the new output.
+
+`coveragePolicy: qualified-only` publishes nothing without evidence. For the first run, generate with a configuration that has
+the same `output` and says `development`, and run `conformance` with that one. The evidence then holds for the smaller client
+of the operations it qualifies, and so does the evidence of a later run on that client.
+
+**Compiled files next to the generated ones** are what a bundler loads. Vite resolves an import that names a `.js` file to
+the `.ts` only when that `.js` does not exist, and tries `.js` before `.ts` for an import without an extension (its default
+`resolve.extensions`; Nuxt lists them in the same order), while TypeScript takes the types from the `.ts`. So `conformance`
+refuses an output of which only some files are compiled, and evidence that names a `.ts` file does not hold while there is a
+`.js` next to it. Delete the compiled files, or compile the whole output in place, without an `outDir`: the generated code
+imports module scripts by paths relative to the output directory. The evidence is then bound to the compiled files. When
+`generate` changes the output, compile and run `conformance` again, and keep the compiled files wherever `generate --evidence`
+or `check --evidence` runs. A compiled file left from the previous output would keep the application on the previous client, so
+`generate` warns (TIS1507) when it changes or removes a `.ts` whose `.js` is next to it.

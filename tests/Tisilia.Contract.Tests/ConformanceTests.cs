@@ -146,6 +146,49 @@ public class ConformanceTests
         Assert.Equal(suite.RequiredTests, filtered.RequiredTests);
     }
 
+    // ------------------------------------------------------------------ what a run leaves open, by operation (SV45)
+
+    private static IReadOnlyList<Diagnostic> Failures(ContractIndex index, ConformanceSuite suite, Func<ConformanceCase, string?> failure)
+    {
+        var bag = new DiagnosticBag();
+        SuiteFailures.Report(index, suite, suite.Cases.Select(c => new CaseResult(c.Id, c.Category, failure(c) is null ? CaseStatus.Passed : CaseStatus.Failed, failure(c) ?? "")).ToList(), bag);
+        Assert.All(bag.Items, d => Assert.Equal((TisiliaCodes.EvidenceInvalid, "SV45", DiagnosticSeverity.Error), (d.Code, d.Rule, d.Severity)));
+        return bag.Items;
+    }
+
+    [Fact]
+    public async Task Failed_cases_name_the_codec_and_the_operations_with_such_a_case()
+    {
+        var text = File.ReadAllText(Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures", "minimal-api.contract.json"));
+        var bag = new DiagnosticBag();
+        var index = SemanticValidator.Validate(ContractLoader.Load(text, bag)!, bag)!;
+        var suite = SuiteBuilder.Build(index, ContractClosure.Compute(index, index.Operations.Keys), new SuiteOptions { Seed = 1, CasesPerCodec = 3 });
+        Assert.Empty(Failures(index, suite, _ => null));
+
+        // two instances of one converter: the MVC profile has its own
+        var failures = Failures(index, suite, c => c is RequestRoundTripCase r && r.CodecId.StartsWith("demo.Money.codec", StringComparison.Ordinal) ? "mismatch " + r.CodecId : null);
+        Assert.Equal(2, failures.Count);
+        Assert.StartsWith("codec 'demo.Money.codec': 3 case(s) failed. request.demo.Money.codec.0: mismatch", failures[0].Message, StringComparison.Ordinal);
+        Assert.Equal(["users.get", "users.put"], failures[0].RelatedIds);
+        Assert.Equal(["mvc.money"], failures[1].RelatedIds);
+
+        // operations of the minimal API profile reach every converter of that profile, and have to validate its values; only those with
+        // the type in their JSON have to read and write it
+        var validation = Assert.Single(Failures(index, suite, c => c is DomainValidationCase { CodecId: "demo.Money.codec" } ? "rejected" : null));
+        Assert.Contains("portable.money", validation.RelatedIds);
+
+        // a runner that stops fails what is left with one message
+        var stopped = Assert.Single(Failures(index, suite, c => c.Id.StartsWith("response.", StringComparison.Ordinal) ? "runner unavailable: it exited" : null));
+        Assert.Contains(" more: ", stopped.Message, StringComparison.Ordinal);
+        Assert.EndsWith("runner unavailable: it exited", stopped.Message, StringComparison.Ordinal);
+        Assert.Equal(suite.OperationIds, stopped.RelatedIds);
+
+        // without a failed case the verdict still needs one of each kind
+        var filtered = await SuiteBuilder.FilterAsync(index, suite, (_, _, _) => Task.FromResult(false));
+        var open = Failures(index, filtered, _ => null);
+        Assert.Contains(open, d => d.Message.StartsWith("no case of 'request-round-trip:paired' ran", StringComparison.Ordinal) && d.RelatedIds.SequenceEqual(["mvc.money", "users.get", "users.put", "users.tags"]));
+    }
+
     // ------------------------------------------------------------------ evidence (SV45/SV46/SV53)
 
     /// <summary>Evidence of passed cases that no runner observed; <paramref name="clientArtifacts"/> are the compiled client files it records.</summary>
