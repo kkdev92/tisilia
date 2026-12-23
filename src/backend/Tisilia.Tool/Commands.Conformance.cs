@@ -181,6 +181,13 @@ public static partial class Commands
                 return ExitCodes.SemanticOrUnsupported;
             }
 
+            CheckRunningModules(closure, dotnetEnv["moduleArtifacts"], bag);
+            if (bag.HasErrors)
+            {
+                Output.Report(bag, json, null);
+                return ExitCodes.SemanticOrUnsupported;
+            }
+
             var matrix = BuildMatrix(dotnetEnv, nodeEnv, bag);
             if (matrix is null)
             {
@@ -366,22 +373,52 @@ public static partial class Commands
     }
 
     private static IEnumerable<Artifact> ReadArtifacts(JsonNode? node)
+        => (node as JsonArray ?? []).OfType<JsonObject>().Select(ReadArtifact).OfType<Artifact>();
+
+    /// <summary>
+    /// The contract's hash leaves out the files of the modules, and the evidence names the ones the contract declares: the application
+    /// has to run these. That they lie at their paths, as checked before the runners start, is not enough: the build in between can have
+    /// replaced them.
+    /// </summary>
+    /// <param name="reported">The <c>moduleArtifacts</c> of the application's environment report.</param>
+    internal static void CheckRunningModules(ContractClosure closure, JsonNode? reported, DiagnosticBag bag)
     {
-        if (node is not JsonArray array)
+        var declaredFiles = closure.DeclaredModuleArtifacts();
+        var runningFiles = ReadModuleArtifacts(reported).ToList();
+        foreach (var moduleId in closure.ModulesWithOtherFiles(runningFiles))
         {
-            yield break;
+            var declared = Files(declaredFiles, moduleId);
+            var running = Files(runningFiles, moduleId);
+            bag.Error(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"module '{moduleId}': the application runs {Named(running.Except(declared))} where the contract declares {Named(declared.Except(running))}", [moduleId],
+                "re-run export after rebuilding, so that the evidence names the code the suite runs");
         }
 
-        foreach (var item in array.OfType<JsonObject>())
+        // a module's files, each told by its target and digest, the way ModulesWithOtherFiles compares them
+        static List<string> Files(IEnumerable<IdentifiedArtifact> files, string moduleId)
+            => files.Where(f => f.ModuleId == moduleId).Select(f => $"{f.Artifact.Target.ToString().ToLowerInvariant()} {f.Artifact.Digest}").ToList();
+
+        static string Named(IEnumerable<string> files) => string.Join(", ", files) is { Length: > 0 } text ? text : "no file";
+    }
+
+    private static IEnumerable<IdentifiedArtifact> ReadModuleArtifacts(JsonNode? node)
+    {
+        foreach (var item in (node as JsonArray ?? []).OfType<JsonObject>())
         {
-            var target = item["target"]?.GetValue<string>();
-            var path = item["path"]?.GetValue<string>();
-            var digest = item["digest"]?.GetValue<string>();
-            if (target is not null && path is not null && digest is not null && Enum.TryParse<ArtifactTarget>(target, ignoreCase: true, out var t))
+            if (item["moduleId"]?.GetValue<string>() is { } moduleId && ReadArtifact(item) is { } artifact)
             {
-                yield return new Artifact { Target = t, Path = path, Digest = digest };
+                yield return new IdentifiedArtifact { ModuleId = moduleId, Artifact = artifact };
             }
         }
+    }
+
+    private static Artifact? ReadArtifact(JsonObject item)
+    {
+        var target = item["target"]?.GetValue<string>();
+        var path = item["path"]?.GetValue<string>();
+        var digest = item["digest"]?.GetValue<string>();
+        return target is not null && path is not null && digest is not null && Enum.TryParse<ArtifactTarget>(target, ignoreCase: true, out var t)
+            ? new Artifact { Target = t, Path = path, Digest = digest }
+            : null;
     }
 
     /// <summary>The compiled client files the Node runner executes (application artifacts are recorded, never hashed into the contract).</summary>

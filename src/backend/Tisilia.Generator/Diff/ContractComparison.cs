@@ -502,11 +502,17 @@ internal sealed partial class ContractComparison(ContractSide old, ContractSide 
                 {
                     "profile-changed" => "serializer profile changed; wire/HTTP cases may differ: " + what,
                     "binding-changed" => "converter/normalization/comparer binding changed; meaning may differ even if the TypeScript type is unchanged: " + what,
-                    "module-changed" when !Remainder.Same(a["artifacts"], b["artifacts"]) => "module artifacts changed; evidence must be re-evaluated: " + what,
+                    // the contract guard compares the semantic hash, which covers a module's version and leaves its files out
+                    "module-changed" when !ModuleFiles(a).SequenceEqual(ModuleFiles(b)) => "module files changed; evidence must be re-evaluated"
+                        + (Remainder.Same(a["version"], b["version"]) ? ", and the module needs another version if it reads or writes a value differently, as the semantic hash covers its version and not its files: " : ": ") + what,
                     _ => $"{noun} changed: {what}",
                 };
                 Add(DiffSeverity.Review, kind, id, "", message);
             }
         }
+
+        // told apart the way evidence does: by target and digest, wherever the file lies
+        static IEnumerable<string> ModuleFiles(JsonObject module)
+            => (module["artifacts"] as JsonArray ?? []).Select(file => $"{file?["target"]} {file?["digest"]}").Order(StringComparer.Ordinal);
     }
 }

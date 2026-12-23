@@ -71,6 +71,43 @@ public class ContractDiffTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public void Other_files_of_a_module_are_to_review_although_the_hash_is_the_same()
+    {
+        var before = SampleContracts.UsersApiJson();
+        (DiffResult Result, string Message) After(Action<JsonObject> change)
+        {
+            var after = before.DeepClone().AsObject();
+            change(after["modules"]![0]!.AsObject());
+            var result = Diff(before.DeepClone().AsObject(), after);
+            var entry = Assert.Single(result.ReviewRequired);
+            Assert.Equal(("module-changed", SampleContracts.MoneyModuleId), (entry.Kind, entry.Id));
+            Assert.Empty(result.Breaking);
+            Assert.Empty(result.Compatible);
+            return (result, entry.Message);
+        }
+
+        static void Rebuild(JsonObject module) => module["artifacts"]![0]!["digest"] = "sha256:" + new string('f', 64);
+
+        // built again under the same version: nothing but the version can tell a client that the module changed what it reads or writes
+        var rebuilt = After(Rebuild);
+        Assert.Equal(rebuilt.Result.OldHash, rebuilt.Result.NewHash);
+        Assert.StartsWith("module files changed; evidence must be re-evaluated, and the module needs another version if", rebuilt.Message, StringComparison.Ordinal);
+
+        var raised = After(module =>
+        {
+            Rebuild(module);
+            module["version"] = "9.9.9";
+        });
+        Assert.NotEqual(raised.Result.OldHash, raised.Result.NewHash);
+        Assert.StartsWith("module files changed; evidence must be re-evaluated: ", raised.Message, StringComparison.Ordinal);
+
+        // the same bytes in another build folder: evidence of them stands
+        var moved = After(module => module["artifacts"]![0]!["path"] = "bin/Release/net11.0/Demo.Money.dll");
+        Assert.Equal(moved.Result.OldHash, moved.Result.NewHash);
+        Assert.StartsWith("module changed: artifacts[0].path ", moved.Message, StringComparison.Ordinal);
+    }
+
     private static JsonObject Operation(JsonObject root, string id) => root["operations"]!.AsArray().First(o => o!["id"]!.GetValue<string>() == id)!.AsObject();
 
     [Fact]

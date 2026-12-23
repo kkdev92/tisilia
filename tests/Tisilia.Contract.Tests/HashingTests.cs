@@ -39,6 +39,37 @@ public class HashingTests
     }
 
     [Fact]
+    public void Semantic_hash_leaves_out_the_files_that_implement_a_module()
+    {
+        var a = SampleContracts.UsersApiJson();
+        // the same module after another build, read from where a published application has it
+        var b = (JsonObject)a.DeepClone();
+        foreach (var artifact in b["modules"]![0]!["artifacts"]!.AsArray())
+        {
+            artifact!["path"] = "published/" + Path.GetFileName(artifact["path"]!.GetValue<string>());
+            artifact["digest"] = "sha256:" + new string('f', 64);
+        }
+
+        Assert.NotEqual(a["modules"]!.ToJsonString(), b["modules"]!.ToJsonString());
+        Assert.Equal(TisiliaHash.SemanticHash(a), TisiliaHash.SemanticHash(b));
+        // left out of the hash only: generation, conformance and the Explorer check the files against the contract
+        Assert.Equal(3, a["modules"]![0]!["artifacts"]!.AsArray().Count);
+    }
+
+    [Theory]
+    [InlineData("version", "\"9.9.9\"")]
+    [InlineData("exports", "[]")]
+    [InlineData("dependencyIds", "[\"demo.other\"]")]
+    [InlineData("license", "\"0BSD\"")]
+    public void Semantic_hash_covers_what_a_module_declares(string member, string value)
+    {
+        var a = SampleContracts.UsersApiJson();
+        var b = (JsonObject)a.DeepClone();
+        b["modules"]![0]![member] = JsonNode.Parse(value);
+        Assert.NotEqual(TisiliaHash.SemanticHash(a), TisiliaHash.SemanticHash(b));
+    }
+
+    [Fact]
     public void Prefix_is_real_lf_not_escaped()
     {
         // The prefix ends with an actual 0x0A byte, never backslash + 'n'.

@@ -32,12 +32,22 @@ public static class TisiliaHash
         return Sha256OfBytes(buffer);
     }
 
-    /// <summary>Semantic projection of a contract: drop top-level <c>semanticHash</c> and <c>documentation</c>, sort registries by id, keep all other order.</summary>
+    /// <summary>
+    /// Semantic projection of a contract: drop top-level <c>semanticHash</c> and <c>documentation</c> and the <c>artifacts</c> of each
+    /// module, sort registries by id, keep all other order. A module's files have another path and, built again, other bytes where the
+    /// application is published, while it reads and writes the same values: a client compares the hash with that application's. The
+    /// contract still pins the files, and what runs or observes them compares their digests (SV44, SV45).
+    /// </summary>
     public static JsonObject SemanticProjection(JsonObject contract)
     {
         var clone = (JsonObject)contract.DeepClone();
         clone.Remove("semanticHash");
         clone.Remove("documentation");
+        foreach (var module in (clone["modules"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            module.Remove("artifacts");
+        }
+
         foreach (var registry in SortedRegistries)
         {
             if (clone[registry] is JsonArray array)

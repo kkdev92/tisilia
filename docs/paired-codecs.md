@@ -35,6 +35,7 @@ builder.Services.AddTisilia(o =>
         // the value the client holds: a brand over the builtin Guid, so an OrderId is not a CustomerId in TypeScript
         Shape = f => new BrandShape { BrandId = "shop.OrderId", Base = f.Builder.Scalar("guid") },
         ModuleId = "shop.ids",
+        // part of the contract's hash, which leaves the files below out: raise it when the module reads or writes a value differently
         ModuleVersion = "1.0.0",
         License = "MIT",
         Artifacts =
@@ -171,7 +172,9 @@ own `JsonStringEnumConverter` writes needs no registration: declare its domain w
 ## Keeping the contract stable
 
 The contract records the digest of the assembly named as the `Dotnet` artifact, so any change to that assembly changes the
-contract, and the client has to be generated again. That includes a new build of a project it references, since its PDB
+contract, and it has to be exported and the client generated again. Clients in use are not affected: the `semanticHash` the
+contract guard compares covers `ModuleVersion` and leaves the digests out (see
+[What the hash covers](getting-started.md#4-configure-and-generate)). A change to the assembly includes a new build of a project it references, since its PDB
 records the identity of each referenced assembly, and a build of the same source in which the compiler numbered the
 delegate types of route handlers with optional parameters differently. Keep the converters and their registrations in a
 small assembly of their own rather than in the API project, referencing as few of your projects as it can, and build it and

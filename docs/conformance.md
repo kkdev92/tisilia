@@ -47,8 +47,9 @@ console's code page elsewhere: on Windows a .NET application writes its own text
 
 Before serving, each runner writes an environment report (`TISILIA_RUNNER_ENV`): its own digest (`runnerDigest`),
 the runtime matrix (.NET / ASP.NET Core / STJ / OS / architecture, Node / TypeScript), non-secret context (culture,
-time zone) and, for .NET, the application assembly as an application artifact and the exported `semanticHash`,
-which must equal the contract file's.
+time zone) and, for .NET, the application assembly as an application artifact, the exported `semanticHash`, which must equal
+the contract file's, and the files of the codec modules it runs, which must be the ones the contract declares (SV44): the
+hash leaves them out, and the evidence names them.
 
 ## Projected domain AST
 
@@ -165,8 +166,9 @@ suite id/version/JCS digest/seed/runner digest/protocol, counts, required tests,
 exactly these inputs; the verdict is
 `passed` only with `failed = 0`, `skipped = 0`, `passed > 0` and at least one passed case in every required category.
 
-`generate`/`check --evidence a.json,b.json --trusted-issuer id` re-check each record: schema, `semanticHash`,
-recomputed `closureDigest` and sorted scope, verdict and counts, required categories of the closure, trusted issuer,
+`generate`/`check --evidence a.json,b.json --trusted-issuer id` re-check each record: schema, `semanticHash`, module
+artifacts (the digests the contract declares now, whatever their paths), recomputed `closureDigest` and sorted scope, verdict
+and counts, required categories of the closure, trusted issuer,
 and that the recorded node/browser artifacts still exist under the generation output with the recorded digests
 (evidence is bound to the observed client build; a rebuilt client or another output directory does not qualify).
 Invalid records produce warnings and `unqualified` coverage with reason codes (`untrusted-issuer`,

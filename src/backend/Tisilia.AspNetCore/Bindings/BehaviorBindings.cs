@@ -21,6 +21,8 @@ public sealed class BehaviorRegistration
 
     /// <summary>Module of the behavior/projection exports; null only for an identity effect, which uses the builtin identity implementation.</summary>
     public string? ModuleId { get; init; }
+
+    /// <summary>Semantic version of the module. The contract's <c>semanticHash</c> covers it and leaves <see cref="Artifacts"/> out: raise it when the module reads or writes a value differently.</summary>
     public string ModuleVersion { get; init; } = "1.0.0";
     public string License { get; init; } = "MIT";
 
