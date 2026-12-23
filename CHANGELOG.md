@@ -8,6 +8,12 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Added
+
+- `export --check` compares the contract file with what the application exports and writes nothing: exit code 4, with what
+  differs, when they are not the same. It names the codec modules whose .NET assemblies are another build than the ones the
+  contract names, which is no difference by itself.
+
 ## [0.10.0-alpha] - 2026-12-23
 
 The contract guard works for published applications that use codec modules, and a generated client turns it on with

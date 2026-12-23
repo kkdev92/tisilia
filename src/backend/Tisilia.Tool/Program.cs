@@ -95,8 +95,9 @@ static int Help()
           check     --config <file> [--evidence a.json,b.json --trusted-issuer id]
                                                                compare owned generated files with what would be generated (no writes)
           diff      --old <file> --new <file>                  per-direction compatibility diff
-          export    --project <dir> --allow-execute-project [--output <file> --configuration <c> --environment <e> --no-build --timeout <s>]
-                                                               build, then run the application's export host (executes user code; 120 s by default)
+          export    --project <dir> --allow-execute-project [--output <file> --check --configuration <c> --environment <e> --no-build --timeout <s>]
+                                                               build, then run the application's export host (executes user code; 120 s by default);
+                                                               --check compares the file with what the application exports instead of writing it (exit 4)
           doctor    --project <dir> --allow-execute-project [--allow-execute-binders --format json --output <report.json> --no-build --timeout <s>]
                                                                aggregate adoption diagnostics; startup executes user code; no handler probing and no sandbox
           conformance --config <file> --project <dir> --allow-execute-adapters [--client <dir> --output <evidence.json> --report <file> --suite-output <file> --issuer <id> --seed <n> --cases <n> --operation a,b --environment <e> --no-build]

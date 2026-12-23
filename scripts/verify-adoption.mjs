@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -205,6 +205,20 @@ try {
   (await start("valid", 4181, work)).kill(); assert.equal(startupWork, 1);
   const preserved = resolve(out, "preserved.contract.json"); await writeFile(preserved, "known-good");
   await command(["export", "--project", project, "--no-build", "--allow-execute-project", "--output", preserved], 3, { ADOPTION_MODE: "diagnostics" }); assert.equal(await readFile(preserved, "utf8"), "known-good");
+  // --check compares the file with what the application exports now, and leaves it and its folder as they are whatever it finds
+  const exported = resolve(out, "adoption.contract.json");
+  const exportCheck = async (file, code, mode = "valid", ...more) => {
+    const folder = (await readdir(out)).sort(), bytes = await readFile(file).catch(() => null);
+    const result = await command(["export", "--project", project, "--no-build", "--allow-execute-project", "--output", file, "--check", ...more], code, { ADOPTION_MODE: mode });
+    assert.deepEqual((await readdir(out)).sort(), folder); assert.deepEqual(await readFile(file).catch(() => null), bytes);
+    return result.stdout;
+  };
+  const upToDate = await exportCheck(exported, 0); assert(upToDate.startsWith(`up to date: ${exported}`), upToDate);
+  const outOfDate = await exportCheck(exported, 4, "binders"); assert(outOfDate.includes("OUT OF DATE") && outOfDate.includes("binders.paging"), outOfDate);
+  const compared = JSON.parse(await exportCheck(exported, 4, "binders", "--format", "json"));
+  assert.equal(compared.result.upToDate, false); assert(compared.result.differences.compatible.some(d => d.kind === "operation-added" && d.id === "binders.paging"), JSON.stringify(compared.result));
+  assert((await exportCheck(preserved, 4)).includes("SV01")); assert((await exportCheck(resolve(out, "no-such.contract.json"), 4)).includes("there is no contract at this path"));
+  await exportCheck(exported, 3, "diagnostics");
   for (const [name, engine] of Object.entries({ chromium, firefox, webkit })) {
     const browser = await engine.launch({ headless: true });
     try {

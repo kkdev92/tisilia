@@ -219,6 +219,8 @@ public sealed class CliTests : IDisposable
     [InlineData("export", "--project", ".", "--allow-execute-project", "--timout", "5")]
     // doctor's permission: export has no use for it
     [InlineData("export", "--project", ".", "--allow-execute-project", "--allow-execute-binders")]
+    // doctor writes a report, and has no contract to compare one with
+    [InlineData("doctor", "--project", ".", "--allow-execute-project", "--check")]
     [InlineData("validate", "--contract", "c.json", "--verbose")]
     [InlineData("codec", "generate", "--project", "p.json", "--config", "tisilia.json")]
     public void An_option_the_command_does_not_take_is_a_usage_error_not_ignored(params string[] args)

@@ -120,7 +120,7 @@ contracts; the runtime tests run corpora).
 | `tests/*-sources.txt` | The pages and source files behind the rules for binding, forms, events, dates and endpoint JSON settings. `scripts/verify-adoption-sources.ps1 -Sources <list> -Output <folder>` downloads those of one list and records the HTTP status and the hash of each |
 
 `ContractDiffEveryChangeTests` changes a contract at every place, one value at a time, and expects `diff` to report each
-change. A run of the suite takes one change in ten. All of them take about 20 minutes, so the workflow `contract-diff` does
+change. A run of the suite takes one change in ten. All of them take about ten minutes, so the workflow `contract-diff` does
 that once a week. Start it on your branch when you change the comparison or what a contract can say.
 
 `tests/fixtures` holds contracts, codec modules and a portable project that the tests read. `sample-api.contract.json` is

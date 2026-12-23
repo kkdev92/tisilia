@@ -44,7 +44,7 @@ internal static class Remainder
         return leaves.Count <= 3 ? string.Join("; ", leaves) : string.Join("; ", leaves.Take(3)) + $"; and {leaves.Count - 3} more";
     }
 
-    private static IEnumerable<string> Names(JsonObject a, JsonObject b)
+    public static IEnumerable<string> Names(JsonObject a, JsonObject b)
         => a.Select(p => p.Key).Concat(b.Select(p => p.Key)).Distinct(StringComparer.Ordinal);
 
     private static void Leaves(string path, JsonNode? a, JsonNode? b, List<string> into)

@@ -23,6 +23,8 @@ _Built for teams that need consistent value semantics across .NET and TypeScript
 >
 > The contract format, Codec ABI, portable codec DSL and conformance protocol all use version 0.1. Format versions
 > are separate from the package version and may still change incompatibly before 1.0.0.
+>
+> This README follows the `main` branch, which is ahead of `0.10.0-alpha`. See the [unreleased changes](CHANGELOG.md#unreleased).
 
 ---
 
@@ -136,8 +138,9 @@ if (result.kind === "response") {
 }
 ```
 
-`dotnet tisilia check --config tisilia.json` exits with 4 when the committed client no longer matches the contract — the
-step for CI. The [getting started guide](docs/getting-started.md) goes through controllers, the client's options, the type
+`dotnet tisilia check --config tisilia.json` exits with 4 when the committed client no longer matches the contract, and
+`export` with `--check` exits with 4 when the committed contract is no longer the one the application exports — the steps
+for CI. The [getting started guide](docs/getting-started.md) goes through controllers, the client's options, the type
 mapping, what is not supported and the messages you may meet.
 
 ---

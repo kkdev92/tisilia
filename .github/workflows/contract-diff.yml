@@ -1,7 +1,7 @@
 name: contract-diff
 
 # Changes a contract at every place, one value at a time, and expects `tisilia diff` to report each change. ci.yml tries one
-# change in ten; all of them take about 20 minutes, which is too long for every pull request. Start it by hand on a branch
+# change in ten; all of them take about ten minutes, which is too long for every pull request. Start it by hand on a branch
 # that changes the comparison or what a contract can say.
 
 on:
