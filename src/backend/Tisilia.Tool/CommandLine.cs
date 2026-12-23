@@ -60,7 +60,7 @@ public sealed class CommandLine
     }
 
     // options that never take a value: the argument after one of them is not consumed as its value
-    private static bool IsFlag(string name) => name is "allow-execute-project" or "allow-execute-adapters" or "allow-execute-binders" or "allow-execute-build" or "force" or "help" or "no-build" or "version" or "write";
+    private static bool IsFlag(string name) => name is "allow-execute-project" or "allow-execute-adapters" or "allow-execute-binders" or "allow-execute-build" or "check" or "force" or "help" or "no-build" or "version" or "write";
 
     private static bool IsList(string name) => name is "evidence" or "operation" or "trusted-issuer";
 

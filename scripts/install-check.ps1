@@ -184,6 +184,7 @@ public sealed record Undocumented(int Value);
   $contract = Join-Path $app "tisilia.contract.json"
   Step "tisilia export (fresh app)" { & $tisilia export --project $app --allow-execute-project --no-build --output $contract }
   Step "tisilia validate (exported contract)" { & $tisilia validate --contract $contract }
+  Step "tisilia export --check (exported contract)" { & $tisilia export --project $app --allow-execute-project --no-build --output $contract --check }
   $exported = Get-Content -Raw $contract | ConvertFrom-Json
   if (($exported.operations | Where-Object { $_.id -eq "ping.get" } | Measure-Object).Count -ne 1) { throw "the exported contract has no ping.get operation" }
   $inferred = @(($exported.operations | Where-Object { $_.id -eq "pong.inferred" }).responses)

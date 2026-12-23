@@ -69,6 +69,18 @@ The application gets 120 seconds after the build (`--timeout <seconds>`) and is 
 replaced only when the export succeeds. Problems are reported per operation with a code, a JSON pointer and a fix, and kept
 in `src/Api/tisilia.contract.json.diagnostics.json`.
 
+**Checking the committed contract.** With `--check`, `export` compares the contract file with what the application exports
+now and writes nothing:
+
+```text
+dotnet tisilia export --project src/Api --allow-execute-project --check
+```
+
+It exits with 4 when they differ, and says what differs the way `diff` does, the documentation included. A contract that is
+missing or that this version of the CLI does not read is out of date as well. The .NET assemblies of codec modules are left
+out of the comparison: a build on another machine or in another configuration has other bytes, so the command names the
+modules whose assemblies are another build and still exits with 0.
+
 Startup work that needs what the machine running the command does not have — a database to migrate, a queue to listen to —
 can be left out of the run. `TisiliaExportHostedService.IsExportMode` is true in an application that `export` or `doctor`
 started, `TisiliaRunnerHostedService.IsRunnerMode` in one that `conformance` started. Both read the environment those
@@ -153,9 +165,10 @@ default), or keep those handlers out of that assembly; `export` warns when the n
 also records the path it was built in, so export where the contract is maintained, or with `ContinuousIntegrationBuild=true`
 (which normalizes the paths). It is compiled anew whenever a library it references changes (a package update included), so
 export and generate again after such an update; the hash stays the same, and clients generated before it keep passing the
-contract guard. In CI, `generate` and `check` against the committed contract need no export at all. A patch of the .NET
-runtime does not change the contract: a serializer profile names the runtime by major and minor (`11.0`), so a server keeps
-its hash when its runtime is patched, and a machine with another patch exports the same contract.
+contract guard. In CI, `generate` and `check` against the committed contract need no export at all, and `export --check`
+tells whether that contract is still the one the application exports. A patch of the .NET runtime does not change the
+contract: a serializer profile names the runtime by major and minor (`11.0`), so a server keeps its hash when its runtime is
+patched, and a machine with another patch exports the same contract.
 
 **Line endings.** Git for Windows checks text files out with CRLF unless `.gitattributes` says otherwise (its installer sets
 `core.autocrlf=true`, GitHub's Windows runners included). `generate` and `check` read CRLF as LF in the contract and in the

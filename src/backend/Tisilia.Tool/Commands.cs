@@ -191,12 +191,14 @@ public static partial class Commands
     /// an application without AddTisilia would run as a server forever — and the contract is written to a staging file that replaces
     /// the output only on success, so a failed export never leaves a stale contract looking fresh. Everything the build and the
     /// application print goes to stderr: with <c>--format json</c> stdout carries the result only.
+    /// <c>--check</c> compares the output with what the application exports instead and writes nothing there: exit 4 when they differ.
     /// </summary>
     public static async Task<int> ExportAsync(CommandLine cli, bool json, bool doctor = false)
     {
         // doctor is export with a report instead of a contract, and with the one permission export has no use for
         string[] shared = ["project", "allow-execute-project", "output", "configuration", "environment", "no-build", "timeout"];
-        cli.Accept(doctor ? "doctor" : "export", doctor ? [.. shared, "allow-execute-binders"] : shared);
+        cli.Accept(doctor ? "doctor" : "export", [.. shared, doctor ? "allow-execute-binders" : "check"]);
+        var check = !doctor && cli.Flag("check");
         var project = cli.Require("project");
         if (!cli.Flag("allow-execute-project"))
         {
@@ -205,8 +207,10 @@ public static partial class Commands
         }
 
         var output = Path.GetFullPath(cli.Option("output") ?? Path.Combine(Directory.Exists(project) ? project : Path.GetDirectoryName(Path.GetFullPath(project))!, doctor ? "tisilia.doctor.json" : "tisilia.contract.json"));
-        var diagnosticsPath = output + ".diagnostics.json";
-        var staging = output + "." + Guid.NewGuid().ToString("N") + ".exporting";
+        // a check leaves the contract and its folder as they are: what the application writes goes to a folder of its own
+        using var scratch = check ? new ScratchFolder("tisilia-export-check-") : null;
+        var diagnosticsPath = scratch is null ? output + ".diagnostics.json" : Path.Combine(scratch.Path, "diagnostics.json");
+        var staging = scratch is null ? output + "." + Guid.NewGuid().ToString("N") + ".exporting" : Path.Combine(scratch.Path, "contract.json");
         var configuration = cli.Option("configuration") ?? "Debug";
         var timeoutSeconds = cli.WholeNumber("timeout", 120);
         if (timeoutSeconds <= 0)
@@ -230,7 +234,7 @@ public static partial class Commands
             }
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(staging)!);
         DeleteIfPresent(staging);
         var environment = new Dictionary<string, string>
         {
@@ -250,7 +254,7 @@ public static partial class Commands
         else { environment["TISILIA_DOCTOR_OUTPUT"] = ""; }
         // like conformance, without the launch profile: its applicationUrl would replace ASPNETCORE_URLS (a running development server
         // holds that port) and its variables would make the export depend on launchSettings.json rather than on this command line
-        if (!doctor) { Console.Error.WriteLine($"tisilia export: dotnet run --project {project} (export host, {timeout.TotalSeconds:0} s at most) → {output}"); }
+        if (!doctor) { Console.Error.WriteLine($"tisilia export: dotnet run --project {project} (export host, {timeout.TotalSeconds:0} s at most) {(check ? "compared with" : "→")} {output}"); }
         var exit = await RunForwardingAsync(["run", "--project", project, "--configuration", configuration, "--no-build", "--no-launch-profile", "--"], environment, timeout, forwardOutput: !doctor);
         if (doctor && File.Exists(staging) && exit is 0 or 3 or 6)
         {
@@ -282,9 +286,15 @@ public static partial class Commands
             DeleteIfPresent(staging);
             Console.Error.WriteLine(exit == 0
                 ? "the application exited without writing the contract: does it call AddTisilia (Tisilia.AspNetCore)?"
+                : check && File.Exists(diagnosticsPath) ? $"export host exited with {exit}; its diagnostics are in the application's output above"
                 : File.Exists(diagnosticsPath) ? $"export host exited with {exit}; see {diagnosticsPath}"
                 : $"export host exited with {exit} before it wrote diagnostics; the application's output above says why");
             return exit == 3 ? ExitCodes.SemanticOrUnsupported : ExitCodes.ExternalProcessFailed;
+        }
+
+        if (check)
+        {
+            return ReportCheck(output, await File.ReadAllTextAsync(staging), ReadExportDiagnostics(diagnosticsPath), json);
         }
 
         File.Move(staging, output, overwrite: true);
@@ -295,6 +305,48 @@ public static partial class Commands
         Output.Report(bag, json, new { output, diagnostics = diagnosticsPath },
             summary: $"wrote {output}" + (bag.Items.Count > 0 ? $" ({bag.Items.Count} diagnostic(s) above, also in {diagnosticsPath})" : ""));
         return ExitCodes.Success;
+    }
+
+    /// <summary>What <c>export --check</c> prints about the contract at <paramref name="path"/>, and its exit code.</summary>
+    private static int ReportCheck(string path, string exported, IEnumerable<Diagnostic> diagnostics, bool json)
+    {
+        // these are about what the application exports, which is in no file
+        var bag = new DiagnosticBag();
+        bag.AddRange(diagnostics);
+        if (Generator.Diff.ContractCheck.Compare(path, exported, bag) is not { } result)
+        {
+            Output.Report(bag, json, null, "the application exports a contract this CLI does not read: use the same version of its Tisilia packages and of the CLI");
+            return ExitCodes.SemanticOrUnsupported;
+        }
+
+        var rebuilt = result.RebuiltModules.Count == 0 ? ""
+            : $" (the .NET assemblies of {string.Join(", ", result.RebuiltModules)} are another build than the ones it names)";
+        Output.Report(bag, json, new { contract = path, result.UpToDate, result.Problem, result.Differences, result.Other, result.RebuiltModules },
+            result.UpToDate ? $"up to date: {path}{rebuilt}"
+                : $"{path} is not what the application exports{rebuilt}" + (result.Problem is null ? Environment.NewLine + CheckText(result) : ": " + result.Problem)
+                    + Environment.NewLine + "run export without --check, then generate",
+            result.UpToDate ? null : "OUT OF DATE");
+        return result.UpToDate ? ExitCodes.Success : ExitCodes.DiffMismatch;
+    }
+
+    private static string CheckText(Generator.Diff.ContractCheckResult result)
+    {
+        var text = new System.Text.StringBuilder(DiffText(result.Differences!));
+        if (result.Other.Count > 0)
+        {
+            text.AppendLine().Append("other:");
+            foreach (var line in result.Other.Take(DiffPlacesShown))
+            {
+                text.AppendLine().Append("  ").Append(line);
+            }
+
+            if (result.Other.Count > DiffPlacesShown)
+            {
+                text.AppendLine().Append("  and ").Append(result.Other.Count - DiffPlacesShown).Append(" more (--format json lists every one)");
+            }
+        }
+
+        return text.ToString();
     }
 
     /// <summary>
@@ -467,6 +519,24 @@ public static partial class Commands
                 RelatedIds = (item["relatedIds"] as System.Text.Json.Nodes.JsonArray)?.Select(id => id?.GetValue<string>() ?? "").ToList() ?? [],
                 Fix = item["fix"]?.GetValue<string>(),
             };
+        }
+    }
+
+    /// <summary>A new folder under the system's temporary folder, removed with what is in it.</summary>
+    private sealed class ScratchFolder(string prefix) : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory(prefix).FullName;
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // a file in it is still open somewhere: the temporary folder is cleaned by the system, and the result stands
+            }
         }
     }
 

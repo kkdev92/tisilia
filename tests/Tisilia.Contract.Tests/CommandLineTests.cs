@@ -36,6 +36,7 @@ public sealed class CommandLineTests
 
     [Theory]
     [InlineData("no-build")]
+    [InlineData("check")]
     [InlineData("force")]
     [InlineData("allow-execute-project")]
     public void A_flag_does_not_take_the_argument_after_it_as_its_value(string flag)
