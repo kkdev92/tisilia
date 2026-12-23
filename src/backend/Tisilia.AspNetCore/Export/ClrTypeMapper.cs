@@ -2180,7 +2180,10 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             var module = builder.GetModule(reg.ModuleId);
             if (module is null)
             {
-                if (reg.Artifacts.Count == 0)
+                // the files of a module are named by the paired codec that registers it, also when this export binds that codec later or
+                // not at all: another operation, or another contract group, may be the one that uses it
+                var codec = options.Codecs.Paired.FirstOrDefault(c => c.ModuleId == reg.ModuleId);
+                if (codec is null && reg.Artifacts.Count == 0)
                 {
                     bag.Error(TisiliaCodes.ModuleArtifact, "SV44", pPath, $"behavior for '{clrPath}': module '{reg.ModuleId}' is not registered by a paired codec and the registration declares no artifacts", [reg.ModuleId]);
                     return null;
@@ -2189,12 +2192,12 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 module = new Contract.Module
                 {
                     Id = reg.ModuleId,
-                    Version = reg.ModuleVersion,
+                    Version = codec?.ModuleVersion ?? reg.ModuleVersion,
                     Abi = TisiliaJson.DraftVersion,
-                    Artifacts = Files.Artifacts(reg.ModuleId, reg.Artifacts, pPath),
+                    Artifacts = Files.Artifacts(reg.ModuleId, codec?.Artifacts ?? reg.Artifacts, pPath),
                     Exports = [],
                     DependencyIds = [],
-                    License = reg.License,
+                    License = codec?.License ?? reg.License,
                     NoticeFiles = [],
                 };
             }

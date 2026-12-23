@@ -130,6 +130,12 @@ public sealed class ProfileScopeTests : IDisposable
         Assert.Contains("scopes.profile.mvc", conflict.Message, StringComparison.Ordinal);
         Assert.Contains("ScopedColor", conflict.Message, StringComparison.Ordinal);
         Assert.Null(export.Text);
+
+        // each operation can be exported without the other: doctor names the ones the export stops at
+        var report = app.Services.GetRequiredService<TisiliaContractExporter>().Diagnose();
+        Assert.All(report.Operations, o => Assert.Equal("supported", o.Readiness));
+        Assert.Equal(("blockers", 3), (report.Overall, report.ExitCode));
+        Assert.NotEmpty(Assert.Single(report.Causes, c => c.ReasonCode.EndsWith("/SV16", StringComparison.Ordinal)).OperationIds);
     }
 
     private sealed class OnlyController : IApplicationFeatureProvider<ControllerFeature>

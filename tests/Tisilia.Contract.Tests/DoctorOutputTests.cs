@@ -28,8 +28,10 @@ public sealed class DoctorOutputTests
             new DoctorCause("TIS1302/SV05", "type 'A' is serialized by custom converter 'C' which has no registered Tisilia binding", null, ["b", "d"], ["/a"]),
             new DoctorCause("TIS1302/SV05", "type 'B' is serialized by custom converter 'C' which has no registered Tisilia binding", null, ["d"], ["/b"]),
             new DoctorCause("TIS1108/SV34", "operation 'c' declares no response types", null, ["c"], ["/c"]),
+            new DoctorCause("TIS1401/SV03", "documentation entry for 'e', which is no id of this contract", null, [], ["/documentation/0/targetId"]),
         ])
     {
+        ExportSucceeds = false,
         UnboundConverters = [new DoctorUnboundConverter("C", false, ["A", "B"], ["b", "d"], "register each type with TisiliaOptions.Codecs.AddPaired (ConverterType = typeof(C))")],
         ConformanceGaps = [new DoctorConformanceGap("P", ["Project", "Oracle"], ["E"], ["a"], "give the paired registration of 'P' Project, Oracle: conformance runs need them")],
     }, TisiliaJson.IndentedOptions))!.AsObject();
@@ -43,10 +45,10 @@ public sealed class DoctorOutputTests
 
         Assert.Equal("tisilia.doctor-summary", summary["format"]!.GetValue<string>());
         Assert.Equal("/reports/doctor.json", summary["report"]!.GetValue<string>());
-        Assert.Equal(("blockers", 4, 3), (summary["overall"]!.GetValue<string>(), summary["selectedCount"]!.GetValue<int>(), summary["exitCode"]!.GetValue<int>()));
+        Assert.Equal(("blockers", false, 4, 3), (summary["overall"]!.GetValue<string>(), summary["exportSucceeds"]!.GetValue<bool>(), summary["selectedCount"]!.GetValue<int>(), summary["exitCode"]!.GetValue<int>()));
         Assert.Equal("""{"unsupported-feature":2,"requires-declaration":1,"supported":1}""", summary["readiness"]!.ToJsonString());
         // each reason once: how many causes it has, and in how many operations
-        Assert.Equal("""[{"reasonCode":"TIS1302/SV05","causes":2,"operations":2},{"reasonCode":"TIS1108/SV34","causes":1,"operations":1}]""", summary["causes"]!.ToJsonString());
+        Assert.Equal("""[{"reasonCode":"TIS1302/SV05","causes":2,"operations":2},{"reasonCode":"TIS1108/SV34","causes":1,"operations":1},{"reasonCode":"TIS1401/SV03","causes":1,"operations":0}]""", summary["causes"]!.ToJsonString());
         // each converter without a binding once: how many types it serializes so, and in how many operations
         Assert.Equal("""[{"converter":"C","factory":false,"types":2,"operations":2}]""", summary["unboundConverters"]!.ToJsonString());
         // each converter whose registrations lack delegates conformance runs need once, with those delegates
@@ -66,6 +68,7 @@ public sealed class DoctorOutputTests
         Commands.WriteDoctorReport(Report(), "/project/tisilia.doctor.json", json: false, summaryOnly: false, text);
         Assert.Contains("d: unsupported-feature /d", text.ToString(), StringComparison.Ordinal);
         Assert.Contains("cause TIS1302/SV05: type 'B'", text.ToString(), StringComparison.Ordinal);
+        Assert.Contains("which is no id of this contract; stops the export as a whole; Fix:", text.ToString(), StringComparison.Ordinal);
         Assert.Contains("unbound converter C: 2 type(s) in 2 operation(s): A, B; Fix: register each type with", text.ToString(), StringComparison.Ordinal);
         Assert.Contains("conformance delegates missing for P (Project, Oracle): 1 type(s) in 1 operation(s): E; Fix: give the paired registration of 'P'", text.ToString(), StringComparison.Ordinal);
     }

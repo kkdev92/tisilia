@@ -38,7 +38,12 @@ public sealed record DoctorReport(bool AnalysisComplete, int SelectedCount, int 
     public IReadOnlyList<DoctorConformanceGap> ConformanceGaps { get; init; } = [];
     public string Format => "tisilia.doctor-report";
     public string Version => TisiliaJson.DraftVersion;
-    public string Overall => !AnalysisComplete ? "analysis-incomplete" : Operations.Any(o => o.Readiness != "supported") || BindingProbes.Any(p => p.Status != "matches") ? "blockers" : "supported";
+    public string Overall => !AnalysisComplete ? "analysis-incomplete" : !ExportSucceeds || Operations.Any(o => o.Readiness != "supported") || BindingProbes.Any(p => p.Status != "matches") ? "blockers" : "supported";
+    /// <summary>
+    /// Whether the contract can be exported. An error that no operation has on its own, such as documentation for an id the contract does
+    /// not have, is a cause without operations.
+    /// </summary>
+    public bool ExportSucceeds { get; init; } = true;
     public string ExecutionScope => BindingProbesRun ? "application-startup-and-metadata; declared custom bindings called with a recording request; no handler probing; allow flags are not a sandbox"
         : "application-startup-and-metadata; no handler probing; allow flag is not a sandbox";
     /// <summary>Whether the declared custom bindings were called (<c>--allow-execute-binders</c>).</summary>
@@ -61,8 +66,9 @@ public sealed record DoctorReport(bool AnalysisComplete, int SelectedCount, int 
 public sealed partial class TisiliaContractExporter
 {
     /// <summary>
-    /// Separate staging for each operation; diagnostic results are never a partial contract. With <paramref name="probeBindings"/>, the
-    /// declared custom bindings are also called with a recording request (application code), and a read outside a declaration is a blocker.
+    /// The export of the contract, then separate staging for each operation, which finds the operations an error belongs to; diagnostic
+    /// results are never a partial contract. With <paramref name="probeBindings"/>, the declared custom bindings are also called with a
+    /// recording request (application code), and a read outside a declaration is a blocker.
     /// </summary>
     public DoctorReport Diagnose(bool probeBindings = false)
     {
@@ -83,7 +89,7 @@ public sealed partial class TisiliaContractExporter
             var operations = new List<DoctorOperation>();
             RouteEndpoint[] endpoints;
             try { endpoints = services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().Where(e => e.Metadata.GetMetadata<TisiliaOperationAttribute>() is not null).ToArray(); }
-            catch (Exception) { return new DoctorReport(false, 0, 0, 0, [], [new DoctorCause("metadata-unavailable", "Endpoint metadata could not be enumerated; the selected set is unknown", "inspect application startup privately", [], [])]); }
+            catch (Exception) { return new DoctorReport(false, 0, 0, 0, [], [new DoctorCause("metadata-unavailable", "Endpoint metadata could not be enumerated; the selected set is unknown", "inspect application startup privately", [], [])]) { ExportSucceeds = false }; }
             var groups = endpoints.GroupBy(e => e.Metadata.GetMetadata<TisiliaOperationAttribute>()!.OperationId, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal).ToArray();
             var complete = true;
             var analyzed = 0;
@@ -94,34 +100,42 @@ public sealed partial class TisiliaContractExporter
             {
                 return new DoctorReport(false, groups.Length, 0, groups.Length,
                     groups.Select(g => Identity(g, "analysis-incomplete", [new Diagnostic { Code = "TIS1020", Severity = DiagnosticSeverity.Error, Rule = "SV01", Path = "/operations", Message = "ApiExplorer enumeration failed; application exception text is withheld", Fix = "inspect startup / metadata configuration using isolated settings; no handler was probed" }])).ToArray(),
-                    [new DoctorCause("metadata-unavailable", "ApiExplorer enumeration failed", "inspect metadata provider configuration privately", groups.Select(g => g.Key).ToArray(), ["/operations"])]);
+                    [new DoctorCause("metadata-unavailable", "ApiExplorer enumeration failed", "inspect metadata provider configuration privately", groups.Select(g => g.Key).ToArray(), ["/operations"])])
+                { ExportSucceeds = false };
             }
+            // before the operations: the export asks the paired factories for every closed type, whichever operation uses it
+            ExportResult? export = null;
+            try { export = Export(); }
+            catch (Exception) { complete = false; }
             foreach (var group in groups)
             {
                 try
                 {
                     var result = ExportCore(new HashSet<string>([group.Key], StringComparer.Ordinal));
-                    var diagnostics = result.Diagnostics.Items.Select(SafeDiagnostic).ToArray();
-                    var incomplete = diagnostics.Any(d => d.Message.Contains("analysis is incomplete", StringComparison.Ordinal));
-                    complete &= !incomplete;
-                    if (!incomplete) { analyzed++; }
-                    var readiness = incomplete ? "analysis-incomplete" : !result.Diagnostics.HasErrors ? "supported"
-                        : diagnostics.Any(d => d.Message.Contains("no declared wire", StringComparison.Ordinal) || d.Message.Contains("no response", StringComparison.Ordinal) || d.Message.Contains("no body type", StringComparison.Ordinal)) ? "requires-declaration"
-                        : diagnostics.Any(d => d.Code == TisiliaCodes.SchemaViolation || d.Code == TisiliaCodes.DuplicateId) ? "invalid-contract" : "unsupported-feature";
-                    operations.Add(Identity(group, readiness, diagnostics));
+                    complete &= !result.Incomplete;
+                    if (!result.Incomplete) { analyzed++; }
+                    var readiness = result.Incomplete ? "analysis-incomplete" : !result.Diagnostics.HasErrors ? "supported"
+                        : result.UndeclaredResponse ? "requires-declaration"
+                        : result.Diagnostics.Items.Any(d => d is { Severity: DiagnosticSeverity.Error, Code: TisiliaCodes.SchemaViolation or TisiliaCodes.DuplicateId }) ? "invalid-contract" : "unsupported-feature";
+                    operations.Add(Identity(group, readiness, result.Diagnostics.Items.Select(SafeDiagnostic).ToArray()));
                     unbound.AddRange(result.Unbound.Select(u => (group.Key, u.Converter, u.ClrType)));
                     paired.AddRange(result.PairedBound.Select(p => (group.Key, p.Registration, p.ClrType)));
                 }
                 catch (Exception)
                 {
                     complete = false;
-                    operations.Add(Identity(group, "analysis-incomplete", [new Diagnostic { Code = "TIS1020", Severity = DiagnosticSeverity.Error, Message = "Operation analysis failed; application exception text is withheld", Fix = "inspect application metadata / resolver privately using isolated settings" }]));
+                    operations.Add(Identity(group, "analysis-incomplete", [AnalysisFailed("Operation analysis")]));
                 }
             }
-            var causes = operations.SelectMany(o => o.Diagnostics.Select(d => (o.OperationId, Diagnostic: d)))
+            // an error only the export as a whole has: it belongs to the operations it names, or to none
+            var found = operations.SelectMany(o => o.Diagnostics).Select(d => (d.Code, d.Rule, d.Message)).ToHashSet();
+            var exportErrors = export is not null ? export.Diagnostics.Items.Where(d => d.Severity == DiagnosticSeverity.Error).Select(SafeDiagnostic)
+                : operations.Any(o => o.Readiness == "analysis-incomplete") ? [] : [AnalysisFailed("The export of the operations together")];
+            var causes = operations.SelectMany(o => o.Diagnostics.Select(d => (OperationIds: (IEnumerable<string>)[o.OperationId], Diagnostic: d)))
+                .Concat(exportErrors.Where(d => !found.Contains((d.Code, d.Rule, d.Message))).Select(d => (OperationIds: d.RelatedIds.Where(id => groups.Any(g => g.Key == id)), Diagnostic: d)))
                 .GroupBy(x => (x.Diagnostic.Code, x.Diagnostic.Rule, Message: x.Diagnostic.Message))
                 .Select(g => new DoctorCause(g.Key.Code + "/" + g.Key.Rule, g.Key.Message, g.First().Diagnostic.Fix,
-                    g.Select(x => x.OperationId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(), g.Select(x => x.Diagnostic.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray())).ToArray();
+                    g.SelectMany(x => x.OperationIds).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(), g.Select(x => x.Diagnostic.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray())).ToArray();
             // the unit of a fix: a factory once for every closed type it creates (one AddPairedFactory), and a generic converter once for
             // every type its closed forms serialize (one AddPaired each, written once for all of them)
             var unboundConverters = unbound.GroupBy(u => FixUnit(u.Converter))
@@ -140,6 +154,7 @@ public sealed partial class TisiliaContractExporter
             var serverTimeZone = options.Value.DateTimes.ServerTimeZone;
             return new DoctorReport(complete, groups.Length, analyzed, groups.Length - analyzed, operations, causes)
             {
+                ExportSucceeds = export is { Diagnostics.HasErrors: false },
                 UnboundConverters = unboundConverters,
                 ConformanceGaps = conformanceGaps,
                 DateTimeDefault = options.Value.DateTimes.Default?.ToString(),
@@ -149,6 +164,8 @@ public sealed partial class TisiliaContractExporter
             };
         }
     }
+
+    private static Diagnostic AnalysisFailed(string what) => new() { Code = "TIS1020", Severity = DiagnosticSeverity.Error, Message = what + " failed; application exception text is withheld", Fix = "inspect application metadata / resolver privately using isolated settings" };
 
     private static DoctorOperation Identity(IGrouping<string, RouteEndpoint> group, string readiness, IReadOnlyList<Diagnostic> diagnostics) => new(group.Key,
         group.SelectMany(e => e.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),

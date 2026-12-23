@@ -25,6 +25,12 @@ public sealed record ExportResult(DiagnosticBag Diagnostics, string? Text, JsonO
 
     /// <summary>Each paired registration the export bound a type with, with that type.</summary>
     internal IReadOnlyList<(Bindings.PairedCodecRegistration Registration, Type ClrType)> PairedBound { get; init; } = [];
+
+    /// <summary>An operation was not read, because its endpoint and ApiExplorer's description of it could not be brought together.</summary>
+    internal bool Incomplete { get; init; }
+
+    /// <summary>One of the errors is a response that the metadata of its endpoint does not describe: declaring it is the fix.</summary>
+    internal bool UndeclaredResponse { get; init; }
 }
 
 /// <summary>
@@ -122,11 +128,14 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             selection = SelectGroup(opts, group, descriptions, endpoints, bag);
             if (bag.HasErrors) { return new ExportResult(bag, null, null, 0); }
         }
+        var incomplete = false;
+        var undeclaredResponse = false;
         foreach (var endpoint in endpoints.Where(e => e.Metadata.GetMetadata<TisiliaOperationAttribute>() is { } m && (selection is null || selection.Contains(m.OperationId))))
         {
             var selected = endpoint.Metadata.GetMetadata<TisiliaOperationAttribute>()!;
             if (!descriptions.Any(d => d.ActionDescriptor.EndpointMetadata.OfType<TisiliaOperationAttribute>().Any(m => m.OperationId == selected.OperationId)))
             {
+                incomplete = true;
                 bag.Error(TisiliaCodes.ConfigInvalid, "SV01", "/operations", "selected endpoint is absent from ApiExplorer; analysis is incomplete", [selected.OperationId]);
             }
         }
@@ -157,6 +166,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 && (description.ActionDescriptor is not ControllerActionDescriptor controller || e.Metadata.GetMetadata<ControllerActionDescriptor>()?.Id == controller.Id)).ToArray();
             if (matches.Length != 1)
             {
+                incomplete = true;
                 bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath, "selected endpoint cannot be uniquely matched to its ApiDescription; analysis is incomplete", [opId]);
                 continue;
             }
@@ -173,7 +183,9 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             ProfileContext EventProfile() => ProfileFor(minimalJson, "minimal");
             ClrTypeMapper EventMapper() => mappers[EventProfile().Profile.Id];
             var conflicts = builder.ProfileConflicts.Count;
-            var operation = new OperationReader(description, metadata, isMvc, Profile, Mapper, ResponseProfile, ResponseMapper, EventProfile, EventMapper, opts.DateTimes.Default, matches[0], services.GetRequiredService<ParameterPolicyFactory>(), services.GetService<Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider>(), opts.CustomBinding, builder, bag, opId, opPath, problemDetails, mapClientErrors, nullAsNoContent, documentation, services, xml).Read();
+            var reader = new OperationReader(description, metadata, isMvc, Profile, Mapper, ResponseProfile, ResponseMapper, EventProfile, EventMapper, opts.DateTimes.Default, matches[0], services.GetRequiredService<ParameterPolicyFactory>(), services.GetService<Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider>(), opts.CustomBinding, builder, bag, opId, opPath, problemDetails, mapClientErrors, nullAsNoContent, documentation, services, xml);
+            var operation = reader.Read();
+            undeclaredResponse |= reader.UndeclaredResponse;
             foreach (var conflict in builder.ProfileConflicts.Skip(conflicts))
             {
                 var id = conflict.Id.StartsWith("type:", StringComparison.Ordinal) || conflict.Id.StartsWith("wire:", StringComparison.Ordinal) ? conflict.Id[5..] : conflict.Id;
@@ -203,8 +215,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
         foreach (var (targetId, doc) in opts.Documentation)
         {
-            // The combined export checks every override. A group only includes targets it describes.
-            if (group is not null && !documentation.HasTarget(targetId)) { continue; }
+            // The combined export checks every override. A group, or an operation doctor analyzes, only includes targets it describes.
+            if (selection is not null && !documentation.HasTarget(targetId)) { continue; }
             documentation.Override(targetId, doc.Summary, doc.Description);
         }
 
@@ -221,7 +233,13 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         IReadOnlyList<(Bindings.PairedCodecRegistration Registration, Type ClrType)> pairedBound = [.. mappers.Values.SelectMany(m => m.PairedBound).Distinct()];
         if (bag.HasErrors)
         {
-            return new ExportResult(bag, null, null, count) { Unbound = [.. mappers.Values.SelectMany(m => m.Unbound).Distinct()], PairedBound = pairedBound };
+            return new ExportResult(bag, null, null, count)
+            {
+                Unbound = [.. mappers.Values.SelectMany(m => m.Unbound).Distinct()],
+                PairedBound = pairedBound,
+                Incomplete = incomplete,
+                UndeclaredResponse = undeclaredResponse,
+            };
         }
 
         var root = builder.BuildJson();
@@ -257,6 +275,9 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         private readonly List<(string Id, ApiParameterDescription Description, Type ValueType)> _documentedParameters = [];
         private readonly List<(string Id, int Status, string? Description, bool ReturnedValue)> _documentedResponses = [];
         private System.Reflection.ParameterInfo? _bodyParameter;
+
+        /// <summary>One of the errors is a response that the endpoint's metadata does not describe.</summary>
+        public bool UndeclaredResponse { get; private set; }
 
         /// <summary>The operation, or null once a diagnostic says why it is not exported.</summary>
         public Operation? Read()
@@ -748,7 +769,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     : null;
                 if (inference?.Responses is not { } read)
                 {
-                    bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' declares no response types{(handlerResult is null ? "" : $" (it returns {FriendlyName(handlerResult)})")}; IActionResult/IResult without produces metadata cannot be exported{(inference?.Failure is { } why ? $", and Tisilia could not read them from the source: {why}" : "")}", [opId],
+                    Undeclared(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' declares no response types{(handlerResult is null ? "" : $" (it returns {FriendlyName(handlerResult)})")}; IActionResult/IResult without produces metadata cannot be exported{(inference?.Failure is { } why ? $", and Tisilia could not read them from the source: {why}" : "")}",
                         "return TypedResults (Ok<T>, Created<T>, Results<…>) or ActionResult<T>, or add [ProducesResponseType]/Produces<T>() metadata; Tisilia reads the responses itself from handlers whose every path returns a Results, TypedResults or ControllerBase helper");
                     return null;
                 }
@@ -825,6 +846,13 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             }
         }
 
+        /// <summary>An error that a declaration on the endpoint fixes: its metadata does not say what a response is.</summary>
+        private void Undeclared(string code, string rule, string path, string message, string fix)
+        {
+            UndeclaredResponse = true;
+            bag.Error(code, rule, path, message, [opId], fix);
+        }
+
         /// <summary>The response cases: one or more for each response type, by the body the server writes for it.</summary>
         private void ReadResponses(HttpMethodKind method, bool apiController, IList<object> endpointMetadata, ResolvedResponses resolved)
         {
@@ -850,7 +878,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 if (isVoid && !inferred && status is >= 200 and < 300 && !HttpRules.IsBodylessStatus(status) && method != HttpMethodKind.HEAD
                     && (handlerResult == typeof(IResult) || handlerResult == typeof(IActionResult)))
                 {
-                    bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", rPath, $"operation '{opId}': status {status} has no body type on an opaque result; a bare Produces(status) cannot establish an empty or file body", [opId],
+                    Undeclared(TisiliaCodes.PipelineOrResultClosure, "SV34", rPath, $"operation '{opId}': status {status} has no body type on an opaque result; a bare Produces(status) cannot establish an empty or file body",
                         "declare the actual body using Produces<T> / ProducesResponseType; a finite file uses FileContentResult/FileStreamResult plus concrete media; known bodyless results may use TypedResults.NoContent");
                     continue;
                 }
@@ -868,7 +896,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                         || eventType.GetGenericArguments()[0] is var declared && declared != typeof(byte[]) && declared != typeof(object) && declared.IsAssignableFrom(typeof(byte[]))
                         || parsedFormats.Count != 1 || parsedFormats[0].Essence != "text/event-stream")
                     {
-                        bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV29", rPath, $"operation '{opId}': SSE needs explicit SseItem<T> metadata with a string or JSON data type", [opId],
+                        Undeclared(TisiliaCodes.PipelineOrResultClosure, "SV29", rPath, $"operation '{opId}': SSE needs explicit SseItem<T> metadata with a string or JSON data type",
                             "use TypedResults.ServerSentEvents with a concrete event data type; raw byte[] and object events have no single declared data encoding");
                         continue;
                     }
@@ -909,7 +937,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 {
                     if (parsedFormats.Count == 0 || parsedFormats.Count != formats.Count || parsedFormats.Any(m => m.Type.Contains('*') || m.Subtype.Contains('*')))
                     {
-                        bag.Error(TisiliaCodes.MediaTypeInvalid, "SV29", rPath, $"operation '{opId}': file case requires explicit status and concrete media", [opId], "add .Produces<FileContentResult>(200, contentType: the actual media) or [ProducesResponseType(typeof(FileContentResult), 200, actualMedia)]");
+                        Undeclared(TisiliaCodes.MediaTypeInvalid, "SV29", rPath, $"operation '{opId}': file case requires explicit status and concrete media", "add .Produces<FileContentResult>(200, contentType: the actual media) or [ProducesResponseType(typeof(FileContentResult), 200, actualMedia)]");
                         continue;
                     }
                     foreach (var format in parsedFormats.DistinctBy(m => m.Essence))
@@ -933,7 +961,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
                 if (!isVoid && !binary && NonDataBodyType(bodyType!) is { } nonData)
                 {
-                    bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV29", rPath, $"operation '{opId}': status {status} declares a {FriendlyName(bodyType!)} body ({nonData}); its wire representation is not declared", [opId],
+                    Undeclared(TisiliaCodes.PipelineOrResultClosure, "SV29", rPath, $"operation '{opId}': status {status} declares a {FriendlyName(bodyType!)} body ({nonData}); its wire representation is not declared",
                         "declare the actual JSON data type, or use a FileContentResult/FileStreamResult marker with explicit status and concrete media for a finite file");
                     continue;
                 }
@@ -943,7 +971,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 var voidContentTypes = isVoid && !HttpRules.IsBodylessStatus(status) && method != HttpMethodKind.HEAD ? formats.Concat(DeclaredVoidContentTypes(endpointMetadata, status)).Distinct(StringComparer.OrdinalIgnoreCase).ToList() : [];
                 if (voidContentTypes.Count > 0)
                 {
-                    bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV29", rPath, $"operation '{opId}': status {status} declares the content type {string.Join(", ", voidContentTypes)} but no body type", [opId],
+                    Undeclared(TisiliaCodes.PipelineOrResultClosure, "SV29", rPath, $"operation '{opId}': status {status} declares the content type {string.Join(", ", voidContentTypes)} but no body type",
                         "declare the body type with Produces<T> / ProducesResponseType; a finite file uses FileContentResult/FileStreamResult and concrete media");
                     continue;
                 }
@@ -1152,8 +1180,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             {
                 if (declaration.StatusCode is { } declaredStatus && !_responses.Any(r => r.Status == declaredStatus))
                 {
-                    bag.Error(TisiliaCodes.AmbiguousResponseCase, "SV28", opPath + "/responses",
-                        $"operation '{opId}': response headers are declared for status {declaredStatus}, but it has no response case", [opId],
+                    Undeclared(TisiliaCodes.AmbiguousResponseCase, "SV28", opPath + "/responses",
+                        $"operation '{opId}': response headers are declared for status {declaredStatus}, but it has no response case",
                         "declare the response with Produces / ProducesResponseType, or correct the status in WithTisiliaResponseHeaders / TisiliaResponseHeaders");
                 }
             }
