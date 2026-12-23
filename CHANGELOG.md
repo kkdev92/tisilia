@@ -8,6 +8,34 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.11.0-alpha] - 2026-12-23
+
+Generated operations carry the types of their arguments and results, and an operation that answers with a file has a method
+that writes it to a sink. The bundle of an application holds only the code that its operations use. `export --check` tells
+whether the committed contract is the one the application exports, `conformance` runs a client that is generated TypeScript
+only, and an option takes the nullability of collection items from the C# annotations.
+
+### Compatibility
+
+The contract format, Codec ABI, portable codec DSL and conformance protocol stay at 0.1. Contracts and their hashes stay as
+they are, unless an application turns on `TisiliaOptions.Collections.RespectNullableAnnotations`.
+
+A client that an earlier version generated does not compile with this runtime if one of its operations has a form, an XML
+body, events or a file: generate it again. When it runs all the same, a call to such an operation returns a failure that
+says so. A client whose operations have only JSON and text bodies keeps working.
+
+The generated code changes for every client. Where evidence is kept, generate and run `conformance` again: evidence of the
+previous code no longer qualifies an operation.
+
+Arguments that do not fit a generated operation are a compile error in `execute`, `download`, `subscribe` and
+`useTisiliaOperation`. `useTisiliaOperation<UsersGetArgs, UsersGetResult>(…)` compiles as before.
+
+Without `--format json`, the result of `conformance` is text and no longer JSON. A script that reads it has to pass the
+option.
+
+`generate` refuses an API with an operation that answers with a file, `report`, next to one named `report.download`, because the
+client would have two methods of one name (SV52). It already did so for events and `.subscribe`.
+
 ### Added
 
 - `export --check` compares the contract file with what the application exports and writes nothing: exit code 4, with what
@@ -33,14 +61,7 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 - The bundle of an application is smaller. It has the runtime's code for forms, XML, event streams and file names only when one
   of its operations has such a body, and an application that imports single operations (`usersGetOperation`) no longer holds
   the others. A response body that several responses declare is written once.
-- A client that an earlier version generated does not compile with this runtime if one of its operations has a form, an XML
-  body, events or a file: generate it again. When it runs all the same, a call to such an operation returns a failure that
-  says so.
 - The result of a subscription method (`eventsReadSubscribe`) names the responses the operation declares, with their data.
-- Arguments that do not fit a generated operation are a compile error in `execute`, `download`, `subscribe` and
-  `useTisiliaOperation`. `useTisiliaOperation<UsersGetArgs, UsersGetResult>(…)` compiles as before.
-- `generate` refuses an API with an operation that answers with a file, `report`, next to one named `report.download`, because the
-  client would have two methods of one name (SV52). It already did so for events and `.subscribe`.
 
 ### Fixed
 
@@ -1015,7 +1036,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.10.0-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.11.0-alpha...HEAD
+[0.11.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.11.0-alpha
 [0.10.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.10.0-alpha
 [0.9.2-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.2-alpha
 [0.9.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.1-alpha
