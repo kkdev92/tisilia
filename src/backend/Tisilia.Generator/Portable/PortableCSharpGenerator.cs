@@ -945,9 +945,9 @@ public sealed class PortableCSharpGenerator
 
         w.Line("];");
         w.Line();
-        // the path is part of the contract and its semantic hash, so it must not depend on the host that loaded the assembly (dotnet run:
+        // the path is part of the contract, so it must not depend on the host that loaded the assembly (dotnet run:
         // the project's bin/<configuration>/<tfm>/, a test host: its own output folder); conformance checks the artifact there (SV44)
-        w.Line("// the project's own build output (bin/<configuration>/<tfm>/) whichever host loaded the assembly: the path is hashed into the contract");
+        w.Line("// the project's own build output (bin/<configuration>/<tfm>/) whichever host loaded the assembly: the path is written into the contract");
         w.Open("private static string AssemblyArtifactPath(string contentRoot, System.Reflection.Assembly assembly) {");
         w.Line("var name = System.IO.Path.GetFileName(assembly.Location);");
         w.Line("var configuration = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyConfigurationAttribute>(assembly)?.Configuration;");

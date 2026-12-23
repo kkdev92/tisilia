@@ -6,6 +6,7 @@ using Tisilia.Generator.Closure;
 using Tisilia.Generator.Conformance;
 using Tisilia.Generator.Diagnostics;
 using Tisilia.Generator.Validation;
+using Tisilia.Tool;
 using Xunit;
 
 namespace Tisilia.Contract.Tests;
@@ -232,6 +233,95 @@ public class ConformanceTests
         {
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void Evidence_of_other_module_files_does_not_qualify_a_contract_with_the_same_hash()
+    {
+        var (index, _) = Sample();
+        var (node, _) = SyntheticEvidence(index, ContractClosure.Compute(index, ["users.get"]));
+        var path = Path.Combine(Path.GetTempPath(), "tisilia-evidence-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, node.ToJsonString(TisiliaJson.IndentedOptions));
+        try
+        {
+            // the contract exported again, its module's assembly being as given
+            (EvidenceValidator.Checked Evidence, IReadOnlyList<Diagnostic> Diagnostics) CheckAgainst(string assemblyPath, string? assemblyDigest)
+            {
+                var contract = SampleContracts.UsersApiJson();
+                var assembly = contract["modules"]![0]!["artifacts"]!.AsArray().Single(a => a!["target"]!.GetValue<string>() == "dotnet")!;
+                assembly["path"] = assemblyPath;
+                assembly["digest"] = assemblyDigest ?? assembly["digest"]!.GetValue<string>();
+                var bag = new DiagnosticBag();
+                var exported = SemanticValidator.Validate(ContractLoader.Load(contract.ToJsonString(), bag)!, bag)!;
+                Assert.Empty(bag.Items);
+                Assert.Equal(index.Document.SemanticHash, exported.Document.SemanticHash);
+                return (EvidenceValidator.Check(path, exported, new HashSet<string> { "ci" }, bag), bag.Items);
+            }
+
+            var rebuilt = CheckAgainst("modules/demo.money/Demo.Money.dll", "sha256:" + new string('f', 64));
+            Assert.Equal([EvidenceValidator.ReasonArtifactMismatch], rebuilt.Evidence.ReasonCodes);
+            Assert.Contains(rebuilt.Diagnostics, d => d.Path == "/moduleArtifacts" && d.Message.Contains($"module '{SampleContracts.MoneyModuleId}'", StringComparison.Ordinal));
+
+            // the same assembly in another build folder is the code the runners observed
+            Assert.True(CheckAgainst("bin/Release/net11.0/Demo.Money.dll", null).Evidence.Valid);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Module_files_are_compared_by_target_and_digest_for_the_reached_modules()
+    {
+        var (index, _) = Sample();
+        var closure = ContractClosure.Compute(index, ["users.get"]);
+        var declared = closure.DeclaredModuleArtifacts();
+        Assert.Equal(3, declared.Count);
+        Assert.Empty(closure.ModulesWithOtherFiles(declared.Reverse()));
+        Assert.Empty(closure.ModulesWithOtherFiles(declared.Select(a => a with { Artifact = a.Artifact with { Path = "elsewhere/" + a.Artifact.Path } })));
+        // a module no operation of the closure reaches is not part of what was observed for it
+        Assert.Empty(closure.ModulesWithOtherFiles([.. declared, declared[0] with { ModuleId = "demo.unreached" }]));
+
+        string[] money = [SampleContracts.MoneyModuleId];
+        Assert.Equal(money, closure.ModulesWithOtherFiles(declared.Select(a => a with { Artifact = a.Artifact with { Digest = "sha256:" + new string('f', 64) } })));
+        Assert.Equal(money, closure.ModulesWithOtherFiles([.. declared, declared[0]]));
+        Assert.Equal(money, closure.ModulesWithOtherFiles(declared.Skip(1)));
+        Assert.Equal(money, closure.ModulesWithOtherFiles([]));
+    }
+
+    [Fact]
+    public void An_application_that_runs_other_module_files_than_the_contract_declares_is_refused()
+    {
+        var (index, _) = Sample();
+        var closure = ContractClosure.Compute(index, ["users.get"]);
+        var declared = closure.DeclaredModuleArtifacts();
+        var assembly = declared.Single(a => a.Artifact.Target == ArtifactTarget.Dotnet).Artifact;
+        var rebuilt = "sha256:" + new string('f', 64);
+
+        // as the application's environment report lists the files of its modules
+        IReadOnlyList<Diagnostic> Check(Func<Artifact, Artifact?> running)
+        {
+            var bag = new DiagnosticBag();
+            Commands.CheckRunningModules(closure, new JsonArray([.. declared.Select(a => (a.ModuleId, Artifact: running(a.Artifact))).Where(a => a.Artifact is not null).Select(a => new JsonObject
+            {
+                ["moduleId"] = a.ModuleId,
+                ["target"] = a.Artifact!.Target.ToString().ToLowerInvariant(),
+                ["path"] = a.Artifact.Path,
+                ["digest"] = a.Artifact.Digest,
+            })]), bag);
+            return bag.Items;
+        }
+
+        Assert.Empty(Check(a => a));
+        Assert.Empty(Check(a => a with { Path = "elsewhere/" + a.Path }));
+
+        // built again after the export: the contract has the same hash, and the evidence would name the assembly before
+        var other = Assert.Single(Check(a => a == assembly ? a with { Digest = rebuilt } : a));
+        Assert.Equal((TisiliaCodes.ModuleArtifact, "SV44", DiagnosticSeverity.Error), (other.Code, other.Rule, other.Severity));
+        Assert.Equal($"module '{SampleContracts.MoneyModuleId}': the application runs dotnet {rebuilt} where the contract declares dotnet {assembly.Digest}", other.Message);
+        var missing = Assert.Single(Check(a => a == assembly ? null : a));
+        Assert.EndsWith($"the application runs no file where the contract declares dotnet {assembly.Digest}", missing.Message, StringComparison.Ordinal);
     }
 
     [Fact]

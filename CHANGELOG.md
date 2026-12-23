@@ -8,6 +8,26 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Compatibility
+
+The `semanticHash` of a contract with codec modules changes once, because it no longer covers the files of the modules.
+The CLI refuses such a contract from an earlier version (SV43): export it again, generate the clients again and run
+conformance again where evidence is kept. A contract without codec modules keeps its hash.
+
+### Changed
+
+- The `semanticHash` of a contract covers the version and the exports of a codec module and leaves out the path and the
+  digest of its files. Raise `ModuleVersion`, or `definitionVersion` in a portable definition, when a module reads or
+  writes a value differently. `diff` points out a module whose files changed under the same version.
+- `conformance` compares the module files the application runs with the ones the contract declares (SV44), and evidence of
+  other module files no longer qualifies an operation. The hash told them apart before.
+
+### Fixed
+
+- A published application that uses the additional codecs, a paired codec or a portable module sends the hash of the
+  exported contract. The hash covered the folder and the bytes of the module's assembly, which differ in a published
+  application, so a client with the contract guard reported `contract-mismatch` for every response.
+
 ## [0.9.2-alpha] - 2026-12-22
 
 This patch keeps the names in a portable project as text and the files generated from it inside the output

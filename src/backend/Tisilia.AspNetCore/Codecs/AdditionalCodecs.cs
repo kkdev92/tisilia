@@ -93,7 +93,7 @@ public static class AdditionalCodecs
     }
 
     /// <summary>
-    /// The path of this assembly relative to the content root, the same whichever host loaded it (the path is hashed into the contract):
+    /// The path of this assembly relative to the content root, the same whichever host loaded it (the path is written into the contract):
     /// the application's build output <c>bin/&lt;configuration&gt;/&lt;tfm&gt;/</c> holding identical bytes (ordinal-first configuration),
     /// else the loaded file's own path below the content root, else <c>bin/&lt;file&gt;</c> (conformance then reports it missing, SV44).
     /// </summary>

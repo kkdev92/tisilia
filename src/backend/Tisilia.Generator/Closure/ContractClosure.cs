@@ -88,6 +88,18 @@ public sealed class ContractClosure
     public IReadOnlyList<IdentifiedArtifact> DeclaredModuleArtifacts()
         => _moduleIds.SelectMany(id => _index.Modules[id].Artifacts.Select(a => new IdentifiedArtifact { ModuleId = id, Artifact = a })).ToList();
 
+    /// <summary>
+    /// The reached modules of which <paramref name="observed"/> has other files than the contract declares, in ordinal order. The
+    /// contract's semantic hash leaves these files out, so a run with the contract's hash, or the evidence of one, is compared by
+    /// them as well. A file is told by its target and digest: its path can differ between two builds of the same code
+    /// (<c>bin/Debug</c>, <c>bin/Release</c>).
+    /// </summary>
+    public IReadOnlyList<string> ModulesWithOtherFiles(IEnumerable<IdentifiedArtifact> observed)
+    {
+        var files = observed.ToLookup(a => a.ModuleId, a => (a.Artifact.Target, a.Artifact.Digest), StringComparer.Ordinal);
+        return _moduleIds.Where(id => !_index.Modules[id].Artifacts.Select(a => (a.Target, a.Digest)).Order().SequenceEqual(files[id].Order())).ToList();
+    }
+
     private void VisitOperation(string id)
     {
         if (!_index.Operations.TryGetValue(id, out var op) || !_refs.Add((RegistryName.Operations, id)))

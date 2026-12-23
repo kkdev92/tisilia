@@ -168,6 +168,13 @@ public static class EvidenceValidator
                 Reason(ReasonClosureMismatch, $"closureDigest {evidence.ClosureDigest} does not match the recomputed {digest} (SV53): artifacts, environment, context, limits or the reached definitions changed");
             }
 
+            // the digest above binds the evidence to the files it names; that the contract declares these files is another question,
+            // which the semantic hash does not answer
+            foreach (var moduleId in closure.ModulesWithOtherFiles(evidence.ModuleArtifacts))
+            {
+                Reason(ReasonArtifactMismatch, $"module '{moduleId}': the evidence observed other files than the contract declares; run conformance again with this contract", "/moduleArtifacts");
+            }
+
             if (!record.Capabilities.SequenceEqual(evidence.Scope.Capabilities) || !record.EquivalenceIds.SequenceEqual(evidence.Scope.EquivalenceIds, StringComparer.Ordinal) || !record.OperationIds.SequenceEqual(evidence.Scope.OperationIds, StringComparer.Ordinal))
             {
                 Reason(ReasonClosureMismatch, "scope capabilities/equivalences/operations are not the sorted closure of the scope's operations");

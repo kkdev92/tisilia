@@ -128,22 +128,31 @@ when present, it must hold a value the contract accepts. The runtime checks this
 the caller is JavaScript. See [What the types say](#6-what-the-types-say) for omission and null, and
 [Nuxt integration](nuxt.md#optional-members-and-type-checking) for Nuxt's configuration.
 
-**Keeping the contract stable.** The contract's `semanticHash` covers the bytes of the assemblies that implement your own
-codecs or behaviors, so build them reproducibly. Set `<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>`
-and `<EnableSourceLink>false</EnableSourceLink>` for local builds of that assembly and of the projects it references, for
+**What the hash covers.** The contract's `semanticHash` identifies what the API reads and writes: its operations, types and
+codecs, and of each codec module the version and the exports. It leaves out the documentation and the files that implement a
+module, so a published application answers with the hash of the contract exported from its project, whatever folder and build
+configuration it runs from. Give a module another version when it comes to read or write a value differently (`ModuleVersion`
+in its registration, `definitionVersion` in a portable definition): under the same version the hash stays the same, and the
+contract guard cannot tell a client generated before the change. `dotnet tisilia diff` points out a module whose files
+changed under the same version.
+
+**Keeping the contract stable.** The contract pins the files of a module by path and digest, for `generate`, `conformance`
+and the Explorer to check, so build the assemblies that implement your own codecs or behaviors reproducibly. Set
+`<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>` and
+`<EnableSourceLink>false</EnableSourceLink>` for local builds of that assembly and of the projects it references, for
 example in a `Directory.Build.props` next to the solution: otherwise the .NET SDK writes the git commit into each assembly's
 version and into its PDB's Source Link map, which a deterministic build hashes into the assembly, and since the PDB also
-records the identity of every assembly it references, a commit in a referenced project changes the hash too. Either way every
-commit changes it (`export` warns about each case). An assembly built without a PDB (`<DebugType>none</DebugType>`) records
-no referenced assembly, so the projects it references no longer change it (its stack traces then lack file names and line
-numbers). The C# compiler can also build such an assembly to different bytes from
+records the identity of every assembly it references, a commit in a referenced project changes the digest too. Either way
+every commit changes the contract (`export` warns about each case). An assembly built without a PDB
+(`<DebugType>none</DebugType>`) records no referenced assembly, so the projects it references no longer change it (its stack
+traces then lack file names and line numbers). The C# compiler can also build such an assembly to different bytes from
 the same source: it gives a lambda or method with an optional or `params` parameter that becomes a `Delegate`, a minimal API
 route handler for example, a delegate type of its own, and numbers these types in an order that depends on its parallel
 build. Give such parameters no default value and no `params` (in a route handler a nullable parameter is optional without a
 default), or keep those handlers out of that assembly; `export` warns when the numbering can change. An assembly
 also records the path it was built in, so export where the contract is maintained, or with `ContinuousIntegrationBuild=true`
 (which normalizes the paths). It is compiled anew whenever a library it references changes (a package update included), so
-export and generate again after such an update: a client from the previous contract answers `contract-mismatch` under the
+export and generate again after such an update; the hash stays the same, and clients generated before it keep passing the
 contract guard. In CI, `generate` and `check` against the committed contract need no export at all. A patch of the .NET
 runtime does not change the contract: a serializer profile names the runtime by major and minor (`11.0`), so a server keeps
 its hash when its runtime is patched, and a machine with another patch exports the same contract.

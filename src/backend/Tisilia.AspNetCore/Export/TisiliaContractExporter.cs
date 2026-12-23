@@ -1386,8 +1386,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
     }
 
     /// <summary>
-    /// The contract hashes the application's module artifacts byte for byte, so bytes that depend on the commit or the checkout change
-    /// the semanticHash without a code change — committed contracts and generated clients go stale and evidence lapses. The causes are
+    /// The contract pins the application's module artifacts byte for byte, so bytes that depend on the commit or the checkout change it
+    /// without a code change — committed contracts and generated clients go stale and evidence lapses. The causes are
     /// reported once per file: the .NET SDK puts the git commit into an assembly's InformationalVersion (SourceRevisionId) and into the
     /// Source Link map of its PDB, whose content the assembly's PDB id and checksum hash (.NET 8 and later); the PDB also records the
     /// identity of every referenced assembly, so a project the assembly references that carries the commit changes it as well
@@ -1419,7 +1419,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             {
                 if (File.ReadAllBytes(file).AsSpan().IndexOf("\r\n"u8) >= 0)
                 {
-                    bag.Warning(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"{artifact.Key.Path} (modules {string.Join(", ", modules)}) has CRLF line endings: when git converted them on checkout (core.autocrlf=true, the Git for Windows default), its digest and the contract's semanticHash differ from a checkout elsewhere, where generate then rejects the module", modules,
+                    bag.Warning(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"{artifact.Key.Path} (modules {string.Join(", ", modules)}) has CRLF line endings: when git converted them on checkout (core.autocrlf=true, the Git for Windows default), its digest differs from a checkout elsewhere, where generate then rejects the module", modules,
                         $"put a .gitattributes with `{Path.GetFileName(file)} -text` in {Path.GetDirectoryName(Path.GetFullPath(file))}, delete the file, restore it with `git checkout` and export again");
                 }
 
@@ -1432,7 +1432,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             {
                 var where = new[] { informationalVersion is null ? null : $"InformationalVersion {informationalVersion}", sourceLinkCommit is null ? null : $"Source Link of its PDB, commit {sourceLinkCommit}" }.OfType<string>();
                 var settings = new[] { informationalVersion is null ? null : "<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>", sourceLinkCommit is null ? null : "<EnableSourceLink>false</EnableSourceLink>" }.OfType<string>();
-                bag.Warning(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"{artifact.Key.Path} (modules {string.Join(", ", modules)}) embeds the source revision ({string.Join("; ", where)}): its digest and the contract's semanticHash change with every commit, so a committed contract and its generated client go stale without a code change", modules,
+                bag.Warning(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"{artifact.Key.Path} (modules {string.Join(", ", modules)}) embeds the source revision ({string.Join("; ", where)}): its digest in the contract changes with every commit, so a committed contract and its generated client go stale without a code change", modules,
                     $"set {string.Join(" and ", settings)} in the project that builds it (a released package keeps them: its assembly never changes)");
             }
 
@@ -1445,7 +1445,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     stamped.Any(reference => reference.InformationalVersion is not null) ? "<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>" : null,
                     stamped.Any(reference => reference.SourceLinkCommit is not null) ? "<EnableSourceLink>false</EnableSourceLink>" : null,
                 }.OfType<string>();
-                bag.Warning(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"{artifact.Key.Path} (modules {string.Join(", ", modules)}) references projects that embed the source revision ({string.Join("; ", references)}): its PDB records the identity of each assembly it references, so its digest and the contract's semanticHash change with every commit even though it carries no commit itself", modules,
+                bag.Warning(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"{artifact.Key.Path} (modules {string.Join(", ", modules)}) references projects that embed the source revision ({string.Join("; ", references)}): its PDB records the identity of each assembly it references, so its digest in the contract changes with every commit even though it carries no commit itself", modules,
                     $"set {string.Join(" and ", settings)} in those projects as well, for example in a Directory.Build.props above them, keep the module in an assembly that references none of them, or build that assembly without a PDB (<DebugType>none</DebugType>)");
             }
 
@@ -1455,7 +1455,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 var methods = numbered.SelectMany(numberedDelegate => numberedDelegate.Methods).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
                 var where = methods.Count <= 3 ? string.Join(", ", methods) : $"{string.Join(", ", methods.Take(3))} and {methods.Count - 3} more";
                 var created = numbered.Count == 1 ? "one of them is" : $"{numbered.Count} of them are";
-                bag.Warning(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"{artifact.Key.Path} (modules {string.Join(", ", modules)}) can build to different bytes from the same source: the C# compiler gives a lambda or method with an optional or params parameter that becomes a Delegate (a minimal API route handler, say) a delegate type of its own, and numbers these types in an order that depends on which lambda its parallel build reaches first. {created} created in more than one place ({numbered.Sum(numberedDelegate => numberedDelegate.Uses)} times, in {where}), so its digest and the contract's semanticHash can change between two builds of the same commit", modules,
+                bag.Warning(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"{artifact.Key.Path} (modules {string.Join(", ", modules)}) can build to different bytes from the same source: the C# compiler gives a lambda or method with an optional or params parameter that becomes a Delegate (a minimal API route handler, say) a delegate type of its own, and numbers these types in an order that depends on which lambda its parallel build reaches first. {created} created in more than one place ({numbered.Sum(numberedDelegate => numberedDelegate.Uses)} times, in {where}), so its digest in the contract can change between two builds of the same commit", modules,
                     "give those parameters no default value and no params (in a minimal API route handler a nullable parameter is optional without one), or keep the module in an assembly of its own");
             }
         }

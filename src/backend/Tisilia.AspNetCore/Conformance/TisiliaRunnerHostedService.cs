@@ -9,6 +9,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tisilia.AspNetCore.Export;
+using Tisilia.Contract;
 using Tisilia.Documents;
 using Tisilia.Generator.Canonical;
 using Tisilia.Generator.Conformance;
@@ -63,7 +64,7 @@ public sealed class TisiliaRunnerHostedService(IHostApplicationLifetime lifetime
             var maxRecordBytes = long.TryParse(Environment.GetEnvironmentVariable(RunnerProtocol.MaxRecordBytesVariable), NumberStyles.None, CultureInfo.InvariantCulture, out var m) ? m : RunnerProtocol.DefaultMaxRecordBytes;
             if (Environment.GetEnvironmentVariable(RunnerProtocol.EnvironmentFileVariable) is { Length: > 0 } envPath)
             {
-                WriteEnvironment(envPath, result.Index.Document.SemanticHash);
+                WriteEnvironment(envPath, result.Index.Document);
             }
 
             logger.LogInformation("tisilia runner: serving session {Session} with {Adapters} adapters", sessionId, result.Adapters.CodecIds.Count());
@@ -145,7 +146,7 @@ public sealed class TisiliaRunnerHostedService(IHostApplicationLifetime lifetime
         }
     }
 
-    private void WriteEnvironment(string path, string semanticHash)
+    private void WriteEnvironment(string path, ContractDocument contract)
     {
         var runnerAssembly = typeof(TisiliaRunnerHostedService).Assembly;
         var entry = Assembly.GetEntryAssembly();
@@ -165,7 +166,15 @@ public sealed class TisiliaRunnerHostedService(IHostApplicationLifetime lifetime
         {
             ["ready"] = true,
             ["runner"] = "dotnet",
-            ["semanticHash"] = semanticHash,
+            ["semanticHash"] = contract.SemanticHash,
+            // the hash leaves these files out: the command compares them with the ones the contract declares
+            ["moduleArtifacts"] = new JsonArray([.. contract.Modules.SelectMany(module => module.Artifacts.Select(artifact => new JsonObject
+            {
+                ["moduleId"] = module.Id,
+                ["target"] = artifact.Target.ToString().ToLowerInvariant(),
+                ["path"] = artifact.Path,
+                ["digest"] = artifact.Digest,
+            }))]),
             ["runnerDigest"] = TisiliaHash.Sha256OfFile(runnerAssembly.Location),
             ["matrix"] = new JsonObject
             {
