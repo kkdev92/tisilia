@@ -392,6 +392,10 @@ const user = await timed(usersGetOperation, { id }, { baseUrl: "https://localhos
 `OperationDescriptor`, the type without them, is what an operation of a contract read at run time has: it takes any arguments,
 and its result is an `OperationResult`.
 
+**What a bundle holds.** A bundler that leaves out unused code keeps the operations an application imports as values, with the
+codecs they use, and none of the others; `create…Client` refers to every operation of the API. In both cases the runtime's code
+for forms, XML, event streams and file names is in the bundle only when one of these operations has such a body.
+
 ## 6. What the types say
 
 | C# | TypeScript |

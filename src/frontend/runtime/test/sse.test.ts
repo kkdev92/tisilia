@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { SseParser } from "../src/http/sse.js";
+import { decodeEventsResponse, SseParser } from "../src/http/sse.js";
 import { execute, subscribe, type OperationDescriptor } from "../src/http/client.js";
 import { scalarCodec } from "../src/codec/scalars.js";
 import { createHydrationEnvelope } from "../src/hydration.js";
@@ -8,7 +8,7 @@ const encoder = new TextEncoder();
 const operation: OperationDescriptor = {
   id: "events", method: "GET", route: "/events", parameters: [], requestExecution: "browser-allowed", requestHeaderAllowlist: [],
   responses: [
-    { caseId: "events.ok", status: 200, body: { kind: "sse", mediaType: "text/event-stream", dataFormat: "json", codec: scalarCodec("int64"), nullable: true }, hydration: "server-only", exposedHeaders: [] },
+    { caseId: "events.ok", status: 200, body: { kind: "sse", decode: decodeEventsResponse, mediaType: "text/event-stream", dataFormat: "json", codec: scalarCodec("int64"), nullable: true }, hydration: "server-only", exposedHeaders: [] },
     { caseId: "events.error", status: 400, body: { kind: "json", mediaType: "application/json", codec: scalarCodec("string"), nullable: false }, hydration: "browser-safe", exposedHeaders: [] },
   ],
 };
@@ -99,7 +99,7 @@ describe("server-sent events", () => {
     expect(await subscribe(operation, {}, { ...options("data: 1\n\n"), limits: { maxBodyBytes: 3 } }, () => {})).toMatchObject({ kind: "limit-failure", limit: "maxBodyBytes" });
     expect(await subscribe(operation, {}, { ...options("data: 123\n\n"), limits: { maxNumberCharacters: 2 } }, () => {})).toMatchObject({ kind: "limit-failure", limit: "maxNumberCharacters" });
     // a number the event writes in a string is held to the same limit
-    const inText: OperationDescriptor = { ...operation, responses: [{ ...operation.responses[0]!, body: { kind: "sse", mediaType: "text/event-stream", dataFormat: "json", codec: scalarCodec("int64", { numbers: { readFromString: true, writeAsString: true, namedLiterals: false } }), nullable: true } }] };
+    const inText: OperationDescriptor = { ...operation, responses: [{ ...operation.responses[0]!, body: { kind: "sse", decode: decodeEventsResponse, mediaType: "text/event-stream", dataFormat: "json", codec: scalarCodec("int64", { numbers: { readFromString: true, writeAsString: true, namedLiterals: false } }), nullable: true } }] };
     expect(await subscribe(inText, {}, { ...options('data: "12"\n\n'), limits: { maxNumberCharacters: 2 } }, () => {})).toMatchObject({ kind: "subscription", eventsReceived: 1 });
     expect(await subscribe(inText, {}, { ...options('data: "123"\n\n'), limits: { maxNumberCharacters: 2 } }, () => {})).toMatchObject({ kind: "limit-failure", limit: "maxNumberCharacters" });
     const truncated = { baseUrl: "http://api.test", transport: { fetch: async () => new Response(new Uint8Array([0xc3]), { headers: { "content-type": "text/event-stream" } }) } };

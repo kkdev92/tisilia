@@ -1,3 +1,11 @@
+import type { BufferedFile } from "./client.js";
+
+/** Reads a file: the `decode` of its descriptor. */
+export function decodeFileResponse(bytes: Uint8Array, contentType: string, contentDisposition: string | undefined): BufferedFile {
+  const fileName = suggestedFileName(contentDisposition);
+  return { bytes, contentType, ...(fileName === undefined ? {} : { suggestedFileName: fileName }) };
+}
+
 /** Bounded, linear Content-Disposition parser. Header visibility is enforced by the caller before invoking it. */
 export function suggestedFileName(header: string | undefined): string | undefined {
   if (header === undefined || header.length > 8192 || /[\u0000-\u001f\u007f]/.test(header)) { return undefined; }

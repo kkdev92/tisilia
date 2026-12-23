@@ -96,6 +96,19 @@ try {
   const checked = await processRun(process.execPath, [resolve(root, "node_modules/typescript/bin/tsc"), "-p", resolve(out, "tsconfig.json")]);
   assert.equal(checked.code, 0, checked.stdout + checked.stderr);
   await bundle("artifacts/adoption-compatibility/generated/index.ts", "generated.mjs");
+  // An application that uses one operation holds this one and no other, and of the runtime the code for the kinds of its bodies.
+  const written = [...(await readFile(resolve(out, "generated/operations/index.ts"), "utf8")).matchAll(/^export const (\w+Operation): .*\n {2}id: (".*"),$/gm)].map(([, name, id]) => ({ name, id }));
+  const declared = new Map(JSON.parse(await readFile(resolve(out, "adoption.contract.json"), "utf8")).operations.map(o => [JSON.stringify(o.id), o]));
+  assert.deepEqual(written.map(o => o.id).sort(), [...declared.keys()].sort());
+  for (const { name, id } of written) {
+    const { outputFiles: [file], metafile } = await build({ stdin: { contents: `import { execute } from "@kkdev92/tisilia-runtime"; import { ${name} } from "./generated/index.js"; console.log(execute, ${name});`, resolveDir: out, loader: "ts" }, bundle: true, format: "esm", platform: "browser", write: false, metafile: true, logLevel: "silent" });
+    assert.deepEqual(written.filter(o => file.text.includes(`\n  id: ${o.id},\n`)).map(o => o.id), [id]);
+    const inputs = Object.entries(Object.values(metafile.outputs)[0].inputs).filter(([, input]) => input.bytesInOutput > 0).map(([path]) => path);
+    const { requestBody, responses } = declared.get(id), answers = kind => responses.some(r => r.body.kind === kind);
+    for (const [module, needed] of [["http/forms.js", requestBody.kind === "form"], ["http/sse.js", answers("sse")], ["http/filename.js", answers("binary")], ["xml/parser.js", answers("xml")]]) {
+      assert.equal(inputs.some(path => path.endsWith("/dist/" + module)), needed, `${name}: ${module}`);
+    }
+  }
   await bundle("src/frontend/explorer/src/download.ts", "download.mjs");
   const runtime = await import("../src/frontend/runtime/dist/index.js");
   const generated = await import(pathToFileURL(resolve(out, "generated.mjs")));

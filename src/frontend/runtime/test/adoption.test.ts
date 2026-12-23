@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildPlannedUrl, type RouteParameter, type RoutePlan } from "../src/http/routes.js";
 import { execute, fetchResponse, prepareRequest, type OperationDescriptor } from "../src/http/client.js";
-import { safeFileName, suggestedFileName } from "../src/http/filename.js";
+import { decodeFileResponse, safeFileName, suggestedFileName } from "../src/http/filename.js";
 import { standardBinder } from "../src/http/binders.js";
 import { createHydrationEnvelope, checkHydrationEnvelope } from "../src/hydration.js";
 import { scalarCodec } from "../src/codec/scalars.js";
@@ -12,7 +12,7 @@ const url = (p: RoutePlan, entries: readonly (readonly [string, string])[]): str
 const known = new Uint8Array([0, 255, 1, 195, 40]);
 const binary: OperationDescriptor = {
   id: "file", method: "GET", route: "/file", routePlan: plan("file"), parameters: [],
-  responses: [{ caseId: "file.ok", status: 200, body: { kind: "binary", mediaType: "application/pdf" }, hydration: "server-only", exposedHeaders: ["content-disposition"] }],
+  responses: [{ caseId: "file.ok", status: 200, body: { kind: "binary", decode: decodeFileResponse, mediaType: "application/pdf" }, hydration: "server-only", exposedHeaders: ["content-disposition"] }],
   requestExecution: "browser-allowed", requestHeaderAllowlist: [],
 };
 const fileResponse = (body: BodyInit | null = known, headers: Record<string, string> = {}): Response => new Response(body, { headers: { "content-type": "application/pdf", ...headers } });
@@ -101,7 +101,7 @@ describe("bounded binary", () => {
   it("BD07 BD10 BD17 supports empty files and application/json as explicit bytes", async () => {
     const empty = await execute(binary, {}, options(fileResponse(null)));
     expect(empty).toMatchObject({ kind: "response", data: { bytes: new Uint8Array() } });
-    const jsonFile: OperationDescriptor = { ...binary, responses: binary.responses.map(r => ({ ...r, body: { kind: "binary", mediaType: "application/json" } })) };
+    const jsonFile: OperationDescriptor = { ...binary, responses: binary.responses.map(r => ({ ...r, body: { kind: "binary", decode: decodeFileResponse, mediaType: "application/json" } })) };
     expect(await execute(jsonFile, {}, options(fileResponse(known, { "content-type": "application/json" })))).toMatchObject({ kind: "response", data: { bytes: known } });
   });
   it("BD08 BD12 BD20 dispatches JSON errors and rejects undeclared cases", async () => {

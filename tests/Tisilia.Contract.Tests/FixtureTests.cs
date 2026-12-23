@@ -81,8 +81,8 @@ public class FixtureTests
         Assert.Contains("readonly length: TisiliaDuration;", models, StringComparison.Ordinal);
         Assert.Contains("export type Duration = number;", models, StringComparison.Ordinal);
         Assert.Contains("[\"__proto__\"]: 1,", models, StringComparison.Ordinal);
-        Assert.Contains("export const durationCodec: Codec<Duration> = scalarCodec<Duration>(\"duration\"", codecs, StringComparison.Ordinal);
-        Assert.Contains("export const durationCodec2: Codec<models.Duration> = enumCodec(", codecs, StringComparison.Ordinal);
+        Assert.Contains("export const durationCodec: Codec<Duration> = /* @__PURE__ */ scalarCodec<Duration>(\"duration\"", codecs, StringComparison.Ordinal);
+        Assert.Contains("export const durationCodec2: Codec<models.Duration> = /* @__PURE__ */ enumCodec(", codecs, StringComparison.Ordinal);
     }
 
     [Theory]

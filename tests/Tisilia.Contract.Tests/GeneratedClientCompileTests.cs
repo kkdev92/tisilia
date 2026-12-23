@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -26,7 +27,7 @@ namespace Tisilia.Contract.Tests;
 /// not only through a bundler: index.ts re-exports models/index.ts, which TypeScript accepts only from a module (TS2306). A usage
 /// file compiled with it checks that the generated signatures accept the request the test writes.
 /// </summary>
-public sealed class GeneratedClientCompileTests : IDisposable
+public sealed partial class GeneratedClientCompileTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "tisilia-compile-" + Guid.NewGuid().ToString("N"));
 
@@ -115,9 +116,9 @@ public sealed class GeneratedClientCompileTests : IDisposable
         var generated = string.Concat(Directory.EnumerateFiles(Path.Combine(_dir, "generated"), "*.ts", SearchOption.AllDirectories).Select(File.ReadAllText));
         // the server reads references in the request's object and list, and writes them in the response's
         var codecs = generated.Split("export const ");
-        Assert.Contains(codecs, c => c.Contains("= objectCodec<", StringComparison.Ordinal) && c.Contains("request: true,", StringComparison.Ordinal) && c.Contains("requestReferenceMetadata: true,", StringComparison.Ordinal));
-        Assert.Contains(codecs, c => c.Contains("= objectCodec<", StringComparison.Ordinal) && c.Contains("response: true,", StringComparison.Ordinal) && c.Contains("referenceMetadata: true,", StringComparison.Ordinal));
-        Assert.Contains(codecs, c => c.Contains("= arrayCodec<", StringComparison.Ordinal) && c.Contains("requestReferenceMetadata: true", StringComparison.Ordinal));
+        Assert.Contains(codecs, c => c.Contains(" objectCodec<", StringComparison.Ordinal) && c.Contains("request: true,", StringComparison.Ordinal) && c.Contains("requestReferenceMetadata: true,", StringComparison.Ordinal));
+        Assert.Contains(codecs, c => c.Contains(" objectCodec<", StringComparison.Ordinal) && c.Contains("response: true,", StringComparison.Ordinal) && c.Contains("referenceMetadata: true,", StringComparison.Ordinal));
+        Assert.Contains(codecs, c => c.Contains(" arrayCodec<", StringComparison.Ordinal) && c.Contains("requestReferenceMetadata: true", StringComparison.Ordinal));
     }
 
     public sealed class PreservedTreeNode
@@ -171,7 +172,7 @@ public sealed class GeneratedClientCompileTests : IDisposable
         var operations = await File.ReadAllTextAsync(Path.Combine(_dir, "generated", "operations", "index.ts"));
         foreach (var name in new[] { "Signed", "Half", "Link", "Many", "version" })
         {
-            Assert.Matches($"name: \"{name}\", kind: \"value\",[^}}]*format: codecBinder<unknown>\\(\\(\\) => codecs\\.\\w+, \"query\"\\)\\.format", operations);
+            Assert.Matches($"name: \"{name}\", kind: \"value\",[^}}]*format: /\\* @__PURE__ \\*/ \\(\\(\\) => codecBinder<unknown>\\(\\(\\) => codecs\\.\\w+, \"query\"\\)\\.format\\)\\(\\)", operations);
         }
     }
 
@@ -258,7 +259,7 @@ public sealed class GeneratedClientCompileTests : IDisposable
             """);
         var operations = await File.ReadAllTextAsync(Path.Combine(_dir, "generated", "operations", "index.ts"));
         Assert.Contains("kind: \"sse\", mediaType: \"text/event-stream\", dataFormat: \"json\"", operations, StringComparison.Ordinal);
-        Assert.Contains(", resume: \"last-event-id\" }", operations, StringComparison.Ordinal);
+        Assert.Contains(", resume: \"last-event-id\", decode: decodeEventsResponse }", operations, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -391,9 +392,56 @@ public sealed class GeneratedClientCompileTests : IDisposable
 
     public sealed record LotFilter(List<string> Names);
 
-    private static async Task<ExportResult> ExportAsync(string apiId, Action<WebApplication> map, Action<TisiliaOptions>? configure = null)
+    [Theory]
+    [InlineData("JSON")]
+    [InlineData("form", "encodeFormRequest")]
+    [InlineData("events", "decodeEventsResponse")]
+    [InlineData("file", "decodeFileResponse")]
+    public async Task A_client_imports_the_functions_for_the_bodies_of_its_operations_and_no_others(string body, params string[] functions)
+    {
+        var export = await ExportAsync("body-functions", app =>
+        {
+            app.MapPost("/lots/{id:int}", (int id, Lot lot) => TypedResults.Ok(lot)).ProducesProblem(409).WithTisiliaOperation("lots.set");
+            _ = body switch
+            {
+                "form" => app.MapPost("/names", ([FromForm] string name) => TypedResults.Ok(name)).DisableAntiforgery().WithTisiliaOperation("names.add"),
+                "events" => app.MapGet("/ticks", () => TypedResults.ServerSentEvents(SseTests.Values(1, 2))).WithTisiliaOperation("ticks"),
+                "file" => app.MapGet("/report", () => Results.File(new byte[] { 1 }, "application/pdf")).Produces<FileContentResult>(200, "application/pdf").WithTisiliaOperation("report"),
+                _ => null,
+            };
+        });
+        var operations = Generate(export.Index!).Single(f => f.Path == "operations/index.ts").Content;
+        Assert.Contains($"import {{ {string.Join(", ", functions.Prepend("standardBinder"))} }} from \"@kkdev92/tisilia-runtime\";", operations, StringComparison.Ordinal);
+        Assert.All(functions, function => Assert.Contains($", {function[..6]}: {function} }}", operations, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_body_that_several_responses_declare_is_written_once()
+    {
+        var export = await ExportAsync("shared-bodies", app =>
+        {
+            app.MapGet("/lots/{id:int}", (int id) => TypedResults.Ok(new Lot(id, 2))).Produces<Lot>(202, "text/json").ProducesProblem(404).ProducesProblem(409).WithTisiliaOperation("lots.get");
+            app.MapPost("/lots", (Lot lot) => TypedResults.Ok(lot)).Produces<Lot>(202, "text/json").ProducesProblem(409).WithTisiliaOperation("lots.add");
+            app.MapGet("/lots/count", () => TypedResults.Ok(1L)).WithTisiliaOperation("lots.count");
+            app.MapControllers();
+        }, services: s => s.AddControllers().AddXmlSerializerFormatters().ConfigureApplicationPartManager(m => m.FeatureProviders.Add(new OnlyController(typeof(XmlLotsController)))));
+        await CompileAsync(export.Index!);
+        var operations = await File.ReadAllTextAsync(Path.Combine(_dir, "generated", "operations", "index.ts"));
+        var shared = Regex.Matches(operations, "^const (\\w+): ResponseBodyDescriptor = (.*);$", RegexOptions.Multiline).ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
+        Assert.All(shared.Values, body => Assert.Equal(1, Occurrences(body)));
+        // the lot has a body for each of its media types, and the XML of a lot is another codec's
+        Assert.Equal(new Dictionary<string, int> { ["lotResponseBody"] = 2, ["lotResponseBody2"] = 2, ["problemDetailsResponseBody"] = 3, ["xmlLotXmlResponseBody"] = 2 }, shared.Keys.ToDictionary(name => name, name => Occurrences($"body: {name},")));
+        // the count is the body of one response, and stays there
+        Assert.Contains("status: 200, body: { kind: \"json\", ", operations, StringComparison.Ordinal);
+        Assert.Contains("codecs.int64Codec", operations, StringComparison.Ordinal);
+
+        int Occurrences(string text) => operations.Split(text).Length - 1;
+    }
+
+    private static async Task<ExportResult> ExportAsync(string apiId, Action<WebApplication> map, Action<TisiliaOptions>? configure = null, Action<IServiceCollection>? services = null)
     {
         var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
+        services?.Invoke(builder.Services);
         builder.Services.AddTisilia(o => { o.ApiId = apiId; configure?.Invoke(o); });
         await using var app = builder.Build();
         map(app);
@@ -421,11 +469,14 @@ public sealed class GeneratedClientCompileTests : IDisposable
             export const lines = client.xmlLines().then(result => result.kind === "response" ? result.data.map(line => line?.Quantity) : []);
             """);
         var generated = string.Concat(Directory.EnumerateFiles(Path.Combine(_dir, "generated"), "*.ts", SearchOption.AllDirectories).Select(File.ReadAllText));
-        Assert.Contains("= xmlElementCodec<", generated, StringComparison.Ordinal);
-        Assert.Contains("= xmlItemsCodec<", generated, StringComparison.Ordinal);
-        Assert.Contains("= xmlEnumCodec(", generated, StringComparison.Ordinal);
+        Assert.Contains(" xmlElementCodec<", generated, StringComparison.Ordinal);
+        Assert.Contains(" xmlItemsCodec<", generated, StringComparison.Ordinal);
+        Assert.Contains(" xmlEnumCodec(", generated, StringComparison.Ordinal);
         Assert.Contains("kind: \"xml\", mediaType: \"application/xml\"", generated, StringComparison.Ordinal);
         Assert.Contains("root: { name: \"order\", ns: \"urn:shop\" }", generated, StringComparison.Ordinal);
+        Assert.Contains(", encodeXmlRequest, decodeXmlResponse } from", generated, StringComparison.Ordinal);
+        Assert.Contains("encode: encodeXmlRequest },", generated, StringComparison.Ordinal);
+        Assert.Contains("decode: decodeXmlResponse }", generated, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -451,7 +502,7 @@ public sealed class GeneratedClientCompileTests : IDisposable
             export const clrName = client.picksCreate({ kind: "Fancy", body: { kind: "usage", spare: null, many: [] } });
             """);
         var generated = string.Concat(Directory.EnumerateFiles(Path.Combine(_dir, "generated"), "*.ts", SearchOption.AllDirectories).Select(File.ReadAllText));
-        Assert.Contains("= enumNameCodec({", generated, StringComparison.Ordinal);
+        Assert.Contains(" enumNameCodec({", generated, StringComparison.Ordinal);
         Assert.Contains("[\"Fancy\", 2n, \"fancy-name\"]", generated, StringComparison.Ordinal);
     }
 
@@ -503,11 +554,23 @@ public sealed class GeneratedClientCompileTests : IDisposable
         }
     }
 
-    private async Task CompileAsync(ContractIndex index, string? usage = null, string? moduleImport = null)
+    private static IReadOnlyList<Tisilia.Generator.TypeScript.GeneratedFile> Generate(ContractIndex index, string? moduleImport = null)
     {
         var bag = new DiagnosticBag();
         var files = TsGenerator.Generate(index, new TsGenerationOptions { GeneratorVersion = "0.1.0-alpha", ModuleMode = ModuleMode.Bundler, ModuleImportResolver = (_, _) => moduleImport }, bag, out _);
         Assert.NotNull(files); Assert.False(bag.HasErrors, string.Join("\n", bag.Items));
+        return files;
+    }
+
+    // a call that makes a codec or a binder, unless it is marked or inside a marked function
+    [GeneratedRegex("""(?<!/\* @__PURE__ \*/ |/\* @__PURE__ \*/ \(\(\) => )\b\w+(?:Codec|Binder)(?:<[^\n]*?>)?\(""")]
+    private static partial Regex UnmarkedCall();
+
+    private async Task CompileAsync(ContractIndex index, string? usage = null, string? moduleImport = null)
+    {
+        var files = Generate(index, moduleImport);
+        // a bundler drops the codecs and operations that an application does not use only where the calls that make them are marked
+        Assert.All(files, file => Assert.DoesNotMatch(UnmarkedCall(), file.Content));
         foreach (var file in files)
         {
             var path = Path.Combine(_dir, "generated", file.Path);
@@ -546,4 +609,24 @@ public sealed class GeneratedClientCompileTests : IDisposable
         await process.WaitForExitAsync();
         Assert.True(process.ExitCode == 0, await output + await error);
     }
+}
+
+/// <summary>Two actions that answer with the XML of the same type.</summary>
+[ApiController]
+public sealed class XmlLotsController : ControllerBase
+{
+    [HttpGet("/xml/lots/first")]
+    [TisiliaOperation("lots.xml.first")]
+    [Produces("application/xml")]
+    public ActionResult<XmlLot> First() => new XmlLot { Id = 1 };
+
+    [HttpGet("/xml/lots/last")]
+    [TisiliaOperation("lots.xml.last")]
+    [Produces("application/xml")]
+    public ActionResult<XmlLot> Last() => new XmlLot { Id = 2 };
+}
+
+public sealed class XmlLot
+{
+    public int Id { get; set; }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ref, shallowRef, type Ref } from "vue";
-import { CodecError, type HydrationEnvelope, type OperationDescriptor, type RequestBodyDescriptor } from "@kkdev92/tisilia-runtime";
+import { CodecError, encodeFormRequest, type HydrationEnvelope, type OperationDescriptor, type RequestBodyDescriptor } from "@kkdev92/tisilia-runtime";
 import { useTisiliaOperation } from "../src/runtime/composables/operation.js";
 
 const nonce = ref("nonce-0123456789abcdef");
@@ -64,7 +64,7 @@ describe("SSR request preparation failures", () => {
     ["required body", binary, undefined, { kind: "transport-failure", reason: "request-encoding" }, "transport"],
     ["body size", binary, new Uint8Array(10), { kind: "limit-failure", limit: "maxBodyBytes" }, "limit"],
     ["form size", {
-      kind: "form", mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a,
+      kind: "form", encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a,
       fields: [{ name: "title", kind: "value", scalar: "string", presence: "required", repeated: false }],
     }, { title: "sample" }, { kind: "limit-failure", limit: "maxBodyBytes" }, "limit"],
     ["codec limit", { ...binary, get: () => { throw new CodecError("limit", "/body", "local detail"); } },

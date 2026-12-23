@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { download, execute, type OperationDescriptor } from "../src/http/client.js";
+import { decodeFileResponse } from "../src/http/filename.js";
 import { scalarCodec } from "../src/codec/scalars.js";
 
 const operation: OperationDescriptor = {
   id: "file", method: "GET", route: "/file", parameters: [], requestExecution: "browser-allowed", requestHeaderAllowlist: [],
   responses: [
-    { caseId: "file.ok", status: 200, body: { kind: "binary", mediaType: "application/octet-stream" }, hydration: "server-only", exposedHeaders: ["content-disposition"] },
+    { caseId: "file.ok", status: 200, body: { kind: "binary", decode: decodeFileResponse, mediaType: "application/octet-stream" }, hydration: "server-only", exposedHeaders: ["content-disposition"] },
     { caseId: "file.error", status: 400, body: { kind: "json", mediaType: "application/json", codec: scalarCodec("string"), nullable: false }, hydration: "browser-safe", exposedHeaders: [] },
   ],
 };

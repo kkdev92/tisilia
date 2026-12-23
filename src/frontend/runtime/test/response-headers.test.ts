@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { scalarCodec } from "../src/codec/scalars.js";
 import { xmlTextCodec } from "../src/codec/xml.js";
 import { decodeResponse, download, executeWithRaw, subscribe, type OperationDescriptor, type RawResponse, type ResponseBodyDescriptor } from "../src/http/client.js";
+import { decodeFileResponse } from "../src/http/filename.js";
+import { decodeEventsResponse } from "../src/http/sse.js";
+import { decodeXmlResponse } from "../src/http/xmlBody.js";
 import { createHydrationEnvelope, rawFromEnvelope } from "../src/hydration.js";
 
 // These descriptors deliberately bypass contract validation, as a hand-written runtime consumer can.
@@ -24,10 +27,10 @@ function operation(body: ResponseBodyDescriptor): OperationDescriptor {
 const cases: readonly { name: string; body: ResponseBodyDescriptor; text: string | null }[] = [
   { name: "JSON", body: { kind: "json", mediaType: "application/json", codec: scalarCodec("string"), nullable: false }, text: '"ok"' },
   { name: "text", body: { kind: "text", mediaType: "text/plain" }, text: "ok" },
-  { name: "XML", body: { kind: "xml", mediaType: "application/xml", root: { name: "value" }, codec: xmlTextCodec({ id: "text", typeId: "std.string", scalar: "string", grammar: "xml-string" }), nullable: false }, text: "<value>ok</value>" },
+  { name: "XML", body: { kind: "xml", decode: decodeXmlResponse, mediaType: "application/xml", root: { name: "value" }, codec: xmlTextCodec({ id: "text", typeId: "std.string", scalar: "string", grammar: "xml-string" }), nullable: false }, text: "<value>ok</value>" },
   { name: "bodyless", body: { kind: "none" }, text: null },
-  { name: "binary", body: { kind: "binary", mediaType: "application/octet-stream" }, text: "ok" },
-  { name: "SSE", body: { kind: "sse", mediaType: "text/event-stream", dataFormat: "text", codec: scalarCodec("string"), nullable: false }, text: "data: ok\n\n" },
+  { name: "binary", body: { kind: "binary", decode: decodeFileResponse, mediaType: "application/octet-stream" }, text: "ok" },
+  { name: "SSE", body: { kind: "sse", decode: decodeEventsResponse, mediaType: "text/event-stream", dataFormat: "text", codec: scalarCodec("string"), nullable: false }, text: "data: ok\n\n" },
 ];
 
 function raw(body: ResponseBodyDescriptor, text: string | null): RawResponse {

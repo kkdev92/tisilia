@@ -1,9 +1,9 @@
 // Observational Node probe, not a universal process-memory guarantee. Run after npm run build.
 import assert from "node:assert/strict";
 import { writeFile, mkdir } from "node:fs/promises";
-import { execute } from "../src/frontend/runtime/dist/index.js";
+import { decodeFileResponse, execute } from "../src/frontend/runtime/dist/index.js";
 
-const op = { id: "memory.file", method: "GET", route: "/file", parameters: [], responses: [{ caseId: "file", status: 200, body: { kind: "binary", mediaType: "application/pdf" }, hydration: "server-only", exposedHeaders: [] }], requestExecution: "browser-allowed", requestHeaderAllowlist: [] };
+const op = { id: "memory.file", method: "GET", route: "/file", parameters: [], responses: [{ caseId: "file", status: 200, body: { kind: "binary", decode: decodeFileResponse, mediaType: "application/pdf" }, hydration: "server-only", exposedHeaders: [] }], requestExecution: "browser-allowed", requestHeaderAllowlist: [] };
 const M = 16 * 1024 * 1024;
 const measurements = [];
 for (const size of [0, 1024 * 1024, 8 * 1024 * 1024, M, M + 1]) {
