@@ -198,8 +198,10 @@ if (result.kind === "response") {
 }
 ```
 
-The client is named after the `apiId` and has one method per operation. A call never throws for an HTTP or decoding problem:
-the result is either a declared response case (`kind: "response"`, with `caseId`, `status` and — unless the case has no
+The client is named after the `apiId` and has one method per operation. An operation that answers with a file or with events has
+a second one, `reportsGetDownload` or `eventsReadSubscribe`, that hands them over as they arrive
+([files](#7-what-is-not-supported-and-how-it-is-reported), [server-sent events](#server-sent-events)). A call never throws for
+an HTTP or decoding problem: the result is either a declared response case (`kind: "response"`, with `caseId`, `status` and — unless the case has no
 body — `data`) or one of these failures: `unexpected-response` (a status or media type the contract does
 not declare), `codec-failure` (a declared case whose body does not decode), `transport-failure` (network, CORS, a redirect —
 the client never follows one —, or arguments that cannot be encoded: `reason: "request-encoding"`), `cancelled`, `timeout`,
@@ -260,7 +262,7 @@ response without the header:
 
 Use a dedicated response header. An invalid header name, a credential header or an unknown policy causes a request encoding
 failure before the client sends the request, and so does a required policy without a header name. `execute`, `download` and
-`subscribe`, called with an operation instead of through a client, belong to no contract: pass them
+`subscribe`, called with [an operation](#operations-as-values) instead of through a client, belong to no contract: pass them
 `expectedSemanticHash: semanticHash` from the generated module as well.
 
 **In a published application.** The server computes its hashes once, as soon as it has started, and a response that is ready
@@ -362,6 +364,33 @@ const guard = {
 ```
 
 For cross-origin calls, expose the header in the server's CORS policy.
+
+### Operations as values
+
+Each operation is also exported as a value, `usersGetOperation`, for code that works with any operation: a retry, a cache, the
+composable of the [Nuxt module](nuxt.md#composables). The value carries the types of the operation. `execute`, `download` and
+`subscribe` of the runtime check the arguments against them, and `execute` returns what the method of the client returns:
+
+```ts
+import { execute } from "@kkdev92/tisilia-runtime";
+import type { ClientOptions, OperationResult, TypedOperation } from "@kkdev92/tisilia-runtime";
+import { usersGetOperation } from "./api/index.js";
+
+async function timed<TArgs, TResult extends OperationResult>(
+  operation: TypedOperation<TArgs, TResult>, args: NoInfer<TArgs>, options: ClientOptions,
+): Promise<TResult> {
+  const started = performance.now();
+  const result = await execute(operation, args, options);
+  console.log(operation.id, result.kind, Math.round(performance.now() - started));
+  return result;
+}
+
+const user = await timed(usersGetOperation, { id }, { baseUrl: "https://localhost:7001" }); // UsersGetResult
+```
+
+`NoInfer` leaves the types to the operation, so arguments that do not fit it are an error where they are written. An
+`OperationDescriptor`, the type without them, is what an operation of a contract read at run time has: it takes any arguments,
+and its result is an `OperationResult`.
 
 ## 6. What the types say
 
@@ -599,18 +628,14 @@ of a stack that keeps its own time, waiting without a limit or retrying on its o
 stack's budget and passes `init.signal` on when the stack can stop. The deadline cannot be switched off; 2,147,483,647 ms is
 its largest value.
 
-For incremental downloads, use the exported operation descriptor with the runtime's `download` function:
+For incremental downloads, the client has a second method for the operation, which takes a sink before the arguments:
 
 ```ts
-import { download } from "@kkdev92/tisilia-runtime";
-import { reportsGetOperation } from "./api/index.js";
-
 // writer is an application-owned WritableStreamDefaultWriter<Uint8Array>.
-const result = await download(reportsGetOperation, {}, { baseUrl: "https://localhost:7001" },
-  async (chunk, signal) => {
-    signal.throwIfAborted();
-    await writer.write(chunk);
-  });
+const result = await client.reportsGetDownload(async (chunk, signal) => {
+  signal.throwIfAborted();
+  await writer.write(chunk);
+});
 if (result.kind === "download") {
   await writer.close();
   console.log(result.file.bytesWritten, result.file.contentType);
@@ -624,7 +649,8 @@ The sink receives only declared binary responses, after status, media type and t
 are awaited in order; their time is included in the same deadline. Chunks are not retained by the runtime. The decompressed
 byte limit still applies, including to 206 responses. A failure can leave partial data in the destination; commit it only
 after `kind: "download"`. Sink errors become a fixed `transport-failure` without exposing the thrown message. The caller
-owns closing, aborting and cleaning up its sink, and should observe the supplied signal during long writes.
+owns closing, aborting and cleaning up its sink, and should observe the supplied signal during long writes. The runtime's
+`download` does the same for [an operation](#operations-as-values) without a client.
 
 For raw uploads, declare a minimal API's body with exactly one concrete media type (no parameters or wildcards):
 

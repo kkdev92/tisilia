@@ -135,7 +135,7 @@ public sealed class TsGenerator
             _nameMappings.Add(new NameMapping { Kind = NameMappingKind.Codec, Id = codec.Id, GeneratedName = _codecNames[codec.Id], Path = "codecs/index.ts" });
         }
 
-        var opClaimed = new HashSet<string>(StringComparer.Ordinal);
+        var methodOwners = new Dictionary<string, string>(StringComparer.Ordinal);
         // names index.ts re-exports from operations/ and client.ts next to the models (`export *`): a model of the same name would make the
         // re-export ambiguous (TS2308), so the collision is reported here with the names involved
         var modelNames = _doc.Types.Where(t => t.Shape is not PrimitiveShape && _typeNames.ContainsKey(t.Id)).ToDictionary(t => _typeNames[t.Id], t => t.Id, StringComparer.Ordinal);
@@ -151,17 +151,22 @@ public sealed class TsGenerator
         foreach (var op in _doc.Operations.OrderBy(o => o.Id, StringComparer.Ordinal))
         {
             var name = TsNames.OperationMethodName(op.Id);
-            if (!opClaimed.Add(name))
+            var clash = false;
+            foreach (var method in (string[])[name, .. StreamingMethods(op).Select(streaming => name + streaming)])
             {
-                _bag.Error(TisiliaCodes.NameCollision, "SV52", "/operations", $"operation '{op.Id}': method name '{name}' collides with another operation", [op.Id]);
-                continue;
-            }
-            if (op.Responses.Any(r => r.Body is SseResponseBody) && !opClaimed.Add(name + "Subscribe"))
-            {
-                _bag.Error(TisiliaCodes.NameCollision, "SV52", "/operations", $"operation '{op.Id}': subscription method name '{name}Subscribe' collides with another operation", [op.Id]);
+                if (!methodOwners.TryAdd(method, op.Id))
+                {
+                    clash = true;
+                    _bag.Error(TisiliaCodes.NameCollision, "SV52", "/operations", $"operation '{op.Id}': the client would have two methods named '{method}', the other for operation '{methodOwners[method]}'", [op.Id, methodOwners[method]], "rename one of the operation ids");
+                }
             }
 
-            foreach (var exported in new[] { TsNames.TypeName(op.Id, "Args"), TsNames.TypeName(op.Id, "Result"), name + "Operation" }.Concat(op.Responses.Any(r => r.Body is SseResponseBody) ? [TsNames.TypeName(op.Id, "EventData")] : []))
+            if (clash)
+            {
+                continue;
+            }
+
+            foreach (var exported in (string[])[.. OperationTypeNames(op), name + "Operation"])
             {
                 if (modelNames.TryGetValue(exported, out var modelId))
                 {
@@ -172,9 +177,9 @@ public sealed class TsGenerator
             // the arguments object has one key per parameter name, plus `body` for a JSON body: the same name in two locations (a route `id`
             // and a query `id`) would be two members of one key
             var keys = op.Parameters.Select(p => (Name: p.Name, Where: Enum(p.Location) + " parameter")).Concat(op.RequestBody is not NoRequestBody ? [("body", "request body")] : []);
-            foreach (var clash in keys.GroupBy(k => k.Name, StringComparer.Ordinal).Where(g => g.Count() > 1))
+            foreach (var same in keys.GroupBy(k => k.Name, StringComparer.Ordinal).Where(g => g.Count() > 1))
             {
-                _bag.Error(TisiliaCodes.NameCollision, "SV52", "/operations", $"operation '{op.Id}': the generated arguments have one key '{clash.Key}' for {string.Join(" and ", clash.Select(c => c.Where))}", [op.Id],
+                _bag.Error(TisiliaCodes.NameCollision, "SV52", "/operations", $"operation '{op.Id}': the generated arguments have one key '{same.Key}' for {string.Join(" and ", same.Select(c => c.Where))}", [op.Id],
                     "give one of them another name ([FromQuery(Name = \"…\")], [FromHeader(Name = \"…\")]) or rename the route value");
             }
 
@@ -270,16 +275,12 @@ public sealed class TsGenerator
 
     private const string RuntimeTypeImports = "Guid, Int64, UInt64, Decimal, DateOnly, TimeOnly, DateTime, DateTimeUtc, DateTimeUnspecified, DateTimeLocalWire, DateTimeOffset, Duration, JsonValue, TisiliaMap";
 
-    // ------------------------------------------------------------------ models
-
-    private string GenerateModels()
+    /// <summary>The import list of a file for runtime types. One whose name the file declares is imported under another name, which <paramref name="aliases"/> receives.</summary>
+    private static string ImportedTypes(string runtimeNames, HashSet<string> declared, Dictionary<string, string> aliases)
     {
-        // a model may carry the name of a runtime type (Duration, Guid, …): the models file then imports that runtime type under an alias;
-        // every other generated file refers to models through the `models` namespace, so the bare runtime names stay unambiguous there
-        var declared = _doc.Types.Where(t => t.Shape is not PrimitiveShape && _typeNames.ContainsKey(t.Id)).Select(t => _typeNames[t.Id]).ToHashSet(StringComparer.Ordinal);
-        _runtimeAliases.Clear();
+        aliases.Clear();
         var imports = new List<string>();
-        foreach (var runtimeName in RuntimeTypeImports.Split(", "))
+        foreach (var runtimeName in runtimeNames.Split(", "))
         {
             if (!declared.Contains(runtimeName))
             {
@@ -293,13 +294,23 @@ public sealed class TsGenerator
                 alias = "_" + alias;
             }
 
-            _runtimeAliases[runtimeName] = alias;
+            aliases[runtimeName] = alias;
             imports.Add(runtimeName + " as " + alias);
         }
 
+        return string.Join(", ", imports);
+    }
+
+    // ------------------------------------------------------------------ models
+
+    private string GenerateModels()
+    {
+        // a model may carry the name of a runtime type (Duration, Guid, …): the models file then imports that runtime type under an alias;
+        // every other generated file refers to models through the `models` namespace, so the bare runtime names stay unambiguous there
+        var declared = _doc.Types.Where(t => t.Shape is not PrimitiveShape && _typeNames.ContainsKey(t.Id)).Select(t => _typeNames[t.Id]).ToHashSet(StringComparer.Ordinal);
         var w = new CodeWriter();
         w.Line("// Generated by Tisilia. Do not edit: owned by tisilia.generation-manifest.json.");
-        w.Line($"import type {{ {string.Join(", ", imports)} }} from {TsNames.Quote(_options.RuntimeImport)};");
+        w.Line($"import type {{ {ImportedTypes(RuntimeTypeImports, declared, _runtimeAliases)} }} from {TsNames.Quote(_options.RuntimeImport)};");
         w.Line();
         if (_doc.Types.All(t => t.Shape is PrimitiveShape))
         {
@@ -954,7 +965,11 @@ public sealed class TsGenerator
         w.Line("// Generated by Tisilia. Operation descriptors, argument types and case-narrowed result unions.");
         w.Line("// Evidence covers codec conformance only. HTTP routing and binary transfer are unobserved by the codec suite.");
         w.Line($"import {{ standardBinder, codecBinder, enumBinder }} from {TsNames.Quote(_options.RuntimeImport)};");
-        w.Line($"import type {{ OperationDescriptor, RuntimeFailure, ResponseCaseResult, BodylessCaseResult, BufferedFile, ServerSentEvent, UploadFile, {RuntimeTypeImports} }} from {TsNames.Quote(_options.RuntimeImport)};");
+        // the types of an operation may carry the name of a runtime type too: `download.case` has a DownloadCaseResult of its own
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        string Runtime(string name) => aliases.GetValueOrDefault(name, name);
+        var imports = ImportedTypes("TypedOperation, RuntimeFailure, ResponseCaseResult, BodylessCaseResult, DownloadCaseResult, SubscriptionCaseResult, BufferedFile, ServerSentEvent, UploadFile, " + RuntimeTypeImports, _doc.Operations.SelectMany(OperationTypeNames).ToHashSet(StringComparer.Ordinal), aliases);
+        w.Line($"import type {{ {imports} }} from {TsNames.Quote(_options.RuntimeImport)};");
         w.Line($"import type * as models from \"../models/index{Ext}\";");
         w.Line($"import * as codecs from \"../codecs/index{Ext}\";");
         w.Line();
@@ -1030,25 +1045,42 @@ public sealed class TsGenerator
                 w.Line($"export type {TsNames.TypeName(op.Id, "EventData")} = {string.Join(" | ", events.Select(e => TypeRefModels(e.Use)).Distinct(StringComparer.Ordinal))};");
                 w.Line();
             }
-            var cases = op.Responses.Select(r => r.Body switch
+            string Case(Response r) => r.Body switch
             {
-                NoResponseBody => $"BodylessCaseResult<{TsNames.Quote(r.Id)}, {r.Status}>",
-                JsonResponseBody json => $"ResponseCaseResult<{TsNames.Quote(r.Id)}, {r.Status}, {TypeRefModels(json.Use)}>",
-                TextResponseBody => $"ResponseCaseResult<{TsNames.Quote(r.Id)}, {r.Status}, string>",
-                BinaryResponseBody => $"ResponseCaseResult<{TsNames.Quote(r.Id)}, {r.Status}, BufferedFile>",
-                XmlResponseBody xml => $"ResponseCaseResult<{TsNames.Quote(r.Id)}, {r.Status}, {TypeRefModels(xml.Use)}>",
-                SseResponseBody sse => $"ResponseCaseResult<{TsNames.Quote(r.Id)}, {r.Status}, readonly ServerSentEvent<{TypeRefModels(sse.Use)}>[]>",
+                NoResponseBody => $"{Runtime("BodylessCaseResult")}<{TsNames.Quote(r.Id)}, {r.Status}>",
+                JsonResponseBody json => Data(r, TypeRefModels(json.Use)),
+                TextResponseBody => Data(r, "string"),
+                BinaryResponseBody => Data(r, "BufferedFile"),
+                XmlResponseBody xml => Data(r, TypeRefModels(xml.Use)),
+                SseResponseBody sse => Data(r, $"readonly ServerSentEvent<{TypeRefModels(sse.Use)}>[]"),
                 _ => throw new InvalidOperationException(),
-            });
-            w.Line($"export type {resultName} =");
-            foreach (var c in cases)
+            };
+            string Data(Response r, string type) => $"{Runtime("ResponseCaseResult")}<{TsNames.Quote(r.Id)}, {r.Status}, {type}>";
+            WriteResult(resultName, Case);
+            // the same cases, with what is left of the response that was handed over as it arrived
+            foreach (var streaming in StreamingMethods(op))
             {
-                w.Line($"  | {c}");
+                WriteResult(TsNames.TypeName(op.Id, streaming + "Result"), r => (streaming, r.Body) switch
+                {
+                    (DownloadMethod, BinaryResponseBody) => $"{Runtime("DownloadCaseResult")}<{TsNames.Quote(r.Id)}, {r.Status}>",
+                    (SubscribeMethod, SseResponseBody) => $"{Runtime("SubscriptionCaseResult")}<{TsNames.Quote(r.Id)}, {r.Status}>",
+                    _ => Case(r),
+                });
             }
 
-            w.Line("  | RuntimeFailure;");
-            w.Line();
-            w.Open($"export const {method}Operation: OperationDescriptor = {{");
+            void WriteResult(string name, Func<Response, string> type)
+            {
+                w.Line($"export type {name} =");
+                foreach (var r in op.Responses)
+                {
+                    w.Line($"  | {type(r)}");
+                }
+
+                w.Line("  | RuntimeFailure;");
+                w.Line();
+            }
+
+            w.Open($"export const {method}Operation: TypedOperation<{argsName}, {resultName}{(events.Count > 0 ? ", " + TsNames.TypeName(op.Id, "EventData") : "")}> = {{");
             w.Line($"id: {TsNames.Quote(op.Id)},");
             w.Line($"method: {TsNames.Quote(op.Method.ToString())},");
             w.Line($"route: {TsNames.Quote(op.Route)},");
@@ -1178,8 +1210,8 @@ public sealed class TsGenerator
         var w = new CodeWriter();
         var clientName = TsNames.Capitalize(TsNames.OperationMethodName(_doc.ApiId)) + "Client";
         w.Line("// Generated by Tisilia. One method per operation; the same runtime pipeline the Explorer uses.");
-        w.Line($"import {{ execute, subscribe }} from {TsNames.Quote(_options.RuntimeImport)};");
-        w.Line($"import type {{ ClientOptions, EventSink, SubscriptionResult }} from {TsNames.Quote(_options.RuntimeImport)};");
+        w.Line($"import {{ download, execute, subscribe }} from {TsNames.Quote(_options.RuntimeImport)};");
+        w.Line($"import type {{ ClientOptions, DownloadSink, EventSink }} from {TsNames.Quote(_options.RuntimeImport)};");
         w.Line($"import * as operations from \"./operations/index{Ext}\";");
         w.Line();
         w.Line($"export const semanticHash = {TsNames.Quote(_doc.SemanticHash)};");
@@ -1198,9 +1230,11 @@ public sealed class TsGenerator
 
             // an operation without required arguments can be called without an arguments object (client.usersList())
             w.Line($"{method}(args{(ArgsOptional(op) ? "?" : "")}: operations.{TsNames.TypeName(op.Id, "Args")}, overrides?: Partial<ClientOptions>): Promise<operations.{TsNames.TypeName(op.Id, "Result")}>;");
-            if (op.Responses.Any(r => r.Body is SseResponseBody))
+            foreach (var streaming in StreamingMethods(op))
             {
-                w.Line($"{method}Subscribe(onEvent: EventSink<operations.{TsNames.TypeName(op.Id, "EventData")}>, args{(ArgsOptional(op) ? "?" : "")}: operations.{TsNames.TypeName(op.Id, "Args")}, overrides?: Partial<ClientOptions>): Promise<SubscriptionResult>;");
+                var (sink, doc) = streaming == DownloadMethod ? ("sink: DownloadSink", "with the file written to the sink as it arrives") : ($"onEvent: EventSink<operations.{TsNames.TypeName(op.Id, "EventData")}>", "with each event handed over as it arrives");
+                w.Line($"/** `{method}`, {doc}. */");
+                w.Line($"{method}{streaming}({sink}, args{(ArgsOptional(op) ? "?" : "")}: operations.{TsNames.TypeName(op.Id, "Args")}, overrides?: Partial<ClientOptions>): Promise<operations.{TsNames.TypeName(op.Id, streaming + "Result")}>;");
             }
         }
 
@@ -1224,10 +1258,11 @@ public sealed class TsGenerator
         foreach (var op in _doc.Operations.OrderBy(o => o.Id, StringComparer.Ordinal))
         {
             var method = TsNames.OperationMethodName(op.Id);
-            w.Line($"{method}: (args, overrides) => execute(operations.{method}Operation, args{(ArgsOptional(op) ? " ?? {}" : "")}, merged(overrides)) as Promise<operations.{TsNames.TypeName(op.Id, "Result")}>,");
-            if (op.Responses.Any(r => r.Body is SseResponseBody))
+            w.Line($"{method}: (args, overrides) => execute(operations.{method}Operation, args{(ArgsOptional(op) ? " ?? {}" : "")}, merged(overrides)),");
+            foreach (var streaming in StreamingMethods(op))
             {
-                w.Line($"{method}Subscribe: (onEvent, args, overrides) => subscribe(operations.{method}Operation, args{(ArgsOptional(op) ? " ?? {}" : "")}, merged(overrides), onEvent),");
+                var (sink, function) = streaming == DownloadMethod ? ("sink", "download") : ("onEvent", "subscribe");
+                w.Line($"{method}{streaming}: ({sink}, args, overrides) => {function}(operations.{method}Operation, args{(ArgsOptional(op) ? " ?? {}" : "")}, merged(overrides), {sink}) as Promise<operations.{TsNames.TypeName(op.Id, streaming + "Result")}>,");
             }
         }
 
@@ -1237,6 +1272,27 @@ public sealed class TsGenerator
 
         static string Integer(long value) => value.ToString(CultureInfo.InvariantCulture);
     }
+
+    private const string DownloadMethod = "Download";
+    private const string SubscribeMethod = "Subscribe";
+
+    /// <summary>
+    /// The suffixes of the methods an operation has besides the one that returns its whole result: a file or an event stream can also
+    /// be taken as it arrives.
+    /// </summary>
+    private static List<string> StreamingMethods(Operation op) =>
+    [
+        .. op.Responses.Any(r => r.Body is BinaryResponseBody) ? new[] { DownloadMethod } : [],
+        .. op.Responses.Any(r => r.Body is SseResponseBody) ? new[] { SubscribeMethod } : [],
+    ];
+
+    /// <summary>The types the operations file declares for an operation.</summary>
+    private static string[] OperationTypeNames(Operation op) =>
+    [
+        TsNames.TypeName(op.Id, "Args"), TsNames.TypeName(op.Id, "Result"),
+        .. op.Responses.Any(r => r.Body is SseResponseBody) ? new[] { TsNames.TypeName(op.Id, "EventData") } : [],
+        .. StreamingMethods(op).Select(streaming => TsNames.TypeName(op.Id, streaming + "Result")),
+    ];
 
     /// <summary>The contract's documentation entry for an id, if any.</summary>
     private DocumentationEntry? Documentation(string id)

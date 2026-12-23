@@ -1,6 +1,6 @@
 import { useAsyncData } from "nuxt/app";
 import type { AsyncData } from "nuxt/app";
-import type { ClientOptions, HydrationEnvelope, OperationDescriptor, OperationResult, PreparedRequest } from "@kkdev92/tisilia-runtime";
+import type { ClientOptions, HydrationEnvelope, OperationResult, PreparedRequest, TypedOperation } from "@kkdev92/tisilia-runtime";
 import { asCodecError, CodecError, createHydrationEnvelope, executeWithRaw, failureEnvelopeOf, prepareRequest, requestEncodingFailure } from "@kkdev92/tisilia-runtime";
 import { computed, toValue, type ComputedRef, type MaybeRefOrGetter, type MultiWatchSources } from "vue";
 import { asyncDataKeyOf, envelopeMatchesScope, hiddenGuardHeader, hydrate, identityOf, identityRecordOf, type HydratedResult } from "../core.js";
@@ -57,11 +57,12 @@ const warnedGuardHeaders = new Set<string>();
  * useAsyncData over one operation: the handler returns a hydration envelope, the payload carries
  * `bodyText` (no BigInt/Decimal in the payload), and the browser decodes with the same case codec after checking the
  * contract hash, operation, scope nonce and declared case. Server-only cases hydrate as `failure/server-only`.
+ * A generated operation gives the types of the arguments and of the result.
  */
 export function useTisiliaOperation<TArgs, TResult extends OperationResult = OperationResult>(
   api: TisiliaApi,
-  operation: OperationDescriptor,
-  args: MaybeRefOrGetter<TArgs>,
+  operation: TypedOperation<TArgs, TResult>,
+  args: MaybeRefOrGetter<NoInfer<TArgs>>,
   options: UseTisiliaOperationOptions = {},
 ): TisiliaOperationData<TResult> & Promise<TisiliaOperationData<TResult>> {
   const scope = useTisiliaScope();

@@ -16,11 +16,21 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 - `conformance` runs a client that is generated TypeScript only, as an application with a bundler has it. It compiles the
   files for the run with the project's TypeScript and leaves the output directory as it is. The evidence names the generated
   files and holds while generation writes them for the contract.
+- A generated operation (`usersGetOperation`) carries the types of its arguments, its result and its event data, as a
+  `TypedOperation`. `execute`, `download` and `subscribe` of the runtime and `useTisiliaOperation` check the arguments against
+  them, and `execute` and `useTisiliaOperation` return the result of the operation, without type arguments.
+- A client has a second method for an operation that answers with a file: `reportsGetDownload` writes the file to a sink as it
+  arrives, with the options and the contract guard of the client. Until now that took `download` of the runtime and the operation.
 
 ### Changed
 
 - `conformance` says in words how many operations agree with the server, what was executed and what a run does not observe.
   `--format json` has the former result, with the client and the operations added.
+- The result of a subscription method (`eventsReadSubscribe`) names the responses the operation declares, with their data.
+- Arguments that do not fit a generated operation are a compile error in `execute`, `download`, `subscribe` and
+  `useTisiliaOperation`. `useTisiliaOperation<UsersGetArgs, UsersGetResult>(…)` compiles as before.
+- `generate` refuses an API with an operation that answers with a file, `report`, next to one named `report.download`, because the
+  client would have two methods of one name (SV52). It already did so for events and `.subscribe`.
 
 ### Fixed
 
@@ -28,6 +38,8 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   failed cases as an error that names the operations with that codec (TIS1603), and `ok` is `false` in the JSON result.
 - `check` reported an evidence file that it could not read and still ended with exit code 0. It is exit code 2 now, as for
   `generate`.
+- The client of an API with an operation named `response.case` or `bodyless.case` did not compile, because the type of its result
+  has the name of a type of the runtime.
 
 ## [0.10.0-alpha] - 2026-12-23
 
