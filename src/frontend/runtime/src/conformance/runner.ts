@@ -11,6 +11,7 @@ import { createCodecContext, type Codec, type CodecContext } from "../codec/abi.
 import { CodecError } from "../codec/errors.js";
 import { TisiliaMap, type KeyComparer } from "../codec/map.js";
 import type { CodecRegistry } from "../codec/registry.js";
+import { extensionPropertyOf } from "../codec/structural.js";
 import { type JsonEntry, type JsonValue, jsonNull } from "../json/ast.js";
 import { parseJson, JsonParseError } from "../json/parser.js";
 import { decimalFromString, formatDecimal, isDecimal, type Decimal } from "../primitives/decimal.js";
@@ -274,16 +275,17 @@ class DomainBridge {
           return natural(ast);
         }
         const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+        const extensions = extensionPropertyOf(shape.properties);
         for (const entry of ast.entries) {
           const prop = shape.properties.find((p) => p.name === entry.name);
           if (prop !== undefined) {
             out[entry.name] = this.fromAst(entry.value, prop.use);
-          } else if (entry.name === "extensions" && shape.extension.kind === "capture" && entry.value.kind === "object") {
+          } else if (entry.name === extensions && shape.extension.kind === "capture" && entry.value.kind === "object") {
             const map = new Map<string, unknown>();
             for (const e of entry.value.entries) {
               map.set(e.name, this.fromAst(e.value, shape.extension.value));
             }
-            out["extensions"] = map;
+            out[extensions] = map;
           } else {
             out[entry.name] = natural(entry.value);
           }
@@ -297,6 +299,9 @@ class DomainBridge {
           return natural(ast);
         }
         const keyCodec = this.registry.get(shape.key.codecId);
+        // the domain names a key of an enum held by its integers by the integer (toAst), which can also be the name of another member
+        const keyShape = this.model(shape.key.typeId).shape;
+        const byInteger = keyShape.kind === "enum" && keyShape.nameDomain !== true;
         const ctx = createCodecContext();
         const comparer = this.comparerOf(shape.comparerId);
         const encode = (k: unknown): string => {
@@ -310,7 +315,8 @@ class DomainBridge {
           if (keyCodec.decodeKey === undefined) {
             throw new RunnerFailure("contract", "domain.key-codec-without-decode-key");
           }
-          map.set(keyCodec.decodeKey(entry.name, ctx), this.fromAst(entry.value, shape.value));
+          const key = byInteger ? this.fromAst({ kind: "number", text: entry.name }, shape.key) : keyCodec.decodeKey(entry.name, ctx);
+          map.set(key, this.fromAst(entry.value, shape.value));
         }
         return map;
       }
@@ -440,12 +446,14 @@ class DomainBridge {
           }
           entries.push({ name: prop.name, value: this.toAst(record[prop.name], prop.use, path + "/" + prop.name) });
         }
-        if (shape.extension.kind === "capture" && record["extensions"] instanceof Map && (record["extensions"] as Map<string, unknown>).size > 0) {
+        const extensions = extensionPropertyOf(shape.properties);
+        const captured = record[extensions];
+        if (shape.extension.kind === "capture" && captured instanceof Map && captured.size > 0) {
           const ext: JsonEntry[] = [];
-          for (const [k, v] of record["extensions"] as Map<string, unknown>) {
+          for (const [k, v] of captured as Map<string, unknown>) {
             ext.push({ name: k, value: this.toAst(v, shape.extension.value, path + "/" + k) });
           }
-          entries.push({ name: "extensions", value: { kind: "object", entries: ext } });
+          entries.push({ name: extensions, value: { kind: "object", entries: ext } });
         }
         return { kind: "object", entries };
       }
@@ -464,10 +472,11 @@ class DomainBridge {
           throw new RunnerFailure("contract", "projection.not-a-map", path);
         }
         const keyCodec = this.registry.get(shape.key.codecId);
-        // an enum held by its integers has the member's value in the domain, though its key on the wire is the member's name
-        // (System.Text.Json writes an enum key by name): such a key is projected like the value; other keys keep their wire text
+        // the C# runner projects a key like a value: an enum held by its integers has the member's value in the domain, though its key on
+        // the wire is the member's name (System.Text.Json writes an enum key by name), and a number has the domain's text (1E+300), though
+        // JavaScript writes the key in its own (1e+300). A key with a codec of the application's own keeps its wire text
         const keyShape = this.model(shape.key.typeId).shape;
-        const byValue = keyShape.kind === "enum" && keyShape.nameDomain !== true;
+        const byValue = keyShape.kind === "primitive" || (keyShape.kind === "enum" && keyShape.nameDomain !== true);
         const ctx = createCodecContext();
         const entries: JsonEntry[] = [];
         for (const [k, v] of value.entries()) {
@@ -1086,6 +1095,7 @@ class Dispatcher {
         if (new Set(a.entries.map((e) => e.name)).size !== a.entries.length || new Set(b.entries.map((e) => e.name)).size !== b.entries.length) {
           return astEqual(a, b, numeric, false);
         }
+        const extensions = extensionPropertyOf(shape.properties);
         for (const entry of a.entries) {
           const other = findEntryValue(b, entry.name);
           if (other === undefined) {
@@ -1096,7 +1106,7 @@ class Dispatcher {
             if (!this.compareMember(entry.value, other, prop.use, scope, numeric, depth + 1)) {
               return false;
             }
-          } else if (entry.name === "extensions" && shape.extension.kind === "capture" && entry.value.kind === "object" && other.kind === "object") {
+          } else if (entry.name === extensions && shape.extension.kind === "capture" && entry.value.kind === "object" && other.kind === "object") {
             if (entry.value.entries.length !== other.entries.length) {
               return false;
             }

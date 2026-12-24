@@ -663,8 +663,15 @@ public sealed class ContractBuilder
     /// entries, and with <paramref name="readReferenceMetadata"/> it reads such metadata in a request (ReferenceHandler.Preserve).
     /// </summary>
     public TypeUse MapOf(string id, string tsName, string clrIdentity, TypeUse key, TypeUse value, string comparerId, bool nullable = false, bool writeReferenceMetadata = false, bool readReferenceMetadata = false)
+        => MapOf(id, tsName, clrIdentity, key, value, comparerId, only: null, nullable, writeReferenceMetadata, readReferenceMetadata);
+
+    /// <summary>
+    /// The map of <see cref="MapOf(string, string, string, TypeUse, TypeUse, string, bool, bool, bool)"/>, whose codec has the direction
+    /// <paramref name="only"/> alone where that is given: the server writes the keys under other names than it reads.
+    /// </summary>
+    public TypeUse MapOf(string id, string tsName, string clrIdentity, TypeUse key, TypeUse value, string comparerId, WireDirection? only, bool nullable = false, bool writeReferenceMetadata = false, bool readReferenceMetadata = false)
     {
-        if (Claim(id, new { kind = "map", key, value, comparerId, writeReferenceMetadata, readReferenceMetadata }) && !_types.ContainsKey(id))
+        if (Claim(id, new { kind = "map", key, value, comparerId, writeReferenceMetadata, readReferenceMetadata, only }) && !_types.ContainsKey(id))
         {
             _types[id] = new Model { Id = id, TsName = tsName, ClrIdentity = clrIdentity, Shape = new MapShape { Key = key, Value = value, ComparerId = comparerId } };
             var keyCodec = _codecs[key.CodecId];
@@ -672,12 +679,12 @@ public sealed class ContractBuilder
             var valueWrite = ChildWireId(value, WireDirection.ServerWrite);
             string? readWire = null;
             string? writeWire = null;
-            if (valueRead is not null && keyCodec.Capabilities.RequestKey is { } rk)
+            if (only != WireDirection.ServerWrite && valueRead is not null && keyCodec.Capabilities.RequestKey is { } rk)
             {
                 readWire = EnsureMapWire(id, valueRead, rk.GrammarId, WireDirection.ServerRead, readReferenceMetadata);
             }
 
-            if (valueWrite is not null && keyCodec.Capabilities.ResponseKey is { } sk)
+            if (only != WireDirection.ServerRead && valueWrite is not null && keyCodec.Capabilities.ResponseKey is { } sk)
             {
                 writeWire = EnsureMapWire(id, valueWrite, sk.GrammarId, WireDirection.ServerWrite, writeReferenceMetadata);
             }

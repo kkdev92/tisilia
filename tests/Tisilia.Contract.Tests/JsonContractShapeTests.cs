@@ -69,6 +69,24 @@ public sealed class JsonContractShapeTests : IDisposable
         Assert.Equal(shape == "blank-enum" ? """{"mark":0,"other":1}""" : written, data.GetRawText());
     }
 
+    /// <summary>
+    /// The options' WhenWritingNull has no effect on a member that cannot be null (JsonPropertyInfo.DetermineIgnoreCondition, dotnet/runtime
+    /// v11.0.0): a response always has it, and so says the contract.
+    /// </summary>
+    [Fact]
+    public async Task The_options_WhenWritingNull_leaves_out_only_members_that_can_be_null()
+    {
+        await using var app = await StartAsync("options-null");
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+
+        using var http = new HttpClient();
+        Assert.Equal("""{"id":0,"on":false,"raw":null}""", await http.GetStringAsync(new Uri(new Uri(app.Urls.Single()), "/shape")));
+
+        var members = Assert.IsType<ObjectShape>(export.Index!.Types.Values.Single(t => t.TsName.StartsWith("Mixture", StringComparison.Ordinal)).Shape).Properties;
+        Assert.Equal(["notes: Optional", "count: Optional", "id: Required", "on: Required", "raw: Required"], members.Select(m => $"{m.Name}: {m.Presence}"));
+    }
+
     [Theory]
     [InlineData("union", "Reading")]
     [InlineData("decimal64", "Decimal64")]
@@ -117,6 +135,11 @@ public sealed class JsonContractShapeTests : IDisposable
             builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault);
         }
 
+        if (shape == "options-null")
+        {
+            builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull);
+        }
+
         var app = builder.Build();
         var endpoint = shape switch
         {
@@ -126,6 +149,7 @@ public sealed class JsonContractShapeTests : IDisposable
             "ignore-value" => app.MapGet("/shape", () => new Sparse("n", 7)),
             "ignore-default" => app.MapGet("/shape", () => new Sparse(null, 0)),
             "options-default" => app.MapGet("/shape", () => new Plain(null, 0)),
+            "options-null" => app.MapGet("/shape", () => new Mixture(null, null, 0, false, JsonSerializer.SerializeToElement<string?>(null))),
             "set" => app.MapGet("/shape", () => new Sets(new HashSet<int> { 1, 2 })),
             "readonly-extension" => app.MapGet("/shape", () => new ReadOnlyExtra { Id = 1, Extra = new Dictionary<string, JsonElement> { ["x"] = JsonSerializer.SerializeToElement(1) } }),
             "blank-enum" => app.MapGet("/shape", () => new Marked(Mark.None, Mark.Set)),
@@ -160,6 +184,8 @@ public sealed class JsonContractShapeTests : IDisposable
     public sealed record Sparse(string? Notes, int Id);
 
     public sealed record Plain(string? Notes, int Id);
+
+    public sealed record Mixture(string? Notes, int? Count, int Id, bool On, JsonElement Raw);
 
     public sealed record Sets(IReadOnlySet<int> Values);
 

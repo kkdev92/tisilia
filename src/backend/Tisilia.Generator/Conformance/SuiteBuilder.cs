@@ -758,19 +758,20 @@ public sealed class SuiteBuilder
 
             if (ext.Count > 0)
             {
-                entries.Add(("extensions", DomainAst.Object(ext)));
+                entries.Add((shape.ExtensionProperty, DomainAst.Object(ext)));
             }
         }
 
         return DomainAst.Object(entries);
     }
 
+    /// <summary>A value that WhenWritingDefault does not leave out; an empty string and the 0 of an int? are such values.</summary>
     private JsonValue NonDefault(TypeUse use, GenMode mode, int index, int depth, string profileId)
     {
         for (var attempt = 0; attempt < 8; attempt++)
         {
-            var v = Generate(use with { SemanticNullable = false }, mode, index + attempt + 2, depth + 1, profileId);
-            if (!IsDefaultLike(v))
+            var v = Generate(use with { SemanticNullable = false }, mode, index + attempt, depth + 1, profileId);
+            if (LeftOutAtDefault(v, use) == false)
             {
                 return v;
             }
@@ -791,7 +792,8 @@ public sealed class SuiteBuilder
         var keyModel = _index.Types[m.Key.TypeId];
         var comparer = BuiltinComparer(m.ComparerId) ?? Builtins.ComparerOrdinal;
         var ignoreCase = comparer == Builtins.ComparerOrdinalIgnoreCase;
-        var keyPolicy = _index.Profiles.TryGetValue(profileId, out var prof) && prof.Options.DictionaryKeyPolicyId != Builtins.NamingNone;
+        // the text a key policy makes of a string key is the application's; the names it makes of an enum's members are in the contract
+        var keyPolicy = keyModel.Shape is not EnumShape && _index.Profiles.TryGetValue(profileId, out var prof) && prof.Options.DictionaryKeyPolicyId != Builtins.NamingNone;
         var mixedDateTimeKeys = keyModel.Shape is PrimitiveShape primitive && ScalarName(primitive) == "datetime";
         var localWireKeys = keyModel.Shape is PrimitiveShape localPrimitive && ScalarName(localPrimitive) == "datetime-local-wire";
         var count = depth > 3 || keyPolicy ? 0 : index == 0 ? 2 : index == 1 ? 0 : index == 2 && mixedDateTimeKeys ? 1 : _rng.Next(4);
@@ -1270,7 +1272,7 @@ public sealed class SuiteBuilder
                     var prop = shape.Properties.FirstOrDefault(p => p.Name == entry.Name);
                     if (prop is null)
                     {
-                        if (entry.Name == "extensions" && shape.Extension is CaptureExtension capture && entry.Value is JsonObjectValue ext)
+                        if (shape.Extension is CaptureExtension capture && entry.Name == shape.ExtensionProperty && entry.Value is JsonObjectValue ext)
                         {
                             entries.Add((entry.Name, DomainAst.Object(ext.Entries.Select(e => (e.Name, ExpectedAfterWrite(e.Value, capture.Value, profileId))))));
                         }
@@ -1292,7 +1294,7 @@ public sealed class SuiteBuilder
                         continue;
                     }
 
-                    if (!wrapped && ignore == IgnoreCondition.WhenWritingDefault && IsDefaultLike(entry.Value))
+                    if (!wrapped && ignore == IgnoreCondition.WhenWritingDefault && LeftOutAtDefault(entry.Value, prop.Use) == true)
                     {
                         continue;
                     }
@@ -1370,9 +1372,9 @@ public sealed class SuiteBuilder
                     entries.Add((prop.Name, ExpectedAfterRead(present, prop.Use, profileId)));
                 }
 
-                if (DomainAst.Entry(obj, "extensions") is { } ext && shape.Extension is CaptureExtension)
+                if (shape.Extension is CaptureExtension && shape.ExtensionProperty is var extensions && DomainAst.Entry(obj, extensions) is { } ext)
                 {
-                    entries.Add(("extensions", ext));
+                    entries.Add((extensions, ext));
                 }
 
                 return DomainAst.Object(entries);
@@ -1428,13 +1430,43 @@ public sealed class SuiteBuilder
         => _index.Profiles.TryGetValue(profileId, out var profile)
             && profile.Scopes.Any(s => s.Kind == ScopeKind.Member && s.ClrPath == model.ClrIdentity + "." + propertyName && s.PresenceWrapper is not null);
 
-    /// <summary>default(T) as System.Text.Json's WhenWritingDefault sees it, on the projected AST.</summary>
+    /// <summary>
+    /// Whether WhenWritingDefault leaves a member's value out. System.Text.Json compares it with default(T) of the member's own type
+    /// (JsonPropertyInfo&lt;T&gt;, dotnet/runtime v11.0.0), which is null for a class and for T?: an empty string and the 0 of an int? are
+    /// written. Null where the contract does not tell — an object, or a type with a converter of the application's own, may be a struct.
+    /// </summary>
+    private bool? LeftOutAtDefault(JsonValue value, TypeUse use)
+    {
+        if (value is JsonNullValue)
+        {
+            return true;
+        }
+
+        if (use.SemanticNullable || !_index.Types.TryGetValue(use.TypeId, out var model))
+        {
+            return false;
+        }
+
+        return model.Shape switch
+        {
+            PrimitiveShape p => ScalarName(p) is not ("string" or "bytes" or "json-value") && IsDefaultLike(value),
+            EnumShape e when value is JsonStringValue name => e.Members.Any(m => m.Value == "0" && (m.SerializedName ?? m.Name) == name.Value),
+            EnumShape => IsDefaultLike(value),
+            ObjectShape o when value is JsonObjectValue obj => o.Properties.All(p => DomainAst.Entry(obj, p.Name) is not { } member || LeftOutAtDefault(member, p.Use) != false) ? null : false,
+            BrandShape b => IsDefaultLike(value) || LeftOutAtDefault(value, b.Base) != false ? null : false,
+            _ => false,
+        };
+    }
+
+    /// <summary>Whether a value looks like the default(T) of some value type on the projected AST; the type decides whether it is one.</summary>
     public static bool IsDefaultLike(JsonValue value) => value switch
     {
         JsonNullValue => true,
         JsonBooleanValue b => !b.Value,
         JsonNumberValue n => AstOracles.Normalize(n.Text) is { Mantissa.IsZero: true },
-        JsonStringValue s => s.Value is "" or "\0" or "00000000-0000-0000-0000-000000000000" or "0001-01-01" or "00:00:00" or "0001-01-01T00:00:00+00:00",
+        // DateTime.Equals does not look at the Kind
+        JsonStringValue s => s.Value is "" or "\0" or "00000000-0000-0000-0000-000000000000" or "0001-01-01" or "00:00:00" or "0001-01-01T00:00:00" or "0001-01-01T00:00:00Z"
+            or "0001-01-01T00:00:00+00:00",
         _ => false,
     };
 

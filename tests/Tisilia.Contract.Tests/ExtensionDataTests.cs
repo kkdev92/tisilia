@@ -59,6 +59,52 @@ public sealed class ExtensionDataTests : IDisposable
         Assert.Equal(new[] { "x", "nested" }, entries);
     }
 
+    [Fact]
+    public async Task A_member_named_extensions_leaves_the_extension_data_its_own_property()
+    {
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
+        builder.Services.AddTisilia(o => o.ApiId = "extension-names");
+        await using var app = builder.Build();
+        app.MapPost("/named", (WithNamedMember value) => value).WithTisiliaOperation("named");
+        app.MapPost("/numbered", (WithNumberedMembers value) => value).WithTisiliaOperation("numbered");
+        await app.StartAsync();
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+
+        // the JSON the caller gives is read into the client's value first, and the server returns what it holds
+        var results = await InterpreterRequests.SendAsync(_dir, export.Text!, app.Urls.Single(),
+        [
+            ("named", new { body = new Dictionary<string, object> { ["$json"] = """{"extensions":"declared","x":1}""" } }),
+            ("named", new { body = new { extensions = "declared" } }),
+            ("numbered", new { body = new Dictionary<string, object> { ["$json"] = """{"extensions":1,"extensions2":2,"Extensions3":3}""" } }),
+        ]);
+        Assert.Equal(["""200 {"extensions":"declared","x":1}""", """200 {"extensions":"declared"}""", """200 {"extensions":1,"extensions2":2,"Extensions3":3}"""], results);
+        var executed = await InterpreterRequests.SendAsync(_dir, export.Text!, app.Urls.Single(), [("named", new { body = new Dictionary<string, object> { ["$json"] = """{"extensions":"declared","x":1}""" } })], execute: true);
+        using var document = JsonDocument.Parse(Assert.Single(executed));
+        var data = document.RootElement.GetProperty("data");
+        Assert.Equal("declared", data.GetProperty("extensions").GetString());
+        Assert.Equal("x", Assert.Single(data.GetProperty("extensions2").GetProperty("$entries").EnumerateArray())[0].GetString());
+        await SuiteRun.PassesAsync(_dir, export);
+    }
+
+    public sealed class WithNamedMember
+    {
+        public string? Extensions { get; set; }
+
+        [JsonExtensionData]
+        public Dictionary<string, JsonElement>? Extra { get; set; }
+    }
+
+    public sealed class WithNumberedMembers
+    {
+        public int Extensions { get; set; }
+
+        public int Extensions2 { get; set; }
+
+        [JsonExtensionData]
+        public Dictionary<string, JsonElement>? Extra { get; set; }
+    }
+
     public sealed class WithObject
     {
         public int Id { get; set; }

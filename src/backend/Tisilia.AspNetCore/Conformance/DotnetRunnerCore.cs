@@ -60,7 +60,7 @@ public sealed class DotnetRunnerCore
                 }
 
                 var dictType = typeof(Dictionary<,>).MakeGenericType(adapter.ClrType, typeof(int));
-                var dict = (IDictionary)Read(DomainAst.ToJsonText(DomainAst.Object((keyText.Value, DomainAst.Number("0")))), dictType, adapter.Options)!;
+                var dict = (IDictionary)Read(DomainAst.ToJsonText(DomainAst.Object((keyText.Value, DomainAst.Number("0")))), dictType, OptionsOf(adapter))!;
                 var key = dict.Keys.Cast<object>().Single();
                 return _projector.Project(key, use, adapter.Options, adapter.ProfileId);
             }
@@ -72,7 +72,7 @@ public sealed class DotnetRunnerCore
                 var dictType = typeof(Dictionary<,>).MakeGenericType(adapter.ClrType, typeof(int));
                 var dict = (IDictionary)Activator.CreateInstance(dictType)!;
                 dict[key] = 0;
-                var written = DomainAst.ParseJsonText(Write(dict, dictType, adapter.Options), EffectiveDepth(adapter.Options));
+                var written = DomainAst.ParseJsonText(Write(dict, dictType, OptionsOf(adapter)), EffectiveDepth(adapter.Options));
                 return written is JsonObjectValue { Entries.Count: 1 } obj
                     ? DomainAst.String(obj.Entries[0].Name)
                     : throw new RunnerFailureException(RunnerFailureCode.Internal, "key.unexpected-write");
@@ -231,7 +231,7 @@ public sealed class DotnetRunnerCore
                             return false;
                         }
                     }
-                    else if (entry.Name == "extensions" && shape.Extension is CaptureExtension capture && entry.Value is JsonObjectValue ea && other is JsonObjectValue eb)
+                    else if (shape.Extension is CaptureExtension capture && entry.Name == shape.ExtensionProperty && entry.Value is JsonObjectValue ea && other is JsonObjectValue eb)
                     {
                         if (ea.Entries.Count != eb.Entries.Count)
                         {

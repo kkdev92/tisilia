@@ -56,6 +56,15 @@ export interface ObjectCodecDescriptor {
 
 export type Extension = ReadonlyMap<string, unknown>;
 
+/** The property of the public object that holds captured entries: `extensions`, or the first of `extensions2`, `extensions3` … that no declared property is named. */
+export function extensionPropertyOf(properties: readonly { readonly name: string }[]): string {
+  let name = "extensions";
+  for (let i = 2; properties.some((p) => p.name === name); i++) {
+    name = `extensions${i}`;
+  }
+  return name;
+}
+
 /** Null-prototype record so that JSON names can never reach Object.prototype. */
 function createRecord(): Record<string, unknown> {
   return Object.create(null) as Record<string, unknown>;
@@ -790,6 +799,11 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     return toDomain(validate(BigInt(text), ctx));
   };
   const parseName = (text: string, ctx: CodecContext): bigint => {
+    // the whole text as a name first: one set by [JsonStringEnumMemberName] can be digits, or hold a comma
+    const whole = byName.get(text.trim());
+    if (whole !== undefined) {
+      return validate(whole.value, ctx);
+    }
     if (integerText.test(text)) {
       return validate(BigInt(text), ctx);
     }
@@ -832,7 +846,11 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     // Dictionary<TEnum,…> keys are always written as names by System.Text.Json (observed on .NET 11)
     encodeKey: (v, ctx) => {
       const value = validate(v, ctx);
-      return formatName(value) ?? value.toString();
+      const name = formatName(value);
+      if (name === undefined && byName.has(value.toString())) {
+        throw new CodecError("domain-rule", ctx.path, "this value has no name, and the server reads its number as the name of another member", d.id);
+      }
+      return name ?? value.toString();
     },
     decodeKey: (s, ctx) => toDomain(parseName(written(s, ctx), ctx)),
     parseRequestInput: (input, ctx) => {

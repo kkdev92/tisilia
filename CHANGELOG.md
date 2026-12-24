@@ -8,6 +8,46 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+Contracts describe the JSON and XML of an application in cases where they said something else than System.Text.Json does:
+converters on nullable members, number handling and `DateTime` wires of collections, enums with several forms, dictionary keys.
+
+### Compatibility
+
+The contract format, Codec ABI, portable codec DSL and conformance protocol stay at 0.1.
+
+The contract changes, and with it its hash, for an application that has one of the following. Export it again, look at the
+differences with `tisilia diff`, and generate the clients again.
+
+- Its JSON options have `DefaultIgnoreCondition = WhenWritingNull`: members of a response that cannot be null are no longer
+  optional.
+- A member of a type such as `Status?` or `DateTime?` has a `[JsonConverter]`. When the converter is the application's own and
+  not registered, export refuses the member (SV05), as it did for `Status` and `DateTime`.
+- An enum is written by name in one place and as a number in another, or with other names. The client then has a type for each
+  form, such as `Status` and `StatusName`.
+- `[JsonNumberHandling]` or a wire declared with `TisiliaOptions.DateTimes` is on a member that is a collection or a dictionary.
+- A dictionary has an enum for its key, and the names of its members come from `[JsonStringEnumMemberName]` or change under
+  `DictionaryKeyPolicy`.
+- A type with `[JsonExtensionData]` has a member named `extensions`. The client holds the captured members under `extensions2`.
+
+### Fixed
+
+- A `[JsonConverter]` on a member of a type such as `Status?`, `DateTime?` or `Money?` had no effect on the contract, which
+  described the member as if it had none.
+- An enum had one form in a contract, the one that export met first, where some members write it by name and others as a number
+  or by other names.
+- `[JsonNumberHandling]` and a declared `DateTime` wire on a member did not reach the items of a collection or the values and
+  keys of a dictionary. The client refused what the server wrote there, for example the strings of a `List<long>`.
+- The enum keys of a dictionary had the C# names where the server writes others: those of `[JsonStringEnumMemberName]` for an
+  enum whose values are numbers, and those that `DictionaryKeyPolicy` makes. The client could not read a key that differed in
+  more than case.
+- The client read an enum name of digits (`[JsonStringEnumMemberName("1")]`) as the member with that value, and refused a name
+  with a comma.
+- The captured members of a type with `[JsonExtensionData]` took the place of a member named `extensions`.
+- A client did not compile when an enum has the name of something its codecs import from the runtime, such as `Map` or `Object`.
+- `conformance` reported failures for applications that agree with their contract: with an enum whose member has a converter of
+  its own or whose converter refuses integers, a `DateTime` or an enum under `WhenWritingDefault`, dictionary keys of type
+  `double`, and a polymorphic type whose discriminator is the only string in the contract.
+
 ## [0.11.0-alpha] - 2026-12-23
 
 Generated operations carry the types of their arguments and results, and an operation that answers with a file has a method

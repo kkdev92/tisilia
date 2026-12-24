@@ -38,11 +38,22 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     private readonly HashSet<PairedCodecRegistration> _pairedRefused = [];
     private readonly HashSet<Type> _enumDomainWarned = [];
     private readonly Dictionary<NumberProfile, JsonSerializerOptions> _numberOptions = new();
+    private readonly Dictionary<JsonConverter, JsonSerializerOptions> _converterOptions = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<(Type, WireDirection), JsonStringEnumConverter?> _keyNames = new();
 
-    /// <summary>Options equal to the profile's except for the number handling of a member override (runner adapters for root-level scalars).</summary>
-    private JsonSerializerOptions OptionsForNumbers(NumberProfile numbers)
+    /// <summary>
+    /// How the numbers and DateTimes at a position are written: the number handling there, and the builtin scalar of a DateTime. The items
+    /// of a collection take both from the position of the collection.
+    /// </summary>
+    private readonly record struct Position(NumberProfile Numbers, string DateTime);
+
+    /// <summary>
+    /// The options that read and write a value of the type on its own with a position's number handling: the profile's where that is what
+    /// the type has by itself, else equal to them except for the handling (runner adapters).
+    /// </summary>
+    private JsonSerializerOptions OptionsForNumbers(Type type, NumberProfile numbers)
     {
-        if (numbers == profile.Numbers)
+        if (numbers == NumbersAt(Nullable.GetUnderlyingType(type) ?? type))
         {
             return profile.Options;
         }
@@ -65,7 +76,15 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 handling |= JsonNumberHandling.AllowNamedFloatingPointLiterals;
             }
 
+            // the handling of a member also wins over the attribute of the collection's own class
             opts = new JsonSerializerOptions(profile.Options) { NumberHandling = handling };
+            opts.TypeInfoResolver = (opts.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()).WithAddedModifier(info =>
+            {
+                if (info.NumberHandling is not null && info.Kind is JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary)
+                {
+                    info.NumberHandling = handling;
+                }
+            });
             opts.MakeReadOnly(populateMissingResolver: true);
             _numberOptions[numbers] = opts;
         }
@@ -75,7 +94,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     private void RecordAdapter(TypeUse use, Type clrType, NumberProfile numbers, PairedCodecRegistration? paired = null, JsonConverter? converter = null)
     {
-        adapters.Add(new Conformance.RunnerAdapter(use.CodecId, profile.Profile.Id, clrType, paired is null || paired.NumberHandling ? OptionsForNumbers(numbers) : profile.Options, numbers, paired, converter));
+        adapters.Add(new Conformance.RunnerAdapter(use.CodecId, profile.Profile.Id, clrType, paired is null || paired.NumberHandling ? OptionsForNumbers(clrType, numbers) : profile.Options, numbers, paired, converter));
         // the codec lists the profiles it was derived in (builtin codecs too), so the suite runs it under a profile the runner serves
         builder.TagCodecProfile(use.CodecId, profile.Profile.Id);
     }
@@ -207,14 +226,18 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     internal TypeUse? MapBody(Type type, Func<AnnotatedType?> annotated, WireDirection direction, string path, bool nullableRoot = false)
         => Map(type, options.Collections.RespectNullableAnnotations ? annotated() : null, direction, path, isRoot: true, member: null, nullableRoot);
 
-    private TypeUse? Map(Type type, AnnotatedType? annotated, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member = null, bool nullableRoot = false)
+    /// <summary>
+    /// <paramref name="owner"/> is the type that has the member, whichever class declares it; <paramref name="holder"/> the position of the
+    /// collection or presence wrapper that holds a value without a member of its own.
+    /// </summary>
+    private TypeUse? Map(Type type, AnnotatedType? annotated, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member = null, bool nullableRoot = false, JsonTypeInfo? owner = null, Position? holder = null)
     {
         // the builder compares what each profile describes under one model id (ContractBuilder.ProfileConflicts)
         var outer = builder.ActiveProfileId;
         builder.ActiveProfileId = profile.Profile.Id;
         try
         {
-            return MapInProfile(type, annotated, direction, path, isRoot, member, nullableRoot);
+            return MapInProfile(type, annotated, direction, path, isRoot, member, nullableRoot, owner, holder);
         }
         finally
         {
@@ -222,9 +245,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    private TypeUse? MapInProfile(Type type, AnnotatedType? annotated, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member, bool nullableRoot)
+    private TypeUse? MapInProfile(Type type, AnnotatedType? annotated, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member, bool nullableRoot, JsonTypeInfo? owner, Position? holder)
     {
-        var numbers = NumbersFor(member);
         var nullable = false;
         var underlying = Nullable.GetUnderlyingType(type);
         if (underlying is not null)
@@ -244,7 +266,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             nullable = direction == WireDirection.ServerWrite ? member.IsGetNullable || !profile.Options.RespectNullableAnnotations : member.IsSetNullable;
         }
 
-        var use = MapCore(type, Annotations(type, annotated), direction, path, isRoot, member, numbers);
+        var position = new Position(NumbersAt(type, member, owner, holder), member is null && holder is { } outer ? outer.DateTime : DateTimeScalar(member, owner));
+        var use = MapCore(type, Annotations(type, annotated), direction, path, isRoot, member, position);
         if (use is null)
         {
             return null;
@@ -256,9 +279,70 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         var nullableUse = builder.Nullable(use);
-        var memberConverter = member?.CustomConverter is { } custom && !IsBuiltinConverter(custom) ? custom : null;
-        RecordAdapter(nullableUse, type.IsValueType ? typeof(Nullable<>).MakeGenericType(type) : type, numbers, options.Codecs.Paired.FirstOrDefault(r => r.ModelId == use.TypeId), memberConverter);
+        RecordAdapter(nullableUse, type.IsValueType ? typeof(Nullable<>).MakeGenericType(type) : type, position.Numbers, options.Codecs.Paired.FirstOrDefault(r => r.ModelId == use.TypeId), NamedConverter(member));
         return nullableUse;
+    }
+
+    /// <summary>
+    /// The converter a member itself names, by <c>[JsonConverter]</c> or a type info modifier; null for a member that takes its type's.
+    /// On a <c>T?</c> member System.Text.Json wraps the converter of a <c>T</c> in its own NullableConverter, whose class says nothing of
+    /// how the T is written, so the attribute is read again as it is read there (dotnet/runtime v11.0.0,
+    /// <c>DefaultJsonTypeInfoResolver.GetConverterFromAttribute</c>).
+    /// </summary>
+    internal static JsonConverter? NamedConverter(JsonPropertyInfo? member)
+    {
+        if (member?.CustomConverter is not { } converter)
+        {
+            return null;
+        }
+
+        return Nullable.GetUnderlyingType(member.PropertyType) is { } underlying && IsBuiltinConverter(converter)
+            && member.AttributeProvider?.GetCustomAttributes(typeof(JsonConverterAttribute), inherit: false).OfType<JsonConverterAttribute>().FirstOrDefault() is { } attribute
+            && ConverterOf(attribute, member.PropertyType) is { } named && !named.CanConvert(member.PropertyType) && named.CanConvert(underlying)
+            ? named
+            : converter;
+    }
+
+    /// <summary>The converter an attribute gives a type: the one it creates, or an instance of the class it names.</summary>
+    private static JsonConverter? ConverterOf(JsonConverterAttribute attribute, Type type)
+        => attribute.ConverterType is { } declared ? Activator.CreateInstance(Closed(declared, type)) as JsonConverter : attribute.CreateConverter(type);
+
+    /// <summary>An open generic converter class closed over the arguments of the type it converts, as System.Text.Json closes one an attribute names; any other class as it is.</summary>
+    private static Type Closed(Type converterType, Type type)
+    {
+        if (!converterType.IsGenericTypeDefinition || !type.IsGenericType || converterType.GetGenericArguments().Length != type.GetGenericArguments().Length)
+        {
+            return converterType;
+        }
+
+        try
+        {
+            return converterType.MakeGenericType(type.GetGenericArguments());
+        }
+        catch (ArgumentException)
+        {
+            // a constraint the arguments do not meet: System.Text.Json cannot make the converter either
+            return converterType;
+        }
+    }
+
+    /// <summary>Whether a converter named for <paramref name="type"/> is System.Text.Json's own: it is one, or it is a factory (a class derived from JsonStringEnumConverter) that creates one.</summary>
+    private bool IsStandard(JsonConverter converter, Type type)
+    {
+        if (converter is not JsonConverterFactory factory || IsBuiltinConverter(converter))
+        {
+            return IsBuiltinConverter(converter);
+        }
+
+        try
+        {
+            return factory.CreateConverter(type, profile.Options) is { } created && IsBuiltinConverter(created);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            // application code: a factory that cannot create its converter here is no standard one
+            return false;
+        }
     }
 
     /// <summary>
@@ -281,7 +365,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         {
             if (attribute.ConverterType is { } declared)
             {
-                return declared;
+                return Closed(declared, type);
             }
 
             if (attribute.CreateConverter(type) is { } created)
@@ -300,34 +384,74 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    private NumberProfile NumbersFor(JsonPropertyInfo? member)
+    // the types whose JSON the number handling decides (JsonPropertyInfo.NumberHandingIsApplicable, dotnet/runtime v11.0.0); object is one
+    // too, but the contract says of an object only that it is a JSON value
+    private static readonly HashSet<Type> NumberTypes =
+    [
+        typeof(sbyte), typeof(byte), typeof(short), typeof(ushort), typeof(int), typeof(uint), typeof(long), typeof(ulong), typeof(Int128), typeof(UInt128),
+        typeof(Half), typeof(float), typeof(double), typeof(decimal),
+        typeof(System.Numerics.BFloat16), typeof(System.Numerics.Decimal32), typeof(System.Numerics.Decimal64), typeof(System.Numerics.Decimal128),
+    ];
+
+    /// <summary>
+    /// The number handling at a position, as System.Text.Json decides it: the member's attribute, then the one of the type that has the
+    /// member (not of the class that declares it), then the one of a collection's own class, then the options. It reaches a number and the
+    /// items of a collection of numbers, and nothing deeper (JsonPropertyInfo.DetermineNumberHandlingForProperty and ReadStack.Push,
+    /// dotnet/runtime v11.0.0).
+    /// </summary>
+    private NumberProfile NumbersAt(Type type, JsonPropertyInfo? member = null, JsonTypeInfo? owner = null, Position? holder = null)
     {
-        // System.Text.Json precedence: the property attribute, then the declaring type's [JsonNumberHandling], then the options
-        var handling = member?.NumberHandling ?? DeclaringTypeNumberHandling(member);
-        if (handling is null)
+        var handling = member?.NumberHandling ?? owner?.NumberHandling;
+        if (NumberTypes.Contains(type))
         {
-            return profile.Numbers;
+            return handling is { } own ? ProfileOf(own) : holder?.Numbers ?? profile.Numbers;
         }
 
-        return new NumberProfile(handling.Value.HasFlag(JsonNumberHandling.AllowReadingFromString), handling.Value.HasFlag(JsonNumberHandling.WriteAsString), handling.Value.HasFlag(JsonNumberHandling.AllowNamedFloatingPointLiterals));
+        return CollectionInfo(type) is { ElementType: { } item } info && NumberTypes.Contains(Nullable.GetUnderlyingType(item) ?? item) && (handling ?? info.NumberHandling) is { } items
+            ? ProfileOf(items)
+            : profile.Numbers;
+
+        static NumberProfile ProfileOf(JsonNumberHandling handling) => new(handling.HasFlag(JsonNumberHandling.AllowReadingFromString), handling.HasFlag(JsonNumberHandling.WriteAsString),
+            handling.HasFlag(JsonNumberHandling.AllowNamedFloatingPointLiterals));
     }
 
-    private JsonNumberHandling? DeclaringTypeNumberHandling(JsonPropertyInfo? member)
+    /// <summary>The metadata of a type that System.Text.Json writes with its own collection or dictionary converters; null for any other type.</summary>
+    private JsonTypeInfo? CollectionInfo(Type type)
     {
-        if (member is null)
+        if (type.IsEnum || type == typeof(DateTime) || ScalarNameOf(type) is not null)
         {
             return null;
         }
 
         try
         {
-            return profile.Options.GetTypeInfo(member.DeclaringType).NumberHandling;
+            return profile.Options.GetTypeInfo(type) is { Kind: JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary } info ? info : null;
         }
         catch (Exception e) when (e is InvalidOperationException or NotSupportedException)
         {
             return null;
         }
     }
+
+    /// <summary>
+    /// What a position adds to the id of a collection whose items it writes in another way than the type by itself has them; empty for any
+    /// other type. The same CLR type is a model of its own for each such way.
+    /// </summary>
+    private string ItemVariant(Type type, Position position)
+    {
+        if (CollectionInfo(type) is null)
+        {
+            return "";
+        }
+
+        var numbers = position.Numbers == NumbersAt(type) ? "" : position.Numbers == NumberProfile.Strict ? ".strict" : position.Numbers.Suffix;
+        return numbers + (position.DateTime != DateTimeScalar(null) && HoldsDateTime(type, []) ? "." + position.DateTime : "");
+    }
+
+    /// <summary>Whether a collection has DateTime items or keys, itself or in the collections it holds.</summary>
+    private bool HoldsDateTime(Type type, HashSet<Type> seen)
+        => seen.Add(type) && CollectionInfo(type) is { } info
+            && new[] { info.KeyType, info.ElementType }.OfType<Type>().Select(t => Nullable.GetUnderlyingType(t) ?? t).Any(t => t == typeof(DateTime) || HoldsDateTime(t, seen));
 
     /// <summary>The annotations to map a type with: none without the option, so that items stay what System.Text.Json allows; unknown ones where <paramref name="annotated"/> is another type.</summary>
     private AnnotatedType? Annotations(Type type, AnnotatedType? annotated)
@@ -341,12 +465,28 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         return named.Type == type ? named : AnnotatedType.Unknown(type);
     }
 
-    private TypeUse? MapCore(Type type, AnnotatedType? annotated, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member, NumberProfile numbers)
+    private TypeUse? MapCore(Type type, AnnotatedType? annotated, WireDirection direction, string path, bool isRoot, JsonPropertyInfo? member, Position position)
     {
-        if (member?.CustomConverter is { } custom && !IsBuiltinConverter(custom))
+        var numbers = position.Numbers;
+        if (NamedConverter(member) is { } named)
         {
             // property context: the member's converter decides the codec, and the runner gets that instance
-            return MapPaired(type, custom.GetType(), path, custom, numbers);
+            if (options.Codecs.TryGetPaired(type, named.GetType(), out _) || !IsStandard(named, type))
+            {
+                return MapPaired(type, named.GetType(), path, named, numbers);
+            }
+
+            if (type.IsEnum)
+            {
+                // before anything the type's own converter decides: the member's may write numbers where that writes names, or other names
+                var enumUse = MapEnum(type, named);
+                if (enumUse is not null)
+                {
+                    RecordAdapter(enumUse, type, numbers, converter: named);
+                }
+
+                return enumUse;
+            }
         }
 
         // a converter the application registers for a scalar type (the options list or [JsonConverter] on the type) decides that type's
@@ -355,7 +495,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             && EffectiveConverterInstance(type) is { } effectiveScalarConverter && !IsBuiltinConverter(effectiveScalarConverter);
         if (type == typeof(DateTime) && !applicationConverter)
         {
-            return MapDateTime(path, member, numbers);
+            return MapDateTime(position);
         }
 
         // JsonObject and JsonArray fix the JSON kind of an otherwise arbitrary value: an object (string keys, unique, any JSON values)
@@ -405,8 +545,9 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return scalarUse;
         }
 
-        // List<string> and List<string?> are one CLR type and two models
-        var key = (type, annotated is { HoldsNull: true } ? CleanName(type, annotated) : "", direction);
+        // List<string> and List<string?> are one CLR type and two models, and so is a List<int> whose member writes its items as strings
+        var variant = ItemVariant(type, position);
+        var key = (type, (annotated is { HoldsNull: true } ? CleanName(type, annotated) : "") + variant, direction);
         if (_cache.TryGetValue(key, out var cached))
         {
             return cached;
@@ -414,7 +555,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         if (_inProgress.Contains(key))
         {
-            var id = ModelId(type, annotated, direction);
+            var id = ModelId(type, annotated, direction, variant);
             return new TypeUse { TypeId = id, CodecId = id + ".codec", SemanticNullable = false };
         }
 
@@ -504,10 +645,10 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         {
             TypeUse? result = info.Kind switch
             {
-                JsonTypeInfoKind.Enumerable => MapEnumerable(type, annotated, info, direction, path),
-                JsonTypeInfoKind.Dictionary => MapDictionary(type, annotated, info, direction, path, numbers),
+                JsonTypeInfoKind.Enumerable => MapEnumerable(type, annotated, info, direction, path, position, variant),
+                JsonTypeInfoKind.Dictionary => MapDictionary(type, annotated, info, direction, path, position, variant),
                 JsonTypeInfoKind.Object => MapObject(type, annotated, info, direction, path),
-                _ when type.IsEnum => MapEnum(type, member),
+                _ when type.IsEnum => MapEnum(type),
                 _ => Unsupported(type, path, $"type '{type}' (JsonTypeInfoKind.None with converter {info.Converter.GetType().Name}) is not a standard Tisilia type; it needs a qualified additional codec — Int128, UInt128, Half, Uri and Version have one: TisiliaOptions.Codecs.AddAdditionalCodecs(contentRoot)"),
             };
             _cache[key] = result;
@@ -623,7 +764,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         var nullableUse = builder.Nullable(use);
-        RecordAdapter(nullableUse, clrType, NumberProfileOfCodecId(use.CodecId), options.Codecs.Paired.FirstOrDefault(r => r.ModelId == use.TypeId));
+        RecordAdapter(nullableUse, clrType, NumbersAt(clrType), options.Codecs.Paired.FirstOrDefault(r => r.ModelId == use.TypeId));
         return nullableUse;
     }
 
@@ -660,17 +801,19 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     }
 
     /// <summary>A DateTime with its optional narrowed wire, or the mixed-Kind builtin scalar.</summary>
-    private TypeUse? MapDateTime(string path, JsonPropertyInfo? member, NumberProfile numbers)
+    private TypeUse MapDateTime(Position position)
     {
-        var scalar = DateTimeScalar(member);
         RecordTypeScope(typeof(DateTime));
-        var use = builder.Scalar(scalar, numbers);
-        RecordAdapter(use, typeof(DateTime), numbers);
+        var use = builder.Scalar(position.DateTime);
+        RecordAdapter(use, typeof(DateTime), position.Numbers);
         return use;
     }
 
     /// <summary>The builtin scalar for a DateTime position: a member declaration, the default, or the mixed-Kind union.</summary>
-    public string DateTimeScalar(JsonPropertyInfo? member) => options.DateTimes.Find(member?.DeclaringType, member?.AttributeProvider as MemberInfo, member?.Name) switch
+    public string DateTimeScalar(JsonPropertyInfo? member) => DateTimeScalar(member, null);
+
+    /// <summary>A declaration may name the member on the type that has it, or on the class that declares it.</summary>
+    private string DateTimeScalar(JsonPropertyInfo? member, JsonTypeInfo? owner) => options.DateTimes.Find(owner?.Type ?? member?.DeclaringType, member?.AttributeProvider as MemberInfo, member?.Name) switch
     {
         DateTimeWire.Utc => "datetime-utc",
         DateTimeWire.Unspecified => "datetime-unspecified",
@@ -731,10 +874,13 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     private string ModelPrefix => (modelScope ?? options.ApiId) + ".";
 
-    private string ModelId(Type type, AnnotatedType? annotated, WireDirection direction)
-        => ModelPrefix + ProfileContext.IdPart(ModelPrefix, ProfileContext.IdText(CleanName(type, annotated)), "." + DirectionSuffix(direction), IdReserve) + "." + DirectionSuffix(direction);
+    private string ModelId(Type type, AnnotatedType? annotated, WireDirection direction, string variant = "")
+    {
+        var suffix = variant + "." + DirectionSuffix(direction);
+        return ModelPrefix + ProfileContext.IdPart(ModelPrefix, ProfileContext.IdText(CleanName(type, annotated)), suffix, IdReserve) + suffix;
+    }
 
-    private string NeutralModelId(Type type) => ModelPrefix + ProfileContext.IdPart(ModelPrefix, CleanName(type), ".string", IdReserve);
+    private string NeutralModelId(Type type, string variant = "") => ModelPrefix + ProfileContext.IdPart(ModelPrefix, CleanName(type), ".string" + variant, IdReserve);
 
     /// <summary>
     /// Anonymous types (minimal API handlers often return them) carry compiler names such as <c>&lt;&gt;f__AnonymousType0`2</c> whose
@@ -855,7 +1001,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         return s.Length == 0 ? "Variant" : char.ToUpperInvariant(s[0]) + s[1..];
     }
 
-    private TypeUse? MapEnumerable(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path)
+    private TypeUse? MapEnumerable(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path, Position position, string variant)
     {
         var elementType = info.ElementType;
         if (elementType is null)
@@ -864,7 +1010,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         var item = annotated?.Item(elementType, dictionary: false);
-        var element = Map(elementType, item, direction, path + "/element", isRoot: false);
+        var element = Map(elementType, item, direction, path + "/element", isRoot: false, holder: position);
         if (element is null)
         {
             return null;
@@ -873,7 +1019,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var elementName = (builder.GetType(element.TypeId)?.TsName ?? "Item") + OrNull(item);
         element = NullableItem(element, elementType, item);
         RecordTypeScope(type, annotated);
-        var arrayId = ModelId(type, annotated, direction);
+        var arrayId = ModelId(type, annotated, direction, variant);
         var arrayUse = builder.ArrayOf(arrayId, UniqueTsName(Capitalize(elementName) + "Array", arrayId, direction), CleanName(type, annotated), element,
             writeReferenceMetadata: WritesReferenceMetadata(type, info.Converter, direction, path), readReferenceMetadata: ReadsReferenceMetadata(type, info, direction));
         // the model has both capabilities whichever direction built it: the read normalizes for every use of the CLR type
@@ -907,7 +1053,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    private TypeUse? MapDictionary(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path, NumberProfile numbers)
+    private TypeUse? MapDictionary(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path, Position position, string variant)
     {
         var keyType = info.KeyType;
         var valueType = info.ElementType;
@@ -925,15 +1071,16 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         var keyScalar = ScalarNameOf(keyType);
         TypeUse? key;
+        WireDirection? only = null;
         if (keyType.IsEnum)
         {
-            key = Map(keyType, direction, path + "/key", isRoot: false);
+            key = MapEnumKey(keyType, direction, path + "/key", out only);
         }
         else if (keyType == typeof(DateTime))
         {
-            // System.Text.Json writes and reads DateTime property names like DateTime values (WritePropertyName(DateTime)); a key has no
-            // member of its own, so the declared default applies
-            key = Map(keyType, direction, path + "/key", isRoot: false);
+            // System.Text.Json writes and reads DateTime property names like DateTime values (WritePropertyName(DateTime)): the wire
+            // declared for the dictionary's member holds for them too
+            key = Map(keyType, null, direction, path + "/key", isRoot: false, holder: position);
         }
         else if (keyScalar is null && PairedKeyConverter(keyType) is { } keyConverter)
         {
@@ -947,8 +1094,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
         else
         {
-            key = builder.Scalar(keyScalar, numbers);
-            RecordAdapter(key, Nullable.GetUnderlyingType(keyType) ?? keyType, numbers);
+            key = builder.Scalar(keyScalar, position.Numbers);
+            RecordAdapter(key, keyType, position.Numbers);
         }
 
         if (key is null)
@@ -957,7 +1104,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         var item = annotated?.Item(valueType, dictionary: true);
-        var value = Map(valueType, item, direction, path + "/value", isRoot: false);
+        var value = Map(valueType, item, direction, path + "/value", isRoot: false, holder: position);
         if (value is null)
         {
             return null;
@@ -968,11 +1115,11 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         // The comparer is an instance property invisible in metadata: the ordinal default is recorded and API authors
         // register a comparer binding for case-insensitive dictionaries.
-        var comparerId = builder.StandardComparer(keyScalar ?? (keyType == typeof(DateTime) ? DateTimeScalar(null) : "string"));
+        var comparerId = builder.StandardComparer(keyScalar ?? (keyType == typeof(DateTime) ? position.DateTime : "string"));
         RecordTypeScope(type, annotated);
-        var mapId = ModelId(type, annotated, direction);
+        var mapId = ModelId(type, annotated, direction, variant);
         var mapUse = builder.MapOf(mapId, UniqueTsName(Capitalize(valueName) + "Map", mapId, direction), CleanName(type, annotated), key, value, comparerId,
-            writeReferenceMetadata: WritesReferenceMetadata(type, info.Converter, direction, path), readReferenceMetadata: ReadsReferenceMetadata(type, info, direction));
+            writeReferenceMetadata: WritesReferenceMetadata(type, info.Converter, direction, path), readReferenceMetadata: ReadsReferenceMetadata(type, info, direction), only: only);
         // DictionaryKeyPolicy is applied when System.Text.Json writes string and enum keys, never when it reads them (observed on .NET 11):
         // the response does not keep the key names of the value the server holds
         if (profile.Options.DictionaryKeyPolicy is not null && (keyType == typeof(string) || keyType.IsEnum))
@@ -983,69 +1130,183 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         return mapUse;
     }
 
-    private TypeUse? MapEnum(Type type, JsonPropertyInfo? member)
+    /// <summary>
+    /// The use of an enum key: the type's own model where it has the key's names, else an enum written with those names.
+    /// <paramref name="only"/> is the direction when the key has other names in the other one, so that a map of it goes one way.
+    /// </summary>
+    private TypeUse? MapEnumKey(Type keyType, WireDirection direction, string path, out WireDirection? only)
+    {
+        JsonStringEnumConverter? names;
+        try
+        {
+            names = KeyNames(keyType, direction);
+            only = ReferenceEquals(KeyNames(keyType, WireDirection.ServerRead), KeyNames(keyType, WireDirection.ServerWrite)) ? null : direction;
+        }
+        catch (InvalidOperationException e)
+        {
+            only = null;
+            bag.Error(TisiliaCodes.EnumInvalid, "SV49", path, $"System.Text.Json cannot write the keys of enum '{keyType}' with DictionaryKeyPolicy: {e.Message}", [keyType.FullName ?? keyType.Name]);
+            return null;
+        }
+
+        if (names is null)
+        {
+            return Map(keyType, direction, path, isRoot: false);
+        }
+
+        var outer = builder.ActiveProfileId;
+        builder.ActiveProfileId = profile.Profile.Id;
+        try
+        {
+            var key = MapEnum(keyType, names, forKey: true);
+            if (key is not null)
+            {
+                RecordAdapter(key, keyType, profile.Numbers, converter: names);
+            }
+
+            return key;
+        }
+        finally
+        {
+            builder.ActiveProfileId = outer;
+        }
+    }
+
+    /// <summary>
+    /// The converter that writes the names an enum key has in a direction; null where the type's own model has them. System.Text.Json
+    /// writes every enum key as a name, also where it writes the value as a number: the name <c>[JsonStringEnumMemberName]</c> gives the
+    /// member, else its own, which DictionaryKeyPolicy changes on write and never on read (EnumConverter, dotnet/runtime v11.0.0).
+    /// </summary>
+    private JsonStringEnumConverter? KeyNames(Type keyType, WireDirection direction)
+    {
+        if (_keyNames.TryGetValue((keyType, direction), out var known))
+        {
+            return known;
+        }
+
+        var fields = keyType.GetFields(BindingFlags.Public | BindingFlags.Static);
+        if (fields.Length == 0 || options.Codecs.TryGetPaired(keyType, EffectiveConverterType(profile.Options, keyType), out _)
+            || EffectiveConverterInstance(keyType) is not { } own || !IsBuiltinConverter(own))
+        {
+            return _keyNames[(keyType, direction)] = null;
+        }
+
+        var ownNames = EnumNames(keyType, profile.Options);
+        var holdsNames = options.Enums.Find(keyType).Domain == EnumDomain.Names && NamesRefusal(keyType, null, ownNames is not null) is null;
+        var plain = EnumNames(keyType, OptionsFor(PlainNames))!;
+        var policy = direction == WireDirection.ServerWrite && profile.Options.DictionaryKeyPolicy is { } keyPolicy ? new JsonStringEnumConverter(keyPolicy, allowIntegerValues: !holdsNames) : null;
+        var used = policy is null ? ownNames ?? plain : EnumNames(keyType, OptionsFor(policy))!;
+        return _keyNames[(keyType, direction)] = Has(ownNames ?? [.. fields.Select(f => f.Name)]) ? null : ownNames is null && Has(plain) ? PlainNames : policy;
+
+        // a client that holds integers finds a member by its name in any case, unless two members differ by case alone
+        bool Has(IReadOnlyList<string> names)
+        {
+            var exact = holdsNames || names.Distinct(StringComparer.OrdinalIgnoreCase).Count() < names.Distinct(StringComparer.Ordinal).Count();
+            var values = names.Select((name, i) => (Name: name, Value: fields[i].GetRawConstantValue())).ToLookup(m => m.Name, m => m.Value, exact ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+            return used.Select((name, i) => values[name].Contains(fields[i].GetRawConstantValue())).All(found => found);
+        }
+    }
+
+    /// <summary>
+    /// An enum as a converter writes it: <paramref name="converter"/>, or the type's own without one. The names are part of what a model
+    /// says, so one enum has a model for each form and each set of names its positions give it.
+    /// </summary>
+    private TypeUse? MapEnum(Type type, JsonConverter? converter = null, bool forKey = false)
     {
         var underlyingType = Enum.GetUnderlyingType(type);
         var underlying = ScalarNameOf(underlyingType)!;
-        var stringForm = EnumIsStringForm(type, member);
-        var flags = type.GetCustomAttribute<FlagsAttribute>() is not null;
-        var members = new List<Contract.EnumMember>();
-        foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.Static))
-        {
-            var raw = field.GetRawConstantValue()!;
-            var value = underlyingType == typeof(ulong)
-                ? ((ulong)raw).ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : Convert.ToInt64(raw, System.Globalization.CultureInfo.InvariantCulture).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var serialized = stringForm ? SerializedEnumName(type, field, member) : null;
-            members.Add(new Contract.EnumMember { Name = field.Name, Value = value, SerializedName = serialized == field.Name ? null : serialized });
-        }
+        var fields = type.GetFields(BindingFlags.Public | BindingFlags.Static);
 
         // the contract schema's enum shape requires at least one member (common.schema.json: members minItems 1)
-        if (members.Count == 0)
+        if (fields.Length == 0)
         {
             bag.Error(TisiliaCodes.EnumInvalid, "SV49", "", $"enum '{type}' has no members; the contract's enum shape needs at least one (common.schema.json members minItems 1)", fix: "declare a member, or use the underlying integer type for an open numeric value");
             return null;
         }
 
+        var names = EnumNames(type, OptionsFor(converter));
+        var stringForm = names is not null;
+        var flags = type.GetCustomAttribute<FlagsAttribute>() is not null;
+        var members = new List<Contract.EnumMember>();
+        for (var i = 0; i < fields.Length; i++)
+        {
+            var raw = fields[i].GetRawConstantValue()!;
+            var value = underlyingType == typeof(ulong)
+                ? ((ulong)raw).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : Convert.ToInt64(raw, System.Globalization.CultureInfo.InvariantCulture).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            members.Add(new Contract.EnumMember { Name = fields[i].Name, Value = value, SerializedName = names is null || names[i] == fields[i].Name ? null : names[i] });
+        }
+
         RecordTypeScope(type);
-        var documentedMembers = type.GetFields(BindingFlags.Public | BindingFlags.Static).Select(f => new DocumentedMember(f.Name, type, f, null)).ToList();
+        var documentedMembers = fields.Select(f => new DocumentedMember(f.Name, type, f, null)).ToList();
+
+        // the plain ids are those of the names the type's own converter writes; other names of the same enum are other models
+        var variant = names is null || converter is null || names.SequenceEqual(PlainEnumNames(type), StringComparer.Ordinal) ? "" : "." + VariantSuffix(string.Join("\n", names));
 
         // the client holds the names the server writes only where the converter in effect reads and writes nothing else
         var (domain, declared) = options.Enums.Find(type);
         if (domain == EnumDomain.Names)
         {
-            var refusal = !stringForm ? "System.Text.Json writes it as an integer: no JsonStringEnumConverter applies to it"
-                : flags ? "it is a [Flags] enum, whose combinations the server writes as lists of names or as integers"
-                : !EnumNamesOnly(type, member) ? "its converter reads integers, or writes as an integer a value no member defines"
-                : null;
+            var refusal = NamesRefusal(type, converter, stringForm);
             if (refusal is null)
             {
-                var namesId = NeutralModelId(type) + ".names";
+                var namesId = NeutralModelId(type, variant) + ".names" + variant;
                 Documented.Add(new DocumentedType(namesId, type, documentedMembers));
-                return builder.NameEnumOf(namesId, EnumTsName(type, namesId, stringForm: true), CleanName(type), underlying, members);
+                return builder.NameEnumOf(namesId, EnumTsName(type, namesId, stringForm: true, variant.Length > 0, forKey), CleanName(type), underlying, members);
             }
 
             // an explicit declaration is always answered; the default only where the names were in reach (a string-form enum)
-            if ((declared || stringForm) && _enumDomainWarned.Add(type))
+            if (!forKey && (declared || stringForm) && _enumDomainWarned.Add(type))
             {
                 bag.Warning(TisiliaCodes.EnumInvalid, "SV49", "", $"enum '{type}' keeps its integer values on the client: {refusal}", [type.FullName ?? type.Name],
                     "for names, serialize the enum with new JsonStringEnumConverter(namingPolicy, allowIntegerValues: false); or declare TisiliaOptions.Enums.Add(typeof(...), EnumDomain.Values)");
             }
         }
 
-        var id = NeutralModelId(type) + (stringForm ? ".string" : ".number");
+        var id = NeutralModelId(type, variant) + (stringForm ? ".string" + variant : ".number");
         Documented.Add(new DocumentedType(id, type, documentedMembers));
-        return builder.EnumOf(id, EnumTsName(type, id, stringForm), CleanName(type), underlying, members, flags, stringForm);
+        return builder.EnumOf(id, EnumTsName(type, id, stringForm, variant.Length > 0, forKey), CleanName(type), underlying, members, flags, stringForm);
     }
+
+    /// <summary>Why the client holds an enum's integers where its names are asked for: null when the converter reads and writes nothing but names.</summary>
+    private string? NamesRefusal(Type type, JsonConverter? converter, bool stringForm)
+        => !stringForm ? "System.Text.Json writes it as an integer: no JsonStringEnumConverter applies to it"
+            : type.GetCustomAttribute<FlagsAttribute>() is not null ? "it is a [Flags] enum, whose combinations the server writes as lists of names or as integers"
+            : !EnumNamesOnly(type, converter) ? "its converter reads integers, or writes as an integer a value no member defines"
+            : null;
+
+    /// <summary>The name the options write for each member, in the order the type declares them; null where they write numbers.</summary>
+    private static IReadOnlyList<string>? EnumNames(Type type, JsonSerializerOptions options)
+    {
+        var names = new List<string>();
+        foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.Static))
+        {
+            var json = JsonSerializer.Serialize(field.GetValue(null)!, type, options);
+            if (!json.StartsWith('"'))
+            {
+                return null;
+            }
+
+            names.Add(JsonSerializer.Deserialize<string>(json, TisiliaJson.Plain)!);
+        }
+
+        return names.Count == 0 ? null : names;
+    }
+
+    /// <summary>The names of an enum's plain string form: what the type's own converter writes, or a JsonStringEnumConverter without options where that writes no names.</summary>
+    private IReadOnlyList<string> PlainEnumNames(Type type)
+        => (EffectiveConverterInstance(type) is { } own && IsBuiltinConverter(own) ? EnumNames(type, profile.Options) : null) ?? EnumNames(type, OptionsFor(PlainNames))!;
+
+    private static readonly JsonStringEnumConverter PlainNames = new();
 
     /// <summary>
     /// Whether the converter in effect reads and writes the enum by name alone, observed as the string form is: a JSON number and an
     /// integer string are refused on read, and a value no member defines is refused on write. JsonStringEnumConverter does this with
     /// <c>allowIntegerValues: false</c> (dotnet/runtime v11.0.0, <c>EnumConverter</c>).
     /// </summary>
-    private bool EnumNamesOnly(Type type, JsonPropertyInfo? member)
+    private bool EnumNamesOnly(Type type, JsonConverter? converter)
     {
-        var options = OptionsFor(member);
+        var options = OptionsFor(converter);
         var first = Enum.GetValuesAsUnderlyingType(type).GetValue(0)!;
         var text = Convert.ToString(first, System.Globalization.CultureInfo.InvariantCulture)!;
         return Refused(() => _ = JsonSerializer.Deserialize(text, type, options))
@@ -1118,26 +1379,44 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     /// <summary>
     /// The TypeScript name of an enum model: its CLR name, unless another model already uses it (SV52). The same enum in the other form
-    /// (one member written by a JsonStringEnumConverter) gets the form as a suffix; an enum of another type is qualified by its declaring
-    /// type or its namespace's last segment (Ns1.Status and Ns2.Status → Status, Ns2Status); a number is the last resort.
+    /// (one member written by a JsonStringEnumConverter) gets the form as a suffix, and with other names again a number after it (Status,
+    /// StatusName, StatusName2); an enum of another type is qualified by its declaring type or its namespace's last segment (Ns1.Status and
+    /// Ns2.Status → Status, Ns2Status); a number is the last resort. The names of keys never take the CLR name, which is the values'.
     /// </summary>
-    private string EnumTsName(Type type, string modelId, bool stringForm)
+    private string EnumTsName(Type type, string modelId, bool stringForm, bool otherNames, bool forKey)
     {
         if (builder.GetType(modelId) is { } existing)
         {
             return existing.TsName;
         }
 
+        string Numbered(string stem, int first)
+        {
+            for (var i = first; ; i++)
+            {
+                var candidate = i == 1 ? stem : stem + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (!builder.IsTsNameTaken(candidate, modelId))
+                {
+                    return candidate;
+                }
+            }
+        }
+
         var name = BaseTsName(type);
-        if (!builder.IsTsNameTaken(name, modelId))
+        if (!forKey && !builder.IsTsNameTaken(name, modelId))
         {
             return name;
         }
 
         var clr = CleanName(type);
         var candidates = new List<string>();
-        if (builder.TypesNamed(name).Any(m => m.ClrIdentity == clr))
+        if (forKey || builder.TypesNamed(name).Any(m => m.ClrIdentity == clr))
         {
+            if (forKey || otherNames)
+            {
+                return Numbered(name + "Name", 1);
+            }
+
             candidates.Add(name + (stringForm ? "Name" : "Number"));
         }
 
@@ -1156,45 +1435,25 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             }
         }
 
-        for (var i = 2; ; i++)
-        {
-            var candidate = name + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if (!builder.IsTsNameTaken(candidate, modelId))
-            {
-                return candidate;
-            }
-        }
+        return Numbered(name, 2);
     }
 
-    /// <summary>Observes whether the effective converter writes names (JsonStringEnumConverter) or numbers, without touching internals.</summary>
-    private bool EnumIsStringForm(Type type, JsonPropertyInfo? member)
+    /// <summary>The profile's options with a converter in effect before their own; the profile's without one.</summary>
+    private JsonSerializerOptions OptionsFor(JsonConverter? converter)
     {
-        var values = Enum.GetValues(type);
-        if (values.Length == 0)
+        if (converter is null)
         {
-            return false;
+            return profile.Options;
         }
 
-        var json = JsonSerializer.Serialize(values.GetValue(0)!, type, OptionsFor(member));
-        return json.StartsWith('"');
-    }
-
-    private JsonSerializerOptions OptionsFor(JsonPropertyInfo? member)
-    {
-        if (member?.CustomConverter is { } converter)
+        if (!_converterOptions.TryGetValue(converter, out var opts))
         {
-            var tmp = new JsonSerializerOptions(profile.Options);
-            tmp.Converters.Insert(0, converter);
-            return tmp;
+            opts = new JsonSerializerOptions(profile.Options);
+            opts.Converters.Insert(0, converter);
+            _converterOptions[converter] = opts;
         }
 
-        return profile.Options;
-    }
-
-    private string SerializedEnumName(Type type, FieldInfo field, JsonPropertyInfo? member)
-    {
-        var json = JsonSerializer.Serialize(field.GetValue(null)!, type, OptionsFor(member));
-        return json.StartsWith('"') ? JsonSerializer.Deserialize<string>(json, TisiliaJson.Plain)! : field.Name;
+        return opts;
     }
 
     private sealed record MemberPlan(JsonPropertyInfo Property, Presence Presence, IgnoreCondition Ignore, bool CanRead, bool CanWrite);
@@ -1336,7 +1595,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             }
 
             var written = MemberAnnotations(annotated, prop, direction);
-            var use = wrapper is not null ? MapWrapped(prop, written, wrapper, direction, pPath) : Map(prop.PropertyType, written, direction, pPath, isRoot: false, prop);
+            var use = wrapper is not null ? MapWrapped(prop, info, written, wrapper, direction, pPath) : Map(prop.PropertyType, written, direction, pPath, isRoot: false, prop, owner: info);
             if (use is null)
             {
                 failed = true;
@@ -1421,7 +1680,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 profile.SetPresenceWrapper(CleanName(type, annotated) + "." + prop.Name, new Contract.PresenceWrapper { ClrType = CleanName(wrapper.OpenType), PresentMember = wrapper.PresentMember, ValueMember = wrapper.ValueMember });
             }
             props.Add(new PropertySpec(prop.Name, use, presence, presence, presence));
-            documented.Add(new DocumentedMember(prop.Name, prop.PropertyType, memberInfo, prop.AssociatedParameter?.AttributeProvider, OptionsFor(prop)));
+            documented.Add(new DocumentedMember(prop.Name, prop.PropertyType, memberInfo, prop.AssociatedParameter?.AttributeProvider, OptionsFor(NamedConverter(prop))));
         }
 
         if (failed)
@@ -1463,13 +1722,15 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     /// <summary>
     /// The value of a presence wrapper member: the wrapper's type argument as the wrapper's converter reads and writes it, with the
-    /// profile's options, and nullable when the member's own converter reads JSON null as a present wrapper that holds null (observed).
+    /// profile's options — no number handling reaches it, a declared DateTime wire does — and nullable when the member's own converter reads
+    /// JSON null as a present wrapper that holds null (observed).
     /// </summary>
-    private TypeUse? MapWrapped(JsonPropertyInfo prop, AnnotatedType? annotated, PresenceWrapperRegistration wrapper, WireDirection direction, string path)
+    private TypeUse? MapWrapped(JsonPropertyInfo prop, JsonTypeInfo owner, AnnotatedType? annotated, PresenceWrapperRegistration wrapper, WireDirection direction, string path)
     {
         var value = prop.PropertyType.GetGenericArguments()[0];
         var nullable = ReadsNullAsPresent(prop, wrapper);
-        return Map(nullable ? value : Nullable.GetUnderlyingType(value) ?? value, annotated?.Arguments[0], direction, path, isRoot: false, member: null, nullableRoot: nullable);
+        return Map(nullable ? value : Nullable.GetUnderlyingType(value) ?? value, annotated?.Arguments[0], direction, path, isRoot: false, member: null, nullableRoot: nullable,
+            holder: new Position(profile.Numbers, DateTimeScalar(prop, owner)));
     }
 
     /// <summary>
@@ -1493,7 +1754,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     {
         try
         {
-            return JsonSerializer.Deserialize("null", prop.PropertyType, OptionsFor(prop)) is { } read && wrapper.IsPresent(read) && wrapper.ValueOf(read) is null;
+            return JsonSerializer.Deserialize("null", prop.PropertyType, OptionsFor(NamedConverter(prop))) is { } read && wrapper.IsPresent(read) && wrapper.ValueOf(read) is null;
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -1741,6 +2002,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         var tagUse = tag is StringTag ? builder.Scalar("string") : builder.Scalar("int32");
+        // no member has the discriminator, and it may be the only string (or strict integer) the profile writes
+        RecordAdapter(tagUse, tag is StringTag ? typeof(string) : typeof(int), NumberProfile.Strict);
         var domainProps = new List<DomainProperty> { new() { Name = discriminator, Use = tagUse, Presence = Presence.Required } };
         domainProps.AddRange(shape.Properties);
         builder.AddType(model with { Shape = shape with { Properties = domainProps } });
@@ -1816,14 +2079,18 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         // System.Text.Json (JsonPropertyInfo.DetermineIgnoreCondition, v11.0.0): the obsolete IgnoreNullValues skips null values of every
         // member whose type can be null on write (and ignores null tokens on read), unless the member configures its own condition
+        var canBeNull = !prop.PropertyType.IsValueType || Nullable.GetUnderlyingType(prop.PropertyType) is not null;
 #pragma warning disable SYSLIB0020 // the obsolete option is still honoured by System.Text.Json and must be described
-        if (prop.Options.IgnoreNullValues && (!prop.PropertyType.IsValueType || Nullable.GetUnderlyingType(prop.PropertyType) is not null))
+        if (prop.Options.IgnoreNullValues && canBeNull)
 #pragma warning restore SYSLIB0020
         {
             return IgnoreCondition.WhenWritingNull;
         }
 
-        return (IgnoreCondition)Enum.Parse(typeof(IgnoreCondition), prop.Options.DefaultIgnoreCondition.ToString());
+        // the options' WhenWritingNull has no effect on a member that cannot be null: a response always has it
+        return prop.Options.DefaultIgnoreCondition == JsonIgnoreCondition.WhenWritingNull && !canBeNull
+            ? IgnoreCondition.Never
+            : (IgnoreCondition)Enum.Parse(typeof(IgnoreCondition), prop.Options.DefaultIgnoreCondition.ToString());
     }
 
     private void RecordTypeScope(Type type, AnnotatedType? annotated = null, IReadOnlyList<string>? behaviorIds = null)

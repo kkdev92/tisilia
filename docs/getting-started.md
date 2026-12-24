@@ -516,6 +516,11 @@ reads integers, a `[Flags]` enum, and, when the declaration names it, one System
 `o.Enums.Add(typeof(T), EnumDomain.Values)` keeps one enum's integers under a `Names` default. The program in
 `tests/oracle/EnumNames` shows what the converter does in each case.
 
+One enum can have several forms on the wire. A member's own converter may write names where the type is written as an integer, or
+other names, and System.Text.Json writes the keys of a dictionary by name in either case: the name `[JsonStringEnumMemberName]`
+gives, else the C# name, which `DictionaryKeyPolicy` changes on write and not on read. The client then has a const object for each
+set of names, such as `Status` and `StatusName`.
+
 **DateTime.** No declaration is required. The builtin `datetime` scalar generates
 `DateTime = DateTimeUtc | DateTimeUnspecified | DateTimeLocalWire`. `parseDateTime(text)` reads `Z`, a numeric offset,
 or no suffix into the corresponding tagged record, retaining all seven fractional digits in `bigint` ticks.
@@ -526,7 +531,8 @@ scalar form parameters use `AdjustToUniversal`, while model members use invarian
 input (including `Z`) to the server local zone. Form mapping is independent of JSON Kind declarations.
 
 `o.DateTimes.Default` and `o.DateTimes.Add(typeof(T), "Member", …)` optionally narrow the wire to `Utc`, `Unspecified` or
-`Local`; `Mixed` restores the union for a member under a narrowed default. A fixed `Local` HTTP declaration remains invalid.
+`Local`; `Mixed` restores the union for a member under a narrowed default. For a member that is a collection or a dictionary, the
+declaration holds for its items, values and keys. A fixed `Local` HTTP declaration remains invalid.
 These settings never change application values or serializer settings. Custom converters still need their own binding.
 Server-written local range extremes can be read, but values whose UTC instant is outside years 1–9999 cannot be sent back
 through the STJ reader.

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 
 namespace Tisilia.Contract;
@@ -78,6 +79,26 @@ public sealed record ObjectShape : DomainShape
 {
     public required IReadOnlyList<DomainProperty> Properties { get; init; }
     public required Extension Extension { get; init; }
+
+    /// <summary>
+    /// The property of the client's object, and of a conformance value, that holds the captured members: <c>extensions</c>, or the first
+    /// of <c>extensions2</c>, <c>extensions3</c> … that no declared property is named.
+    /// </summary>
+    [JsonIgnore]
+    public string ExtensionProperty
+    {
+        get
+        {
+            var name = "extensions";
+            for (var i = 2; Properties.Any(p => p.Name == name); i++)
+            {
+                name = string.Create(CultureInfo.InvariantCulture, $"extensions{i}");
+            }
+
+            return name;
+        }
+    }
+
     [JsonIgnore]
     public override string Kind => "object";
 }

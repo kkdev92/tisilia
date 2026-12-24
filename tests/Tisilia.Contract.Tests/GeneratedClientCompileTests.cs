@@ -509,6 +509,51 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
     public sealed record Pick(EnumNameDomainTests.Kind Kind, EnumNameDomainTests.Kind? Spare, IReadOnlyList<EnumNameDomainTests.Kind> Many);
 
     [Fact]
+    public async Task Names_of_the_application_that_the_generated_code_uses_itself_compile()
+    {
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
+        builder.Services.AddTisilia(o => o.ApiId = "shared-names");
+        await using var app = builder.Build();
+        app.MapPost("/named", (SharedNames.All value) => TypedResults.Ok(value)).WithTisiliaOperation("names.send");
+        app.MapPost("/extra", (ExtensionDataTests.WithNamedMember value) => TypedResults.Ok(value)).WithTisiliaOperation("extra.send");
+        await app.StartAsync();
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        // the codec of an enum Map would be mapCodec, which the codecs import from the runtime
+        await CompileAsync(export.Index!, """
+            import { TisiliaMap } from "@kkdev92/tisilia-runtime";
+            import { createSharedNamesClient } from "./generated/index.js";
+            const client = createSharedNamesClient({ baseUrl: "http://localhost" });
+            export const sent = client.namesSend({ body: { map: 1, brand: 0, scalar: 1, nullable: 0, enumName: 1, taggedUnion: 0, xmlText: null, map2: 1, maps: TisiliaMap.of([["a", 1]]) } });
+            export const extra = client.extraSend({ body: { extensions: "declared", extensions2: TisiliaMap.of([["x", { kind: "number", text: "1" }]]) } });
+            // @ts-expect-error the declared member keeps its name and its type
+            export const taken = client.extraSend({ body: { extensions: TisiliaMap.of([["x", { kind: "number", text: "1" }]]) } });
+            """);
+    }
+
+    public static class SharedNames
+    {
+        public enum Map { A, B }
+
+        public enum Brand { A, B }
+
+        public enum Scalar { A, B }
+
+        public enum Nullable { A, B }
+
+        public enum EnumName { A, B }
+
+        public enum TaggedUnion { A, B }
+
+        public enum XmlText { A, B }
+
+        // the name that a numbered constant would take
+        public enum Map2 { A, B }
+
+        public sealed record All(Map Map, Brand Brand, Scalar Scalar, Nullable Nullable, EnumName EnumName, TaggedUnion TaggedUnion, XmlText? XmlText, Map2 Map2, Dictionary<string, Map> Maps);
+    }
+
+    [Fact]
     public async Task Members_of_a_presence_wrapper_are_optional_members_that_compile()
     {
         await using var app = await PresenceWrapperTests.StartAsync();

@@ -164,7 +164,7 @@ public sealed class DomainProjector(ContractIndex index, RunnerAdapterTable adap
 
                 if (extEntries.Count > 0)
                 {
-                    entries.Add(("extensions", DomainAst.Object(extEntries)));
+                    entries.Add((shape.ExtensionProperty, DomainAst.Object(extEntries)));
                 }
             }
         }
