@@ -42,6 +42,8 @@ try {
   assert.equal(await page.locator("#binary").textContent(), "hydration-failure:server-only");
   assert.equal(await page.locator("#json").textContent(), "9007199254740993");
   assert.equal(await page.locator("#invalid").textContent(), "hydration-failure");
+  assert(html.includes("response:response:2"), "SSR keeps the answers of two servers apart");
+  assert.equal(await page.locator("#servers").textContent(), "response:response:2", "the browser finds both answers in the payload");
   await page.waitForFunction(() => document.querySelector("#recovered")?.textContent === "200");
   await page.waitForFunction(() => document.querySelector("#restored")?.textContent === "9007199254740993");
   assert.deepEqual(pings.sort(), ["/ping/928e47b7-3474-47b6-8bf8-84ebf9c87707", "/ping/baf4f92a-c957-4a7b-9708-ab01e1c3906e"], "only the stale status and body must refetch, once each");

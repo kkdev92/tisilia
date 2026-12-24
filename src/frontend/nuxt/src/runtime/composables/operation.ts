@@ -4,7 +4,7 @@ import type { ClientOptions, HydrationEnvelope, OperationResult, PreparedRequest
 import { asCodecError, CodecError, createHydrationEnvelope, executeWithRaw, failureEnvelopeOf, prepareRequest, requestEncodingFailure } from "@kkdev92/tisilia-runtime";
 import { computed, toValue, type ComputedRef, type MaybeRefOrGetter, type MultiWatchSources } from "vue";
 import { asyncDataKeyOf, envelopeMatchesScope, hiddenGuardHeader, hydrate, identityOf, identityRecordOf, type HydratedResult } from "../core.js";
-import { clientOptionsFor, useTisiliaRequestScope } from "./client.js";
+import { clientOptionsFor, configuredOrigins, useTisiliaRequestScope } from "./client.js";
 import { trackOperationKey, useTisiliaScope } from "./scope.js";
 
 /** What the generated client module exports: the contract identity the envelopes are bound to. */
@@ -14,7 +14,10 @@ export interface TisiliaApi {
 }
 
 export interface UseTisiliaOperationOptions {
-  /** Explicit useAsyncData key; the default derives from the canonical request (never from credentials). */
+  /**
+   * Explicit useAsyncData key; the default derives from the canonical request (never from credentials) and, when
+   * `client.baseUrl` names another origin than the module's configuration, from that origin.
+   */
   readonly key?: string;
   readonly server?: boolean;
   readonly lazy?: boolean;
@@ -78,6 +81,7 @@ export function useTisiliaOperation<TArgs, TResult extends OperationResult = Ope
   const keyOptions = options.client?.headers === undefined && requestScope.forwarded.other.length > 0
     ? { ...clientOptions, headers: [] }
     : clientOptions;
+  const configured = options.client?.baseUrl === undefined ? undefined : configuredOrigins();
   const prepare = (config: ClientOptions = clientOptions): PreparedRequest | CodecError => {
     try {
       return prepareRequest(operation, toValue(args), config);
@@ -93,7 +97,11 @@ export function useTisiliaOperation<TArgs, TResult extends OperationResult = Ope
       return options.key;
     }
     const prepared = prepare(keyOptions);
-    return prepared instanceof CodecError ? `tisilia:${operation.id}:invalid:${prepared.code}` : asyncDataKeyOf(identityRecordOf(operation, prepared, api.semanticHash, scope.nonce.value));
+    if (prepared instanceof CodecError) {
+      return `tisilia:${operation.id}:invalid:${prepared.code}`;
+    }
+    const { origin } = prepared.url;
+    return asyncDataKeyOf(identityRecordOf(operation, prepared, api.semanticHash, scope.nonce.value), configured === undefined || configured.includes(origin) ? undefined : origin);
   });
 
   trackOperationKey(key);

@@ -7,6 +7,13 @@ const scope = useTisiliaScope();
 const invalid = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, {} as api.PingGetArgs, { key: "missing-id" });
 const stale = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, { id: guid("baf4f92a-c957-4a7b-9708-ab01e1c3906e") }, { key: "stale" });
 const wrongBody = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, { id: guid("928e47b7-3474-47b6-8bf8-84ebf9c87707") }, { key: "wrong-body" });
+// One request to two servers (here one server under two names): each has its own answer in the payload.
+const twice = { id: guid("6b1f5a0e-2c3d-4e5f-8a9b-0c1d2e3f4a5b") };
+const here = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, twice);
+const otherServer = new URL(useRuntimeConfig().public.tisilia.baseUrl);
+otherServer.hostname = "localhost";
+const there = await useTisiliaOperation<api.PingGetArgs, api.PingGetResult>(api, api.pingGetOperation, twice, { client: { baseUrl: otherServer.origin } });
+const answers = Object.keys(useNuxtApp().payload.data).filter(key => key.startsWith("tisilia:ping.get:")).length;
 const unrelated = await useAsyncData("unrelated", async () => "kept");
 if (import.meta.server) {
   const failure = invalid.serverResult.value;
@@ -41,6 +48,7 @@ onMounted(() => { mounted.value = true; });
     <div id="invalid">{{ invalid.result.value?.kind }}</div>
     <div id="recovered">{{ mounted && stale.result.value?.kind === 'response' ? stale.result.value.status : '' }}</div>
     <div id="restored">{{ mounted && wrongBody.result.value?.kind === 'response' && 'data' in wrongBody.result.value ? wrongBody.result.value.data.revision.toString() : '' }}</div>
+    <div id="servers">{{ here.result.value?.kind }}:{{ there.result.value?.kind }}:{{ answers }}</div>
     <button id="refresh" @click="file.refresh()">Refresh</button>
     <button id="download" @click="download">Imperative download</button>
     <div id="bytes">{{ imperative }}</div>

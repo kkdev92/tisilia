@@ -152,6 +152,11 @@ canonical request without credentials or headers forwarded only during SSR. Expl
 header arguments still distinguish keys. The server includes the forwarded non-credential headers in the
 request identity, and the browser can reuse the envelope without knowing their values.
 
+The key does not say which server is called, because the server and the browser may reach the configured API at different
+addresses. A call to another API, with `client: { baseUrl }`, has the origin of that address in its key, so a page can
+call one operation on two servers. If the server and the browser reach that API at different addresses, give the call a
+`key`; without one, the browser does not find the server's answer and requests it again.
+
 The scope nonce is generated per SSR request, travels in the Nuxt state payload and gates every cache reuse:
 `getCachedData` only returns an envelope whose nonce, contract hash and operation match. `useTisiliaScope().reset()`
 after login/logout/tenant change rotates the nonce and clears the cached envelopes (`sharedCache` is always false).

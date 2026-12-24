@@ -56,6 +56,12 @@ export function useTisiliaRequestScope(): TisiliaRequestScope {
   };
 }
 
+/** The origins of the configured API: the public address and, during SSR, the one that only the server knows. */
+export function configuredOrigins(): readonly string[] {
+  const config = useRuntimeConfig() as unknown as TisiliaRuntimeConfigView;
+  return [config.public.tisilia?.baseUrl, config.tisilia?.serverBaseUrl].flatMap((base) => (base !== undefined && URL.canParse(base) ? [new URL(base).origin] : []));
+}
+
 /** Client options for one operation in the current request scope (per-operation header allowlist applied). */
 export function clientOptionsFor(scope: TisiliaRequestScope, operation: OperationDescriptor | undefined, overrides: Partial<ClientOptions> = {}): ClientOptions {
   const headers = operation === undefined ? [] : operationHeaders(scope.forwarded, operation);
