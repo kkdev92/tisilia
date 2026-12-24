@@ -71,7 +71,7 @@ try {
     for (const name of ["generate", "check"]) await command([name, "--config", qualifiedOnly, "--evidence", evidence, "--trusted-issuer", "local"]);
     return result.operations.filter(o => o.status === "qualified").map(o => o.operationId);
   };
-  const observed = await conformance(everyOperation, resolve(out, "every-operation.evidence.json")); assert.equal(observed.length, 42);
+  const observed = await conformance(everyOperation, resolve(out, "every-operation.evidence.json")); assert.equal(observed.length, 43);
   assert.deepEqual(await conformance(qualifiedOnly, resolve(out, "qualified-only.evidence.json")), observed);
   for (const name of ["generate", "check"]) await command([name, "--config", everyOperation]);
   const bundle = async (entry, file) => build({ entryPoints: [resolve(root, entry)], outfile: resolve(out, file), bundle: true, format: "esm", platform: "browser", target: "es2022", logLevel: "silent" });
@@ -92,9 +92,12 @@ try {
     type Check<T extends false> = T;
     type RejectText = Check<{ tag: string[]; constructor: string } extends QueryRepeatedArgs ? true : false>;
   `);
-  await writeFile(resolve(out, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true, skipLibCheck: true, noEmit: true }, include: ["generated/**/*.ts", "upload-snippet.ts", "form-snippet.ts", "complex-form-snippet.ts", "datetime-snippet.ts", "query-snippet.ts"] }));
-  const checked = await processRun(process.execPath, [resolve(root, "node_modules/typescript/bin/tsc"), "-p", resolve(out, "tsconfig.json")]);
-  assert.equal(checked.code, 0, checked.stdout + checked.stderr);
+  const typeCheck = async (...snippets) => {
+    await writeFile(resolve(out, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true, exactOptionalPropertyTypes: true, noUncheckedIndexedAccess: true, skipLibCheck: true, noEmit: true }, include: ["generated/**/*.ts", ...snippets] }));
+    const checked = await processRun(process.execPath, [resolve(root, "node_modules/typescript/bin/tsc"), "-p", resolve(out, "tsconfig.json")]);
+    assert.equal(checked.code, 0, checked.stdout + checked.stderr);
+  };
+  await typeCheck("upload-snippet.ts", "form-snippet.ts", "complex-form-snippet.ts", "datetime-snippet.ts", "query-snippet.ts");
   await bundle("artifacts/adoption-compatibility/generated/index.ts", "generated.mjs");
   // An application that uses one operation holds this one and no other, and of the runtime the code for the kinds of its bodies.
   const written = [...(await readFile(resolve(out, "generated/operations/index.ts"), "utf8")).matchAll(/^export const (\w+Operation): .*\n {2}id: (".*"),$/gm)].map(([, name, id]) => ({ name, id }));
@@ -115,7 +118,7 @@ try {
   const document = JSON.parse(await readFile(resolve(out, "adoption.contract.json"), "utf8"));
   const interpreted = runtime.createContractRegistry(document);
   const operations = new Map(Object.values(generated).filter(x => x && typeof x === "object" && "routePlan" in x).map(x => [x.id, x]));
-  assert.equal(operations.size, 60);
+  assert.equal(operations.size, 61);
   assert(operations.has("json.field"));
   assert(operations.has("query.repeated"));
   for (const source of [operations, interpreted.operations]) {
@@ -472,6 +475,32 @@ try {
         assert.equal(await order.locator('[id="form-forms.order-Lines[0].Id"]').inputValue(), "");
         report.runs.push({ host: name, surface: "Explorer complex forms", cases: ["constructor models and nested object collections", "removing rows clears values"] });
 
+        await page.goto(baseUrl + "/__tisilia/index.html#/op/json.values"); await page.reload();
+        const typed = page.locator('[id="operation-json.values"]');
+        const body = access => `{"id":"550e8400-e29b-41d4-a716-446655440000","count":9007199254740993,"access":${access},"note":"","counts":{"550e8400-e29b-41d4-a716-446655440000":1},"figure":{"kind":"duration","minutes":5},"more":[1.0]}`;
+        await typed.locator("textarea.body-text").fill(body(3));
+        await typed.getByRole("tab", { name: "Form", exact: true }).click();
+        // the field holds the keys while a text grows past its width
+        const note = "abcdefghij".repeat(10);
+        await typed.locator(".field", { has: page.locator(".field-name", { hasText: /^note/ }) }).locator("input").pressSequentially(note);
+        assert.equal(await page.evaluate(() => document.activeElement.value), note);
+        // Read is one of the two bits of ReadWrite
+        await typed.locator(".flags label", { hasText: "Read (1)" }).locator("input").uncheck();
+        assert.deepEqual(await typed.locator(".flags input").evaluateAll(boxes => boxes.map(box => box.checked)), [false, false, true, false]);
+        const valuesReceived = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/v1/json-values"));
+        await typed.getByRole("button", { name: "Execute", exact: true }).click();
+        const expected = body(2).replace('"note":""', `"note":"${note}"`);
+        assert.deepEqual([(await valuesReceived).status(), (await valuesReceived).request().postData()], [200, expected]);
+        await typed.locator(".result-body").getByRole("tab", { name: "Decoded", exact: true }).click();
+        await typed.locator(".result-body").getByRole("button", { name: "Show values", exact: true }).click();
+        const shown = (await typed.locator(".result-body .tree-row").allInnerTexts()).map(row => row.replace(/\s+/g, ""));
+        assert(shown.includes("minutes:5number"), shown.join("\n"));
+        // the code shown for the call compiles against the generated client
+        await typed.locator("summary", { hasText: "curl" }).click();
+        await typed.getByRole("tab", { name: "Tisilia client", exact: true }).click();
+        await writeFile(resolve(out, "values-snippet.ts"), (await typed.locator(".result details pre.code").textContent()).replace("./api/index.js", "./generated/index.js"));
+        await typeCheck("values-snippet.ts");
+        report.runs.push({ host: name, surface: "Explorer typed values", cases: ["a growing text keeps the focus", "a flag leaves its bits only", "a record whose kind is one of the runtime's", "client code compiles"] });
         await page.goto(baseUrl + "/__tisilia/index.html#/op/json.field"); await page.reload();
         const fieldBlock = page.locator('[id="operation-json.field"]');
         await fieldBlock.locator("textarea.body-text").fill('{"item":1}');

@@ -3,9 +3,9 @@
 // edits a JSON AST: in typed mode that AST goes through the codec's request-input factory and the request encoder like any other
 // input, in raw mode it is the body sent. Nothing here formats a request on its own.
 import { parseJson, writeJson, type ContractDocument, type ContractTypeUse, type ContractWireRef, type JsonValue } from "@kkdev92/tisilia-runtime";
+import { ContractTypes } from "./types.js";
 
 type WireShape = ContractDocument["wires"][number]["shape"];
-type DomainShape = ContractDocument["types"][number]["shape"];
 
 /** Input control for a scalar: decides the editor, the placeholder and the helpers (now, generate, pickers). */
 export type ScalarWidget =
@@ -199,12 +199,12 @@ function widgetOf(kind: string): { widget: ScalarWidget; hint: string; example?:
 /** Builds input nodes from a contract; recursive types resolve to the same node object (nodes are created before they are filled). */
 export class FormSchema {
   private readonly wires: ReadonlyMap<string, WireShape>;
-  private readonly types: ReadonlyMap<string, { readonly tsName: string; readonly clrIdentity: string; readonly shape: DomainShape }>;
+  private readonly types: ContractTypes;
   private readonly cache = new Map<string, InputNode>();
 
   constructor(private readonly document: ContractDocument) {
     this.wires = new Map(document.wires.map((w) => [w.id + "|" + w.direction, w.shape]));
-    this.types = new Map(document.types.map((t) => [t.id, t]));
+    this.types = new ContractTypes(document);
   }
 
   /** The form of a request body: the request wire of the body codec. */
@@ -251,7 +251,7 @@ export class FormSchema {
     if (shape === undefined) {
       return { kind: "json" };
     }
-    const domain = use === undefined ? undefined : this.unbrand(this.types.get(use.typeId)?.shape);
+    const domain = use === undefined ? undefined : this.types.shapeOf(use.typeId);
     switch (shape.kind) {
       case "literal":
         return this.remember(key, { kind: "literal", value: shape.value });
@@ -335,7 +335,7 @@ export class FormSchema {
           const domainProp = domainProps.find((d) => d.name === m.property);
           let child: InputNode;
           if (m.repeated === true) {
-            const collection = domainProp === undefined ? undefined : this.unbrand(this.types.get(domainProp.use.typeId)?.shape);
+            const collection = domainProp === undefined ? undefined : this.types.shapeOf(domainProp.use.typeId);
             const itemUse = collection?.kind === "array" ? collection.element : undefined;
             const item = this.node(m.wire, itemUse === undefined ? undefined : this.withoutNull(itemUse));
             child = { kind: "array", typeLabel: domainProp === undefined ? "array" : this.typeLabel(domainProp.use.typeId), element: itemUse?.semanticNullable === true ? { kind: "nullable", inner: item } : item };
@@ -379,14 +379,6 @@ export class FormSchema {
     return use.semanticNullable ? { ...use, semanticNullable: false } : use;
   }
 
-  private unbrand(shape: DomainShape | undefined): DomainShape | undefined {
-    let s = shape;
-    for (let i = 0; i < 8 && s?.kind === "brand"; i++) {
-      s = this.types.get(s.base.typeId)?.shape;
-    }
-    return s;
-  }
-
   /** A dictionary key: always a JSON property name, in the key grammar .NET writes (`True`/`False` for booleans, a Version's text). */
   private keyOfType(use: ContractTypeUse): ScalarNode {
     const codec = this.document.codecs.find((c) => c.id === use.codecId);
@@ -399,7 +391,7 @@ export class FormSchema {
   }
 
   private scalarOfType(typeId: string, token: "string" | "number", grammarId?: string): ScalarNode {
-    const shape = this.unbrand(this.types.get(typeId)?.shape);
+    const shape = this.types.shapeOf(typeId);
     const typeLabel = this.typeLabel(typeId);
     if (shape?.kind === "enum") {
       // names on a string wire (`enum-name`), values on a number wire; a flags enum combines them
@@ -425,6 +417,48 @@ export class FormSchema {
     return { kind: "scalar", token, widget, grammarId, hint, typeLabel: kind, ...(example !== undefined ? { example } : {}) };
   }
 }
+
+// ---------------------------------------------------------------- choices
+
+/** The text a choice writes into its field: the member's name, or its value on a number wire. */
+export const choiceText = (choice: Choice): string => (choice.value.kind === "string" ? choice.value.value : choice.value.kind === "number" ? choice.value.text : "");
+
+const integerText = /^-?\d+$/;
+
+/**
+ * The members of a flags enum that a field's text holds: the names it lists ("A, B", as System.Text.Json writes them), or on a number
+ * wire each member whose bits are all set, and the member 0 where none is.
+ */
+export function flagsOf(node: ScalarNode, text: string): ReadonlySet<string> {
+  const value = text.trim();
+  if (node.token !== "number") {
+    return new Set(value.split(",").map((s) => s.trim()).filter((s) => s.length > 0));
+  }
+  if (!integerText.test(value)) {
+    return new Set();
+  }
+  const held = BigInt(value);
+  return new Set((node.choices ?? []).map(choiceText).filter((c) => (BigInt(c) === 0n ? held === 0n : (held & BigInt(c)) === BigInt(c))));
+}
+
+/** The text after a member of a flags enum is switched on or off: on a number wire its bits, so that a member made of others takes them with it. */
+export function withFlag(node: ScalarNode, text: string, member: string, on: boolean): string {
+  if (node.token === "number") {
+    const held = integerText.test(text.trim()) ? BigInt(text.trim()) : 0n;
+    const bits = BigInt(member);
+    return String(!on ? held & ~bits : bits === 0n ? 0n : held | bits);
+  }
+  const names = new Set(flagsOf(node, text));
+  if (on) {
+    names.add(member);
+  } else {
+    names.delete(member);
+  }
+  return [...names].join(", ");
+}
+
+/** Whether a text is edited in a text area: one with several lines, or too long for the width of a field. */
+export const isLongText = (text: string): boolean => text.includes("\n") || text.length > 80;
 
 // ---------------------------------------------------------------- values
 

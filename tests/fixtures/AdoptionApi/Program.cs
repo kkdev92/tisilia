@@ -61,6 +61,7 @@ if (mode != "preserve")
 {
     Select(group.MapPost("/custom-json", (CustomJsonValue value) => TypedResults.Json(value, endpointJson)).WithTisiliaJsonOptions<CustomJsonValue>(endpointJson), "json.custom");
     Select(group.MapPost("/json-field", (JsonFieldBody value) => value), "json.field");
+    Select(group.MapPost("/json-values", (ValuesBody value) => value), "json.values");
 }
 async Task<IResult> Upload(Stream body)
 {
@@ -215,6 +216,16 @@ public sealed record FormObservation(string Value, long Id, decimal Amount, int[
 public sealed record UploadedFile(string Name, byte[] Bytes);
 public sealed record CustomJsonValue(long LargeNumber);
 public sealed record JsonFieldBody(System.Text.Json.JsonElement Item);
+public sealed record ValuesBody(Guid Id, long Count, Access Access, string Note, Dictionary<Guid, long> Counts, Figure Figure)
+{
+    [JsonExtensionData] public Dictionary<string, JsonElement>? More { get; set; }
+}
+[Flags] public enum Access { None = 0, Read = 1, Write = 2, ReadWrite = 3 }
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
+[JsonDerivedType(typeof(Lap), "duration")]
+public abstract record Figure;
+/// <summary>Its tag is the kind of a value of the runtime, whose members it does not have.</summary>
+public sealed record Lap(int Minutes) : Figure;
 public static class JsonSettings
 {
     public static System.Text.Json.JsonSerializerOptions Response { get; } = new(System.Text.Json.JsonSerializerDefaults.Web) { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower };

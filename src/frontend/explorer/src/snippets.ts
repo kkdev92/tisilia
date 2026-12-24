@@ -15,12 +15,14 @@ import {
   isNumberLexeme,
   TisiliaMap,
   writeJson,
+  type Decimal,
   type JsonValue,
   type ContractDocument,
   type ContractFormField,
   type PreparedRequest,
 } from "@kkdev92/tisilia-runtime";
 import type { CredentialShape } from "./auth.js";
+import { ContractTypes, type ValueType } from "./types.js";
 
 // ---------------------------------------------------------------- names (Tisilia.Generator TsNames)
 
@@ -66,7 +68,7 @@ export function propertyKey(name: string): string {
 
 // ---------------------------------------------------------------- TypeScript literals of domain values
 
-const dateHelpers: Readonly<Record<string, readonly [string, (v: never) => string]>> = {
+export const dateHelpers: Readonly<Record<string, readonly [string, (v: never) => string]>> = {
   "date-only": ["parseDateOnly", formatDateOnly as (v: never) => string],
   "time-only": ["parseTimeOnly", formatTimeOnly as (v: never) => string],
   "datetime-utc": ["parseDateTimeUtc", formatDateTimeUtc as (v: never) => string],
@@ -77,7 +79,7 @@ const dateHelpers: Readonly<Record<string, readonly [string, (v: never) => strin
 };
 
 // An application record may have a "kind" discriminator too. A helper must preserve every field.
-function isJsonNode(value: unknown): value is JsonValue {
+export function isJsonNode(value: unknown): value is JsonValue {
   if (value === null || typeof value !== "object" || !Object.hasOwn(value, "kind")) return false;
   const node = value as JsonValue;
   const count = Object.keys(node).length;
@@ -94,7 +96,9 @@ function isJsonNode(value: unknown): value is JsonValue {
   }
 }
 
-function isDateRecord(kind: string, record: Record<string, unknown>): boolean {
+export const isDecimalRecord = (value: object): value is Decimal => isDecimal(value) && Object.keys(value).length === 4;
+
+export function isDateRecord(kind: string, record: Record<string, unknown>): boolean {
   if (!Object.hasOwn(dateHelpers, kind)) return false;
   const count = Object.keys(record).length;
   if (kind === "date-only") {
@@ -105,9 +109,37 @@ function isDateRecord(kind: string, record: Record<string, unknown>): boolean {
     ? count === 3 && typeof record["offsetMinutes"] === "number" : count === 2;
 }
 
+type Write = (value: unknown, indent: string) => string;
+
+/** The items of an array literal, one on each line. */
+function itemsLiteral(items: readonly unknown[], indent: string, write: Write): string {
+  const inner = indent + "  ";
+  return items.length === 0 ? "[]" : "[\n" + items.map((v) => inner + write(v, inner)).join(",\n") + `,\n${indent}]`;
+}
+
+/** A dictionary: the runtime's `TisiliaMap` in a JSON body, a `Map` in a form and for captured extension data. */
+function mapLiteral(map: TisiliaMap<unknown, unknown> | ReadonlyMap<unknown, unknown>, helpers: Set<string>, indent: string, key: Write, value: Write): string {
+  const own = map instanceof TisiliaMap;
+  if (own) {
+    helpers.add("TisiliaMap");
+  }
+  const entries = [...map.entries()];
+  return (own ? "TisiliaMap.of(" : "new Map(") + (entries.length === 0 ? "" : itemsLiteral(entries, indent, (e, inner) => {
+    const [k, v] = e as readonly [unknown, unknown];
+    return `[${key(k, inner)}, ${value(v, inner)}]`;
+  })) + ")";
+}
+
+/** The members of an object literal that have a value. */
+function membersLiteral(record: Readonly<Record<string, unknown>>, indent: string, write: (name: string, value: unknown, indent: string) => string): string {
+  const inner = indent + "  ";
+  const keys = Object.keys(record).filter((k) => record[k] !== undefined);
+  return keys.length === 0 ? "{}" : "{\n" + keys.map((k) => `${inner}${propertyKey(k)}: ${write(k, record[k], inner)}`).join(",\n") + `,\n${indent}}`;
+}
+
 /** A TypeScript expression that builds a public domain value, with the runtime helpers it needs. */
 export function tsLiteral(value: unknown, helpers: Set<string>, indent = ""): string {
-  const inner = indent + "  ";
+  const write: Write = (v, inner) => tsLiteral(v, helpers, inner);
   if (value === null) {
     return "null";
   }
@@ -131,16 +163,15 @@ export function tsLiteral(value: unknown, helpers: Set<string>, indent = ""): st
     helpers.add("decodeBase64");
     return `decodeBase64(${JSON.stringify(encodeBase64(value))}, "")`;
   }
-  if (isDecimal(value) && Object.keys(value).length === 4) {
+  if (isDecimalRecord(value)) {
     helpers.add("decimalFromString");
     return `decimalFromString(${JSON.stringify(formatDecimal(value))})`;
   }
   if (value instanceof TisiliaMap || value instanceof Map) {
-    const entries = [...(value as Map<unknown, unknown>).entries()];
-    return entries.length === 0 ? "new Map()" : "new Map([\n" + entries.map(([k, v]) => `${inner}[${tsLiteral(k, helpers, inner)}, ${tsLiteral(v, helpers, inner)}]`).join(",\n") + `,\n${indent}])`;
+    return mapLiteral(value, helpers, indent, write, write);
   }
   if (Array.isArray(value)) {
-    return value.length === 0 ? "[]" : "[\n" + value.map((v) => inner + tsLiteral(v, helpers, inner)).join(",\n") + `,\n${indent}]`;
+    return itemsLiteral(value, indent, write);
   }
   const record = value as Record<string, unknown>;
   const kind = record["kind"];
@@ -154,8 +185,57 @@ export function tsLiteral(value: unknown, helpers: Set<string>, indent = ""): st
     helpers.add("parseJson");
     return `parseJson(${JSON.stringify(writeJson(value as JsonValue))})`;
   }
-  const keys = Object.keys(record).filter((k) => record[k] !== undefined);
-  return keys.length === 0 ? "{}" : "{\n" + keys.map((k) => `${inner}${propertyKey(k)}: ${tsLiteral(record[k], helpers, inner)}`).join(",\n") + `,\n${indent}}`;
+  return membersLiteral(record, indent, (_, v, inner) => write(v, inner));
+}
+
+/** The builtin scalars that TypeScript tells from any other `bigint` or `string`, and the helper that makes each. */
+const scalarHelpers: Readonly<Record<string, string>> = { "tisilia.int64@0.1": "int64", "tisilia.uint64@0.1": "uint64", "tisilia.guid@0.1": "guid" };
+
+/** What the expressions of a snippet refer to: the runtime helpers and the types of the client, which the snippet imports. */
+interface Imports {
+  readonly contract: ContractTypes;
+  readonly helpers: Set<string>;
+  readonly types: Set<string>;
+}
+
+/**
+ * A TypeScript expression that builds a value of a contract type, as the generated client declares it: an `Int64` or a `Guid` through
+ * its helper, and a module type (Int128, Uri, …), which is a brand in the generated models, cast to that type.
+ */
+function typedLiteral(value: unknown, type: ValueType | undefined, imports: Imports, indent: string): string {
+  const { contract, helpers } = imports;
+  if (value === null || value === undefined || type === undefined) {
+    return tsLiteral(value, helpers, indent);
+  }
+  if ("captured" in type) {
+    return mapLiteral(value as ReadonlyMap<string, unknown>, helpers, indent, (k) => JSON.stringify(k), (v, inner) => typedLiteral(v, type.captured, imports, inner));
+  }
+  const model = contract.get(type.typeId);
+  const shape = model?.shape;
+  switch (shape?.kind) {
+    case "brand":
+      imports.types.add(model!.tsName);
+      return `${typedLiteral(value, shape.base, imports, indent)} as ${model!.tsName}`;
+    case "primitive": {
+      const helper = scalarHelpers[shape.primitiveId];
+      if (helper === undefined) {
+        break;
+      }
+      helpers.add(helper);
+      return `${helper}(${tsLiteral(value, helpers, indent)})`;
+    }
+    case "array":
+      return itemsLiteral(value as readonly unknown[], indent, (v, inner) => typedLiteral(v, shape.element, imports, inner));
+    case "map":
+      return mapLiteral(value as TisiliaMap<unknown, unknown>, helpers, indent, (k, inner) => typedLiteral(k, shape.key, imports, inner), (v, inner) => typedLiteral(v, shape.value, imports, inner));
+    case "object":
+    case "union": {
+      const record = value as Record<string, unknown>;
+      const object = contract.objectOf(type, record);
+      return membersLiteral(record, indent, (name, v, inner) => typedLiteral(v, object === undefined ? undefined : contract.member(object, name), imports, inner));
+    }
+  }
+  return tsLiteral(value, helpers, indent);
 }
 
 // ---------------------------------------------------------------- snippets
@@ -205,7 +285,8 @@ function credentialPlaceholders(credentials: readonly CredentialShape[]): { read
 const quoteShell = (s: string): string => "'" + s.replace(/'/g, "'\\''") + "'";
 
 export function curlSnippet(prepared: PreparedRequest, options: SnippetOptions): string {
-  const lines = [`curl -X ${prepared.method} ${quoteShell(prepared.url.href)}`];
+  // `-X HEAD` changes only the word that is sent, and curl then waits for the body that the answer to a HEAD request never has
+  const lines = [`curl ${prepared.method === "HEAD" ? "--head" : `-X ${prepared.method}`} ${quoteShell(prepared.url.href)}`];
   for (const [name, value] of prepared.headers) {
     lines.push(`  -H ${quoteShell(`${name}: ${options.reveal || knownSafeHeaders.has(name) ? value : hidden}`)}`);
   }
@@ -239,37 +320,34 @@ export function fetchSnippet(prepared: PreparedRequest, options: SnippetOptions)
   return lines.join("\n");
 }
 
-/**
- * Form values carry CLR scalar types even when their JavaScript primitives have no runtime brand. A module type (Int128, Uri, …) is a
- * brand in the generated models, so its literal is cast to that type, which `types` collects for the import.
- */
-function formLiteral(fields: readonly ContractFormField[], value: unknown, helpers: Set<string>, document: ContractDocument, indent: string, types: Set<string>): string {
-  const body = value as Record<string, unknown>;
-  const inner = indent + "  ";
-  const lines: string[] = [];
-  for (const field of fields) {
-    if (!Object.hasOwn(body, field.name)) { continue; }
-    const value = body[field.name];
-    if (value === undefined) { continue; }
-    // a scalar of the field's type: branded integers and Guids through their helpers, module types cast to their brands
-    const scalarLiteral = (typeId: string | undefined, item: unknown, padding: string): string => {
-      const model = document.types.find(t => t.id === typeId);
-      const shape = model?.shape;
-      if (model !== undefined && shape?.kind === "brand") { types.add(model.tsName); return `${tsLiteral(item, helpers, padding)} as ${model.tsName}`; }
-      const helper = shape?.kind === "primitive" ? ({ "tisilia.int64@0.1": "int64", "tisilia.uint64@0.1": "uint64", "tisilia.guid@0.1": "guid" } as Readonly<Record<string, string>>)[shape.primitiveId] : undefined;
-      if (helper !== undefined) { helpers.add(helper); return `${helper}(${tsLiteral(item, helpers, padding)})`; }
-      return tsLiteral(item, helpers, padding);
-    };
-    const itemLiteral = (item: unknown, padding: string): string =>
-      field.kind === "object" ? formLiteral(field.fields ?? [], item, helpers, document, padding, types) : scalarLiteral(field.use?.typeId, item, padding);
-    const literal = field.kind === "map"
-      ? "new Map([\n" + [...(value as ReadonlyMap<unknown, unknown>)].map(([k, v]) => `${inner}  [${scalarLiteral(field.keyUse?.typeId, k, inner + "  ")}, ${scalarLiteral(field.use?.typeId, v, inner + "  ")}]`).join(",\n") + `,\n${inner}])`
-      : field.repeated && (value as readonly unknown[]).length === 0 ? "[]" : field.repeated
-      ? "[\n" + (value as readonly unknown[]).map(item => inner + "  " + itemLiteral(item, inner + "  ")).join(",\n") + `,\n${inner}]`
-      : itemLiteral(value, inner);
-    lines.push(`${inner}${propertyKey(field.name)}: ${literal}`);
-  }
-  return lines.length === 0 ? "{}" : "{\n" + lines.join(",\n") + `,\n${indent}}`;
+/** The value of a form: the contract has the type of each field, and none for the form. */
+function formLiteral(fields: readonly ContractFormField[], value: unknown, imports: Imports, indent: string): string {
+  const write = (field: ContractFormField, item: unknown, inner: string): string =>
+    field.kind === "object" ? formLiteral(field.fields ?? [], item, imports, inner) : typedLiteral(item, field.use, imports, inner);
+  return membersLiteral(value as Record<string, unknown>, indent, (name, v, inner) => {
+    const field = fields.find((f) => f.name === name);
+    if (field === undefined) {
+      return tsLiteral(v, imports.helpers, inner);
+    }
+    if (field.kind === "map") {
+      return mapLiteral(v as ReadonlyMap<unknown, unknown>, imports.helpers, inner, (k, at) => typedLiteral(k, field.keyUse, imports, at), (item, at) => typedLiteral(item, field.use, imports, at));
+    }
+    return field.repeated ? itemsLiteral(v as readonly unknown[], inner, (item, at) => write(field, item, at)) : write(field, v, inner);
+  });
+}
+
+/** The arguments of a call: the parameters by name, and the body. */
+function argumentsLiteral(args: Record<string, unknown>, document: ContractDocument, operationId: string, imports: Imports): string {
+  const op = document.operations.find((o) => o.id === operationId);
+  const body = op?.requestBody;
+  return membersLiteral(args, "", (name, v, inner) => {
+    const parameter = op?.parameters.find((p) => p.name === name);
+    if (parameter !== undefined) {
+      // a repeated parameter holds an array of values of its type
+      return Array.isArray(v) ? itemsLiteral(v, inner, (item, at) => typedLiteral(item, parameter.use, imports, at)) : typedLiteral(v, parameter.use, imports, inner);
+    }
+    return body?.kind === "form" ? formLiteral(body.fields, v, imports, inner) : typedLiteral(v, body !== undefined && "use" in body ? body.use : undefined, imports, inner);
+  });
 }
 
 /** The call through the generated client (typed mode): the same arguments the Explorer built, as TypeScript. */
@@ -283,10 +361,9 @@ export function clientSnippet(options: SnippetOptions): string {
   if (options.args === undefined) {
     args = "{ /* raw mode: the generated client sends what its encoder writes, not edited text */ }";
   } else if (options.reveal) {
-    const body = options.document?.operations.find(op => op.id === options.operationId)?.requestBody;
-    args = body?.kind === "form" && options.args["body"] !== undefined
-      ? "{\n" + Object.keys(options.args).filter(k => options.args![k] !== undefined).map(k => `  ${propertyKey(k)}: ${k === "body" ? formLiteral(body.fields, options.args![k], helpers, options.document!, "  ", types) : tsLiteral(options.args![k], helpers, "  ")}`).join(",\n") + "\n}"
-      : tsLiteral(options.args, helpers);
+    args = options.document === undefined
+      ? tsLiteral(options.args, helpers)
+      : argumentsLiteral(options.args, options.document, options.operationId, { contract: new ContractTypes(options.document), helpers, types });
   } else {
     const keys = Object.keys(options.args).filter((k) => options.args![k] !== undefined);
     args = keys.length === 0 ? "{}" : "{ " + keys.map((k) => `${propertyKey(k)}: …`).join(", ") + " }";

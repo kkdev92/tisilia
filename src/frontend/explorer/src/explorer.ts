@@ -4,15 +4,7 @@
 import {
   createContractRegistry,
   executeWithRaw,
-  formatDateOnly,
-  formatDateTimeLocalWire,
-  formatDateTimeOffset,
-  formatDateTimeUnspecified,
-  formatDateTimeUtc,
   formatDecimal,
-  formatDuration,
-  formatTimeOnly,
-  isDecimal,
   parseJson,
   prepareRequest,
   TisiliaMap,
@@ -25,6 +17,7 @@ import {
   type ContractDocument,
   type ContractOperation,
   type ContractFormField,
+  type ContractTypeUse,
   type CodecContext,
   type ContractRegistry,
   type JsonValue,
@@ -35,6 +28,8 @@ import {
 } from "@kkdev92/tisilia-runtime";
 import { credentialHeaders, type Credential } from "./auth.js";
 import { t, type FieldErrorInfo } from "./i18n.js";
+import { dateHelpers, isDateRecord, isDecimalRecord, isJsonNode } from "./snippets.js";
+import { ContractTypes, type ValueType } from "./types.js";
 
 export { shortError } from "./i18n.js";
 
@@ -550,25 +545,45 @@ export interface DisplayNode {
 const maxDepth = 24;
 const maxChildren = 500;
 
+export interface DisplayOptions {
+  /** The view of the body as written (JSON, or XML for an XML case), which a list too long to show here points to. */
+  readonly wire?: "JSON" | "XML";
+  /** The contract and the type of the value in it: a record of the application is then one whatever its members look like. */
+  readonly document?: ContractDocument;
+  readonly use?: ContractTypeUse | undefined;
+}
+
+/** What one display tree shares: where each value was shown first, the view a long list points to, and the types of the contract. */
+interface Display {
+  readonly seen: Map<object, string>;
+  readonly wire: string;
+  readonly types: ContractTypes | undefined;
+}
+
 /** Up to `maxChildren` children; past that, one marker saying how many were left out (the body's JSON or XML view shows every item). */
-function childrenOf(entries: Iterable<readonly [string, unknown]>, total: number, depth: number, seen: Map<object, string>, path: string, wire: string): DisplayNode[] {
+function childrenOf(entries: Iterable<readonly [string, unknown, ValueType | undefined]>, total: number, depth: number, path: string, display: Display): DisplayNode[] {
   const children: DisplayNode[] = [];
-  for (const [key, value] of entries) {
+  for (const [key, value, type] of entries) {
     if (children.length >= maxChildren) {
-      children.push({ label: "…", kind: "truncated", text: t().truncated(total - maxChildren, wire) });
+      children.push({ label: "…", kind: "truncated", text: t().truncated(total - maxChildren, display.wire) });
       break;
     }
-    children.push(describeValue(value, key, depth + 1, seen, path + "/" + key.replaceAll("~", "~0").replaceAll("/", "~1"), wire));
+    children.push(describe(value, key, type, depth + 1, path + "/" + key.replaceAll("~", "~0").replaceAll("/", "~1"), display));
   }
   return children;
 }
 
 /**
  * A display tree of a decoded public value; BigInt/Decimal/dates keep their exact text. A value reached again — a shared or cyclic value
- * of a ReferenceHandler.Preserve response — is shown once and then as a reference to where it was (`#/children/0`). `wire` names the
- * view of the body as written (JSON, or XML for an XML case), which a list too long to show here points to.
+ * of a ReferenceHandler.Preserve response — is shown once and then as a reference to where it was (`#/children/0`).
  */
-export function describeValue(value: unknown, label = "", depth = 0, seen = new Map<object, string>(), path = "#", wire = "JSON"): DisplayNode {
+export function describeValue(value: unknown, label = "", options: DisplayOptions = {}): DisplayNode {
+  const types = options.document === undefined ? undefined : new ContractTypes(options.document);
+  return describe(value, label, options.use, 0, "#", { seen: new Map(), wire: options.wire ?? "JSON", types });
+}
+
+function describe(value: unknown, label: string, type: ValueType | undefined, depth: number, path: string, display: Display): DisplayNode {
+  const { seen, types } = display;
   if (depth > maxDepth) {
     return { label, kind: "truncated", text: "…" };
   }
@@ -595,63 +610,47 @@ export function describeValue(value: unknown, label = "", depth = 0, seen = new 
   if (value instanceof Uint8Array) {
     return { label, kind: "bytes", text: encodeBase64(value) };
   }
-  if (isDecimal(value)) {
-    return { label, kind: "decimal", text: formatDecimal(value) };
-  }
   const first = seen.get(value);
   if (first !== undefined) {
     return { label, kind: "reference", text: t().sameValue(first) };
   }
+  const captured = type !== undefined && "captured" in type ? type.captured : undefined;
+  const use = type !== undefined && "typeId" in type ? type : undefined;
+  const shape = types?.shapeOf(use?.typeId);
   if (value instanceof TisiliaMap) {
     const map = value;
+    const item = shape?.kind === "map" ? shape.value : undefined;
     seen.set(value, path);
-    return { label, kind: "map", children: childrenOf((function* () { for (const [k, v] of map.entries()) yield [describeValue(k).text ?? "?", v] as const; })(), map.size, depth, seen, path, wire) };
+    return { label, kind: "map", children: childrenOf((function* () { for (const [k, v] of map.entries()) yield [describeValue(k).text ?? "?", v, item] as const; })(), map.size, depth, path, display) };
   }
   if (value instanceof Map) {
     const map = value;
     seen.set(value, path);
-    return { label, kind: "map", children: childrenOf((function* () { for (const [k, v] of map) yield [String(k), v] as const; })(), map.size, depth, seen, path, wire) };
+    return { label, kind: "map", children: childrenOf((function* () { for (const [k, v] of map) yield [String(k), v, captured] as const; })(), map.size, depth, path, display) };
   }
   if (Array.isArray(value)) {
     const items = value;
+    const item = shape?.kind === "array" ? shape.element : undefined;
     seen.set(value, path);
-    return { label, kind: "array", children: childrenOf((function* () { for (let i = 0; i < items.length; i++) yield [String(i), items[i]] as const; })(), items.length, depth, seen, path, wire) };
+    return { label, kind: "array", children: childrenOf((function* () { for (let i = 0; i < items.length; i++) yield [String(i), items[i], item] as const; })(), items.length, depth, path, display) };
   }
   const record = value as Record<string, unknown>;
-  const kind = record["kind"];
-  if (typeof kind === "string") {
-    switch (kind) {
-      case "date-only":
-        return { label, kind, text: formatDateOnly(value as never) };
-      case "time-only":
-        return { label, kind, text: formatTimeOnly(value as never) };
-      case "datetime-utc":
-        return { label, kind, text: formatDateTimeUtc(value as never) };
-      case "datetime-unspecified":
-        return { label, kind, text: formatDateTimeUnspecified(value as never) };
-      case "datetime-local-wire":
-        return { label, kind, text: formatDateTimeLocalWire(value as never) };
-      case "datetime-offset":
-        return { label, kind, text: formatDateTimeOffset(value as never) };
-      case "duration":
-        return { label, kind, text: formatDuration(value as never) };
-      case "null":
-      case "boolean":
-      case "string":
-      case "number":
-      case "array":
-      case "object":
-        if ("entries" in record || "items" in record || "value" in record || "text" in record || kind === "null") {
-          return { label, kind: "json-value", text: writeJson(value as JsonValue) };
-        }
-        break;
-      default:
-        break;
+  const object = use === undefined ? undefined : types?.objectOf(use, record);
+  if (object === undefined) {
+    const kind = record["kind"];
+    if (isDecimalRecord(value)) {
+      return { label, kind: "decimal", text: formatDecimal(value) };
+    }
+    if (typeof kind === "string" && isDateRecord(kind, record)) {
+      return { label, kind, text: dateHelpers[kind]![1](value as never) };
+    }
+    if (isJsonNode(value)) {
+      return { label, kind: "json-value", text: writeJson(value) };
     }
   }
-  const members = Object.entries(record);
+  const members = Object.entries(record).map(([name, v]) => [name, v, object === undefined ? undefined : types?.member(object, name)] as const);
   seen.set(value, path);
-  return { label, kind: "object", children: childrenOf(members, members.length, depth, seen, path, wire) };
+  return { label, kind: "object", children: childrenOf(members, members.length, depth, path, display) };
 }
 
 // ---------------------------------------------------------------- redaction
