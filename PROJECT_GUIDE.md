@@ -116,6 +116,7 @@ contracts; the runtime tests run corpora).
 | `scripts/install-check.ps1` | The packed packages in fresh projects: a new ASP.NET Core application exported, validated and called through a client generated from it |
 | `tests/Tisilia.CultureOracle` | A host with ICU culture data, which `MvcFormCultureTests` starts: the test process has the invariant culture only, and MVC reads form values with the request culture |
 | `tests/Tisilia.InferenceFixture` | Endpoints compiled with the source generator as their analyzer, as the package applies it, which `ResponseInferenceTests` export and call; `ResponseInferenceGeneratorTests` drive the generator itself |
+| `tests/Tisilia.ValidationFixture` | An application whose arguments ASP.NET Core validates, which `ValidationAnswerTests` start and call; a project of its own, because `AddValidation()` runs a source generator over every endpoint of its project |
 | `tests/oracle` | Programs that show what .NET does; not part of any build |
 | `tests/*-sources.txt` | The pages and source files behind the rules for binding, forms, events, dates and endpoint JSON settings. `scripts/verify-adoption-sources.ps1 -Sources <list> -Output <folder>` downloads those of one list and records the HTTP status and the hash of each |
 

@@ -38,12 +38,14 @@ differences with `tisilia diff`, and generate the clients again.
 - A parameter declares `= default` for a struct: the contract names the value and not null.
 - An endpoint names the media types of its form, or a minimal API's form needs no field: the client may send it as another
   media type.
+- An assembly has `[ApiController]`. The contract described its controllers as those without the attribute.
 
 The contract of a controller action with a `string` parameter names a policy for white space alone that is new in this version.
 The tools of earlier versions refuse such a contract (SV01): update the CLI, the NuGet packages and the npm packages together.
 
-Export refuses three things it accepted: an endpoint that takes no media type its form can have (SV29), a member of a query model
-whose `DateTime` wire is declared `Local` (SV30), and the converters named above.
+Export refuses five things it accepted: an endpoint that takes no media type its form can have (SV29), a member of a query model
+whose `DateTime` wire is declared `Local` (SV30), two query parameters whose names differ only in case, which read one value
+(SV30), an operation id on two endpoints of which one is excluded from the description (SV02), and the converters named above.
 
 The code that an earlier version generated for a portable project keeps working. To get the fixes below, run
 `tisilia codec generate` again, and export again: a definition over a builtin scalar has a type and a codec of its own in the
@@ -57,6 +59,12 @@ definition has one direction. Generation refuses projects that it accepted (SV40
 - A request reads one of several tokens in a member that the response program does not have.
 - The id of a model begins with `std.`, or two ids become one name in the generated files.
 
+### Added
+
+- `doctor` lists the operations that ASP.NET Core answers with a 400 of its own when a validation rule refuses an argument, and
+  whose responses do not have that answer (`validationGaps`), with the way to declare it. It is no blocker. The client reads
+  such an answer as `unexpected-response`.
+
 ### Changed
 
 - An empty string in the query string or a header reaches a minimal API, which takes it as a value. Until now the client refused
@@ -65,6 +73,9 @@ definition has one direction. Generation refuses projects that it accepted (SV40
   longer because its type is not nullable: a `string Sort = "name"` may be left out. The defaults of a record's parameters are in
   the contract.
 - Export warns about a member that `TisiliaOptions.DateTimes` declares and its type does not have (SV01).
+- Export and `doctor` say why an operation cannot be exported, and what to do, where they named no reason or another one: an
+  endpoint for both GET and HEAD, an action without an HTTP method, an id on two endpoints, an endpoint excluded from the
+  description, a controller that the application does not map, and two parameters that read one value.
 - `generate`, `check` and `conformance` are faster with a large contract. The time they took grew with the square of its size.
 
 ### Fixed
@@ -99,6 +110,12 @@ definition has one direction. Generation refuses projects that it accepted (SV40
 - A wire declared with `TisiliaOptions.DateTimes` had no effect on the members of a query model or an `[AsParameters]` type.
 - Export ended with an exception for a controller action whose route has a value that no parameter takes. It reports the value
   (SV30) with the declaration that it needs.
+- Export refused an endpoint with an operation id of its own in a route group that has one, and an action that gets its id from
+  `MapControllers().WithTisiliaOperation(…)`.
+- `[ApiController]` on an assembly had no effect on the contract.
+- The XML comments of a generic method, and those of a member of a generic type such as `CrudController<T>` that takes the type
+  parameter, were missing in the contract.
+- `doctor` wrote `[local-path]` for a route such as `/users/{id}`.
 - The Explorer left the place of a response empty when a record in it has a `kind` such as `duration` or `number`. It took the
   record for a value of the runtime.
 - The client code that the Explorer shows for a call did not compile with a `Guid`, a `long` or a dictionary in its arguments.

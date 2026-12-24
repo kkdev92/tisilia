@@ -406,7 +406,7 @@ for forms, XML, event streams and file names is in the bundle only when one of t
 | `Guid` | `Guid` (`guid("…")`) |
 | `DateOnly`, `TimeOnly`, `DateTimeOffset`, `TimeSpan` | `DateOnly`, `TimeOnly`, `DateTimeOffset`, `Duration` (`parseDateOnly("2026-10-02")`, `formatDateOnly(…)` and the like; `dateTimeOffsetFromDate(new Date())` / `dateTimeOffsetToDate(…)` convert to and from a JS `Date`, which holds milliseconds) |
 | `DateTime` | tagged UTC / Local wire / Unspecified, 100 ns ticks; no declaration required |
-| `string`, `bool`, enums, records, classes, arrays, lists, dictionaries | `string`, `boolean`, `number` + a const object of members (or the names, below), interfaces, readonly arrays, `TisiliaMap` |
+| `string`, `bool`, enums, records, classes, arrays, lists, dictionaries | `string`, `boolean`, `number` + a const object of members (or the names, below), interfaces, readonly arrays, `TisiliaMap` (`TisiliaMap.of([["key", value]])`; `get`, `has` and `entries()` as a `Map` has them) |
 
 The other .NET types Tisilia supports — `Int128`, `BigInteger`, `Uri`, `IPAddress` and more — are in
 [Additional codecs](additional-codecs.md).
@@ -417,7 +417,10 @@ response members are `T | null` unless the profile enforces annotations:
 `AddJsonOptions`). A handler's own return value follows its annotation: `Item? (…) => …` and methods returning
 `Item?` give `Item | null` (minimal APIs write the JSON `null`), controllers write a null value as 204 (a `no-content` case),
 and code without annotations (`#nullable disable`) counts as nullable. A lambda whose return type is inferred carries no
-annotation at all, so its value counts as not null — declare the return type when it can return null.
+annotation at all, so its value counts as not null — declare the return type when it can return null. A result of a minimal
+API writes no body for a null value (`TypedResults.Ok<Item?>(null)`, and `Created`, `NotFound` and `Json` in the same way): the
+contract has no response without a body for it, and the client reads one as `unexpected-response` with the reason
+`undeclared-media`. Return the value itself, or a result that has none, such as `TypedResults.NotFound()`.
 
 **null in collections.** The items of a collection and the values of a dictionary may be null whatever their annotation says,
 because System.Text.Json has no option that refuses a null there: `List<string>` is `readonly (string | null)[]`. An
@@ -780,6 +783,18 @@ builder.Services.AddControllers(o =>
 Every operation under the declaration has those cases: the generated client reads such a response as a `kind: "response"`
 result whose `data` is the ProblemDetails, instead of `unexpected-response`, and a `ProblemHttpResult` a handler returns
 is described by them.
+
+**Validation.** Where ASP.NET Core validates the arguments, it answers one that breaks a rule such as `[Range(1, 100)]` with a
+400 of its own, before the handler runs. The types of the client do not hold the rules, so a call can get this answer. Declare
+it like the failures above:
+
+- a controller with `[ApiController]`: `[ProducesResponseType<ValidationProblemDetails>(400)]` on the action or the controller,
+  or the filter with `typeof(ValidationProblemDetails)`;
+- a minimal API with `AddValidation()`: `ProducesValidationProblem()` on the endpoint or its group, and
+  `builder.Services.AddProblemDetails()`. Without this service ASP.NET Core writes the answer as `application/json`, and
+  `ProducesValidationProblem()` declares `application/problem+json`.
+
+`tisilia doctor` lists the operations that lack it (`validationGaps`).
 
 A path the generator cannot read leaves the operation undescribed, and SV34 names it with its place
 (`Endpoints/Todos.cs(14,9)`): a result held in a variable or returned by a method of the application, a value passed as
@@ -1259,11 +1274,13 @@ converter (``Converter`1[T]``) with every type its closed forms serialize. The p
 conformance runs need are listed once per converter (`conformanceGaps`), with the delegates they lack: `Project`, which
 projects the values the server reads, `Construct`, which builds the values it writes, and, when the registration names
 oracle exports, `Oracle`, which compares two values built by `Construct`. Export and the generated client do not need
-these delegates, so this is no blocker and does not change the exit code. The
+these delegates, so this is no blocker and does not change the exit code. Nor is an operation whose arguments ASP.NET Core
+validates and whose responses do not have [the 400 it answers then](#failures-every-operation-shares): these are listed once
+for controllers and once for minimal APIs (`validationGaps`), with the way to declare it. The
 report is written to `--output` (next to the project without it); with `--format json` and `--output`, stdout carries a
 summary of it rather than the same JSON again — the counts, how many operations have each readiness, how many causes
-and operations each reason has, and how many types and operations each unbound converter and each conformance gap has
-(`tisilia.doctor-summary`). Exit 0 means
+and operations each reason has, how many types and operations each unbound converter and each conformance gap has, and how
+many operations each validation gap has (`tisilia.doctor-summary`). Exit 0 means
 metadata is supported, 3 means blockers, and 6 means startup/metadata analysis is incomplete. HTTP remains unobserved. The command
 executes application startup (and, with `--allow-execute-binders`, the declared binding code), so run it with isolated settings;
 the flags are not a sandbox. Strict export writes no partial contract.
@@ -1295,7 +1312,7 @@ header of [the contract guard](#the-contract-guard).
 | `compiled files next to the generated ones` (`conformance`, TIS1507) | a bundler loads them in place of the generated TypeScript: delete them, or compile the whole output there ([details](conformance.md#a-client-the-bundler-compiles)) |
 | `… were compiled from the previous output, and generation changed or removed the .ts next to them` (`generate`, TIS1507) | compile the output again, run `conformance` again when evidence qualifies it, and delete the `.js` of a file generation removed |
 | a browser call returns `transport-failure`, `reason: "network"`, "Failed to fetch (the cause is not exposed to scripts …)", although the API is up | browsers do not tell scripts why a fetch failed; their developer console does. Usually CORS (section 5) or a redirect, which the client never follows: cookie authentication still sends unauthenticated calls of minimal API handlers returning `IResult` (`Results.Ok(…)`), `string` or `void` to its login page (302) — call `.DisableCookieRedirect()` on them or their group to get 401/403. Node's fetch names it: `reason: "redirect"` |
-| a controller call returns `unexpected-response` with status 400 | `[ApiController]` model validation answers 400 with a `ValidationProblemDetails` the action does not declare (responses the pipeline writes before the action runs are not part of its cases); declare `[ProducesResponseType<ValidationProblemDetails>(400)]` to get a typed case |
+| a call returns `unexpected-response` with status 400 | ASP.NET Core refused an argument before the handler ran, and the operation does not declare that answer: `doctor` lists such operations, and [Failures every operation shares](#failures-every-operation-shares) says how to declare it |
 | a call returns `transport-failure`, `reason: "request-encoding"`, with `undefined-not-allowed` | a request object has a present member whose value is `undefined`; omit the member, or send null only when its type and the application allow it. Enable `exactOptionalPropertyTypes` with `strict` to catch this during type checking (sections 4 and 6) |
 
 ## Trying a build from source

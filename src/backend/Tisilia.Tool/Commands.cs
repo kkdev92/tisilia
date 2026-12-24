@@ -382,6 +382,12 @@ public static partial class Commands
             stdout.WriteLine($"conformance delegates missing for {gap["converter"]} ({missing}): {types.Count} type(s) in {gap["operationIds"]!.AsArray().Count} operation(s): {string.Join(", ", types)}; Fix: {gap["fix"]}");
         }
 
+        foreach (var gap in report["validationGaps"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>() ?? [])
+        {
+            var ids = gap["operationIds"]!.AsArray().Select(id => id!.GetValue<string>()).ToList();
+            stdout.WriteLine($"validation answer missing in {gap["api"]}: {ids.Count} operation(s) answer 400 when a validation rule refuses an argument, and their responses do not have it: {string.Join(", ", ids)}; Fix: {gap["fix"]}");
+        }
+
         foreach (var cause in report["causes"]!.AsArray())
         {
             var ids = string.Join(", ", cause!["operationIds"]!.AsArray().Select(id => id!.GetValue<string>()));
@@ -405,8 +411,8 @@ public static partial class Commands
 
     /// <summary>
     /// A doctor report in brief (<c>tisilia.doctor-summary</c>): the counts and the exit code, how many operations have each readiness,
-    /// for each reason how many causes and operations it has, most operations first, and for each converter without a binding how
-    /// many types and operations it has, in the report's order.
+    /// for each reason how many causes and operations it has, most operations first, and for each converter without a binding, conformance
+    /// gap and validation gap how many types and operations it has, in the report's order.
     /// </summary>
     public static System.Text.Json.Nodes.JsonObject DoctorSummary(System.Text.Json.Nodes.JsonObject report, string output)
     {
@@ -452,6 +458,12 @@ public static partial class Commands
             });
         }
 
+        var validation = new System.Text.Json.Nodes.JsonArray();
+        foreach (var gap in report["validationGaps"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>() ?? [])
+        {
+            validation.Add(new System.Text.Json.Nodes.JsonObject { ["api"] = gap["api"]?.DeepClone(), ["operations"] = gap["operationIds"]?.AsArray().Count ?? 0 });
+        }
+
         return new System.Text.Json.Nodes.JsonObject
         {
             ["format"] = "tisilia.doctor-summary",
@@ -467,6 +479,7 @@ public static partial class Commands
             ["causes"] = causes,
             ["unboundConverters"] = converters,
             ["conformanceGaps"] = gaps,
+            ["validationGaps"] = validation,
             ["exitCode"] = report["exitCode"]?.DeepClone(),
         };
     }
@@ -488,6 +501,7 @@ public static partial class Commands
             causes = new[] { new { reasonCode = "startup-unavailable", message = reason, fix = "inspect startup privately using isolated settings; application exception text is withheld", operationIds = Array.Empty<string>(), paths = Array.Empty<string>() } },
             unboundConverters = Array.Empty<object>(),
             conformanceGaps = Array.Empty<object>(),
+            validationGaps = Array.Empty<object>(),
             executionScope = "application-startup-and-metadata; no handler probing; allow flag is not a sandbox",
             exitCode = ExitCodes.ExternalProcessFailed,
         };

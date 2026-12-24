@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Tisilia.Generator.Building;
@@ -29,6 +31,13 @@ public sealed record DoctorUnboundConverter(string Converter, bool Factory, IRea
 /// </summary>
 public sealed record DoctorConformanceGap(string Converter, IReadOnlyList<string> Missing, IReadOnlyList<string> Types, IReadOnlyList<string> OperationIds, string Fix);
 
+/// <summary>
+/// The operations that ASP.NET Core answers in place of the handler when an argument breaks a validation rule, with status 400 and the
+/// validation problem details, and whose responses do not have that answer: the client reads it as <c>unexpected-response</c>. One entry
+/// for controllers (<c>[ApiController]</c>) and one for minimal APIs (<c>AddValidation</c>), which declare it in different ways.
+/// </summary>
+public sealed record DoctorValidationGap(string Api, IReadOnlyList<string> OperationIds, string Fix);
+
 public sealed record DoctorReport(bool AnalysisComplete, int SelectedCount, int AnalyzedCount, int UnanalyzedCount,
     IReadOnlyList<DoctorOperation> Operations, IReadOnlyList<DoctorCause> Causes)
 {
@@ -36,6 +45,8 @@ public sealed record DoctorReport(bool AnalysisComplete, int SelectedCount, int 
     public IReadOnlyList<DoctorUnboundConverter> UnboundConverters { get; init; } = [];
     /// <summary>The paired registrations without the delegates conformance runs need, once per converter and missing delegates.</summary>
     public IReadOnlyList<DoctorConformanceGap> ConformanceGaps { get; init; } = [];
+    /// <summary>The operations whose responses do not have what ASP.NET Core answers to an argument that breaks a validation rule.</summary>
+    public IReadOnlyList<DoctorValidationGap> ValidationGaps { get; init; } = [];
     public string Format => "tisilia.doctor-report";
     public string Version => TisiliaJson.DraftVersion;
     public string Overall => !AnalysisComplete ? "analysis-incomplete" : !ExportSucceeds || Operations.Any(o => o.Readiness != "supported") || BindingProbes.Any(p => p.Status != "matches") ? "blockers" : "supported";
@@ -90,11 +101,14 @@ public sealed partial class TisiliaContractExporter
             RouteEndpoint[] endpoints;
             try { endpoints = services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>().Where(e => e.Metadata.GetMetadata<TisiliaOperationAttribute>() is not null).ToArray(); }
             catch (Exception) { return new DoctorReport(false, 0, 0, 0, [], [new DoctorCause("metadata-unavailable", "Endpoint metadata could not be enumerated; the selected set is unknown", "inspect application startup privately", [], [])]) { ExportSucceeds = false }; }
+            var routes = endpoints.Select(SelectedEndpoints.Route).ToHashSet(StringComparer.Ordinal);
+            Diagnostic SafeDiagnostic(Diagnostic d) => d with { File = null, Message = Scrub(d.Message, routes), Fix = d.Fix is null ? null : Scrub(d.Fix, routes) };
             var groups = endpoints.GroupBy(e => e.Metadata.GetMetadata<TisiliaOperationAttribute>()!.OperationId, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal).ToArray();
             var complete = true;
             var analyzed = 0;
             var unbound = new List<(string OperationId, Type Converter, Type ClrType)>();
             var paired = new List<(string OperationId, Bindings.PairedCodecRegistration Registration, Type ClrType)>();
+            var validated = new List<(string OperationId, bool Controller)>();
             try { _ = services.GetRequiredService<IApiDescriptionGroupCollectionProvider>().ApiDescriptionGroups; }
             catch (Exception)
             {
@@ -111,7 +125,7 @@ public sealed partial class TisiliaContractExporter
             {
                 try
                 {
-                    var result = ExportCore(new HashSet<string>([group.Key], StringComparer.Ordinal));
+                    var result = ExportCore(new HashSet<string>([group.Key], StringComparer.Ordinal), diagnose: true);
                     complete &= !result.Incomplete;
                     if (!result.Incomplete) { analyzed++; }
                     var readiness = result.Incomplete ? "analysis-incomplete" : !result.Diagnostics.HasErrors ? "supported"
@@ -120,6 +134,7 @@ public sealed partial class TisiliaContractExporter
                     operations.Add(Identity(group, readiness, result.Diagnostics.Items.Select(SafeDiagnostic).ToArray()));
                     unbound.AddRange(result.Unbound.Select(u => (group.Key, u.Converter, u.ClrType)));
                     paired.AddRange(result.PairedBound.Select(p => (group.Key, p.Registration, p.ClrType)));
+                    if (result.UndeclaredValidation) { validated.Add((group.Key, group.First().Metadata.GetMetadata<ControllerActionDescriptor>() is not null)); }
                 }
                 catch (Exception)
                 {
@@ -157,6 +172,8 @@ public sealed partial class TisiliaContractExporter
                 ExportSucceeds = export is { Diagnostics.HasErrors: false },
                 UnboundConverters = unboundConverters,
                 ConformanceGaps = conformanceGaps,
+                ValidationGaps = [.. validated.GroupBy(v => v.Controller).OrderByDescending(g => g.Key)
+                    .Select(g => new DoctorValidationGap(g.Key ? "controllers" : "minimal APIs", g.Select(v => v.OperationId).ToArray(), ValidationFix(g.Key)))],
                 DateTimeDefault = options.Value.DateTimes.Default?.ToString(),
                 DateTimeMembers = options.Value.DateTimes.DescribeMembers(),
                 DateTimeServerTimeZone = serverTimeZone?.Id,
@@ -188,6 +205,11 @@ public sealed partial class TisiliaContractExporter
         return missing;
     }
 
+    // without a problem details service, a minimal API answers with application/json, which ProducesValidationProblem does not declare
+    private string ValidationFix(bool controllers) => controllers
+        ? "declare it with [ProducesResponseType<ValidationProblemDetails>(400)] on each action or its controller, or once for every controller: MvcOptions.Filters.Add(new ProducesResponseTypeAttribute(typeof(ValidationProblemDetails), 400))"
+        : "declare it with ProducesValidationProblem() on each endpoint or its group" + (services.GetService<IProblemDetailsService>() is null ? ", and call services.AddProblemDetails(), which gives the answer the media type that this declares" : "");
+
     // what binds every type a converter serializes: a factory's registration (or, once one is registered, its callback) or each type's
     private string UnboundFix(Type converter) => !typeof(JsonConverterFactory).IsAssignableFrom(converter)
         ? converter.IsGenericTypeDefinition
@@ -197,12 +219,12 @@ public sealed partial class TisiliaContractExporter
             ? $"return each type's registration from the callback given to TisiliaOptions.Codecs.AddPairedFactory for {converter.Name}"
             : $"register the factory once with TisiliaOptions.Codecs.AddPairedFactory(typeof({converter.Name}), type => /* the closed type's PairedCodecRegistration */)";
 
-    private static Diagnostic SafeDiagnostic(Diagnostic d) => d with { File = null, Message = Scrub(d.Message), Fix = d.Fix is null ? null : Scrub(d.Fix) };
-    private static string Scrub(string value)
+    /// <summary>A text without local paths, URLs and secrets. A route of the application may begin like a local path (/users/{id}), and stays.</summary>
+    private static string Scrub(string value, HashSet<string> routes)
     {
         var text = Regex.Replace(value, @"(?i)(?:[a-z]:[\\/]|\\\\)[^\s'\""<>]+", "[local-path]");
         text = Regex.Replace(text, @"(?i)(?:https?://)[^\s'\""<>]+", "[url]");
-        text = Regex.Replace(text, @"(?<![\w/])/(?:home|Users|private|tmp|etc|var)/[^\s'\""<>]+", "[local-path]");
+        text = Regex.Replace(text, @"(?<![\w/])/(?:home|Users|private|tmp|etc|var)/[^\s'\""<>]+", path => routes.Contains(path.Value.TrimEnd(')', ',', ':', ';')) ? path.Value : "[local-path]");
         return Regex.Replace(text, @"(?i)(password|pwd|token|secret|connectionstring|api[-_]?key)\s*[:=]\s*[^\s;,]+", "$1=[redacted]");
     }
 }
