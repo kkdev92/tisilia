@@ -59,6 +59,10 @@ definition has one direction. Generation refuses projects that it accepted (SV40
 - A request reads one of several tokens in a member that the response program does not have.
 - The id of a model begins with `std.`, or two ids become one name in the generated files.
 
+In a Nuxt application, a call of `useTisiliaOperation` has another default key when its `client.baseUrl` has another origin than
+the module's `baseUrl` and `serverBaseUrl`. If the server and the browser reach that API at different addresses, give the call a
+`key`; without one, the browser requests the answer again.
+
 ### Added
 
 - `doctor` lists the operations that ASP.NET Core answers with a 400 of its own when a validation rule refuses an argument, and
@@ -142,6 +146,8 @@ definition has one direction. Generation refuses projects that it accepted (SV40
   stays, the field names the module, and the page lists the modules that it could not load.
 - Export named no type when a derived type has an empty discriminator. The reason it gives for a collection that System.Text.Json
   cannot read ended in the middle of the name of the type.
+- In a Nuxt application, a page that calls one operation on two servers showed the answer of one of them for both, because the
+  default key of `useTisiliaOperation` did not say which server is called.
 - On Linux and macOS, the additional codecs let the `SecurityException` through that .NET throws for a time zone id that names a
   directory, such as `America`. They refuse the id as they refuse an unknown one.
 

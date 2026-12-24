@@ -20,14 +20,17 @@ const identity = {
 const success = { ...identity, kind: "bodyless", responseCaseId: "read.ok", status: 204, headers: [] } as const;
 const app = { isHydrating: true, payload: { data: {} as Record<string, unknown> }, static: { data: {} as Record<string, unknown> } };
 let cause = "initial";
+let config: object = { public: { tisilia: { baseUrl: "https://example.test" } } };
+let lastKey = "";
 
 vi.mock("nuxt/app", () => ({
   useNuxtApp: () => app,
-  useRuntimeConfig: () => ({ public: { tisilia: { baseUrl: "https://example.test" } } }),
+  useRuntimeConfig: () => config,
   useState: () => nonce,
   // Like Nuxt, skip the initial fetch on a cache hit. Keep the envelope in a shallow ref.
   useAsyncData(key: Ref<string>, handler: (app: unknown, options: { signal: AbortSignal }) => Promise<HydrationEnvelope>,
     options: { getCachedData: (key: string, instance: typeof app, ctx: { cause: string }) => HydrationEnvelope | undefined }) {
+    lastKey = key.value;
     const data = shallowRef<HydrationEnvelope>();
     const cached = options.getCachedData(key.value, app, { cause });
     const result = cached === undefined ? handler(app, { signal: new AbortController().signal }) : Promise.resolve(cached);
@@ -55,6 +58,45 @@ describe("Nuxt envelope reuse", () => {
     expect(fetch).toHaveBeenCalledTimes(calls);
     expect(result.result.value?.kind).toBe(value === serverOnly ? "hydration-failure" : "response");
     if (calls) expect(result.serverResult.value).toMatchObject({ kind: "response", status: 204 });
+  });
+});
+
+describe("the default key", () => {
+  const browser = { public: { tisilia: { baseUrl: "https://example.test" } } };
+  const server = { ...browser, tisilia: { serverBaseUrl: "http://internal.test:8080" } };
+  const keyOf = async (side: object, baseUrl?: string): Promise<string> => {
+    config = side;
+    try {
+      await useTisiliaOperation(api, operation, {}, { client: { ...(baseUrl === undefined ? {} : { baseUrl }), transport: { fetch: async () => new Response(null, { status: 204 }) } } });
+      return lastKey;
+    } finally { config = browser; }
+  };
+
+  it("is one for each API that a page calls, the same on the server and in the browser", async () => {
+    const keys = new Set([await keyOf(browser)]);
+    for (const baseUrl of ["https://eu.example.test", "https://us.example.test", "http://example.test", "https://example.test:8443"]) {
+      const key = await keyOf(browser, baseUrl);
+      expect(await keyOf(server, baseUrl)).toBe(key);
+      expect(await keyOf(browser, baseUrl + "/")).toBe(key);
+      keys.add(key);
+    }
+    expect(keys.size).toBe(5);
+  });
+
+  it("does not depend on which address of the configured API a side uses", async () => {
+    const key = await keyOf(browser);
+    expect(await keyOf(server)).toBe(key);
+    expect(await keyOf(browser, "https://example.test")).toBe(key);
+    expect(await keyOf(browser, "https://EXAMPLE.test:443/")).toBe(key);
+    expect(await keyOf(server, "https://example.test")).toBe(key);
+    expect(await keyOf(server, "http://internal.test:8080")).toBe(key);
+    const below = { public: { tisilia: { baseUrl: "https://example.test/v2/" } } };
+    expect(await keyOf(below, "https://example.test/v2")).toBe(await keyOf(below));
+  });
+
+  it("does not need the configured address when the call has its own", async () => {
+    const relative = { public: { tisilia: { baseUrl: "/api" } } };
+    expect(await keyOf(relative, "https://eu.example.test")).toBe(await keyOf(browser, "https://eu.example.test"));
   });
 });
 

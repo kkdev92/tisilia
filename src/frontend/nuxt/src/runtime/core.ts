@@ -76,9 +76,13 @@ export async function identityOf(record: RequestIdentityRecord, credentialsForwa
   return computeRequestIdentity(record);
 }
 
-/** Stable synchronous key for useAsyncData: the canonical request without credentials (FNV-1a 64 of the record text). */
-export function asyncDataKeyOf(record: RequestIdentityRecord): string {
-  const text = JSON.stringify([record.method, record.encodedPath, record.queryEntries, record.selectedHeaderEntries, record.bodyKind, record.bodyText, record.semanticHash]);
+/**
+ * Stable synchronous key for useAsyncData: the canonical request without credentials (FNV-1a 64 of the record text).
+ * The record names no server, because the configured API can have one address for the server and one for the browser;
+ * `origin` is that of a call to another API.
+ */
+export function asyncDataKeyOf(record: RequestIdentityRecord, origin?: string): string {
+  const text = JSON.stringify([record.method, record.encodedPath, record.queryEntries, record.selectedHeaderEntries, record.bodyKind, record.bodyText, record.semanticHash, ...(origin === undefined ? [] : [origin])]);
   let hash = 0xcbf29ce484222325n;
   for (const byte of new TextEncoder().encode(text)) {
     hash ^= BigInt(byte);
