@@ -8,18 +8,22 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.12.0-alpha] - 2026-12-24
+
 Contracts describe what the server reads and writes in cases where they said something else: the JSON of nullable members with a
 converter, of collections, of enums and of dictionary keys, the models of controller actions, and the media type of a form. The
 client sends an empty string to a minimal API, and every item of a header list as one item. The Explorer shows values, and writes
 the code of a call, as the contract declares them. Portable projects with imports, projections, nullable members and definitions
-over scalars or arrays generate C# that compiles and does what their contract says.
+over scalars or arrays generate C# that compiles and does what their contract says. Export and `doctor` say why an operation
+cannot be exported, and the commands that read a large contract take time in proportion to its size.
 
 ### Compatibility
 
 The contract format, Codec ABI, portable codec DSL and conformance protocol stay at 0.1.
 
 The contract changes, and with it its hash, for an application that has one of the following. Export it again, look at the
-differences with `tisilia diff`, and generate the clients again.
+differences with `tisilia diff`, and generate the clients again. Where evidence is kept, run `conformance` again as well: evidence
+for the former contract does not qualify an operation of the new one.
 
 - Its JSON options have `DefaultIgnoreCondition = WhenWritingNull`: members of a response that cannot be null are no longer
   optional.
@@ -76,7 +80,8 @@ the module's `baseUrl` and `serverBaseUrl`. If the server and the browser reach 
 - The contract requires a member of a controller action's model where the server answers a request without it with 400, and no
   longer because its type is not nullable: a `string Sort = "name"` may be left out. The defaults of a record's parameters are in
   the contract.
-- Export warns about a member that `TisiliaOptions.DateTimes` declares and its type does not have (SV01).
+- Export warns about a member that `TisiliaOptions.DateTimes` declares and its type does not have (SV01), and about a parameter
+  whose value MVC also reads into a model of the action when a request has no value of the model (SV30).
 - Export and `doctor` say why an operation cannot be exported, and what to do, where they named no reason or another one: an
   endpoint for both GET and HEAD, an action without an HTTP method, an id on two endpoints, an endpoint excluded from the
   description, a controller that the application does not map, and two parameters that read one value.
@@ -1179,7 +1184,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.11.0-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.12.0-alpha...HEAD
+[0.12.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.12.0-alpha
 [0.11.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.11.0-alpha
 [0.10.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.10.0-alpha
 [0.9.2-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.9.2-alpha
