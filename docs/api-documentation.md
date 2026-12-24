@@ -26,7 +26,9 @@ Notes from validation attributes: `[Range]` (`1 ≤ value ≤ 100`, `<` where a 
 `[AllowedValues]`/`[DeniedValues]`, `[EmailAddress]`, `[Url]`, `[Phone]`, `[CreditCard]`, `[Base64String]`; on members
 also `[DefaultValue]`. They describe the API; whether the server enforces them is the application's choice
 (`[ApiController]` validates automatically, a minimal API needs `AddValidation()` or its own checks) — the contract's
-codecs do not change. A member's values are shown as System.Text.Json writes the member, the way ASP.NET Core's OpenAPI
+codecs do not change. They do decide which values a controller action requires
+([Models of a controller action](getting-started.md#models-of-a-controller-action)). A member's values are shown as
+System.Text.Json writes the member, the way ASP.NET Core's OpenAPI
 writes `default` — an enum by its wire name (`[DefaultValue(Mood.VeryHappy)]` → `very-happy` under
 `[JsonStringEnumMemberName("very-happy")]`), a string without its quotes; a parameter's by their C# names, which route,
 query and header binding parses (`Enum.TryParse`, not the JSON options).

@@ -260,6 +260,9 @@ export function prepareRequest<TArgs = unknown>(operation: TypedOperation<TArgs>
         }
         values.push(p.binder.format(item, itemContext));
       }
+      if (values.length === 0 && p.presence === "required") {
+        throw new CodecError("missing-required", pctx.path, `parameter '${p.name}' requires at least one item`);
+      }
     } else {
       values.push(p.binder.format(raw, pctx));
     }

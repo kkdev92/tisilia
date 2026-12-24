@@ -337,6 +337,11 @@ describe("execute", () => {
       expect(() => url({ blank: text })).toThrow(expect.objectContaining({ code: "grammar", path: "/blank" }));
       expect(() => url({ items: ["a", text] })).toThrow(expect.objectContaining({ code: "grammar", path: "/items/1" }));
     }
+    // no item at all is no value: the server refuses the request where the parameter is required
+    expect(url({ items: [], some: [] })).toBe("/texts");
+    const required: OperationDescriptor = { ...operation, parameters: [parameter("items", "allow", "repeated", "required")] };
+    expect(() => url({ items: [] }, required)).toThrow(expect.objectContaining({ code: "missing-required", path: "/items" }));
+    expect(url({ items: [""] }, required)).toBe("/texts?items");
   });
 
   it("decodes a declared JSON case, exposes only declared headers and normalizes the guid", async () => {

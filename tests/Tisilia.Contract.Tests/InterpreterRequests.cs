@@ -10,7 +10,7 @@ namespace Tisilia.Contract.Tests;
 /// encode each case from the exported contract, and fetch sends it. Each result is "status body", or "code: message" when the
 /// encoder refuses the arguments before sending. In a form body, <c>{"$map": [[key, value], …]}</c> stands for a map field's value:
 /// a Map whose keys and values the field's codecs read from those editor texts, as Explorer reads its rows; <c>{"$input": "…"}</c>
-/// is a value the field's codec reads from that editor text, and <c>{"$file": {"name", "text"}}</c> a file of that text's UTF-8 bytes. A JSON body
+/// is a value the codec of the field, or of a parameter, reads from that editor text, and <c>{"$file": {"name", "text"}}</c> a file of that text's UTF-8 bytes. A JSON body
 /// <c>{"$json": "…"}</c> is that JSON text, read by the body's codec as Explorer reads its JSON editor (an XML body's too); a binary body
 /// <c>{"$utf8": "…"}</c> is the UTF-8 bytes of that text, and <c>{"$stream": {"size": n}}</c> a ReadableStream of n bytes (i % 251, 16 KiB chunks). With <c>execute</c> the runtime also sends the request and decodes the
 /// response (its execute API): each result is that result as JSON, with 64-bit integers as strings and maps as <c>{"$entries": [[key, value], …]}</c>.
@@ -88,7 +88,8 @@ internal static class InterpreterRequests
             for (const { operation, args: given } of JSON.parse(readFileSync(cases, "utf8"))) {
               const args = linked(given);
               try {
-                const form = document.operations.find(o => o.id === operation).requestBody;
+                const { requestBody: form, parameters } = document.operations.find(o => o.id === operation);
+                for (const { name, use } of parameters) { if (args[name]?.$input !== undefined) { args[name] = parse(use, args[name].$input); } }
                 if (form?.kind === "form" && args.body !== undefined) { maps(form.fields, args.body); }
                 if ((form?.kind === "json" || form?.kind === "xml") && args.body?.$json !== undefined) { args.body = registry.get(form.use.codecId).parseRequestInput(parseJson(args.body.$json), createCodecContext()); }
                 if (form?.kind === "binary" && args.body?.$utf8 !== undefined) { args.body = new TextEncoder().encode(args.body.$utf8); }

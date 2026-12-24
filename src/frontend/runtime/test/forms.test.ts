@@ -77,6 +77,12 @@ describe("encoded forms", () => {
     expect(() => prepareRequest(op, { "Details.Tags": [] }, base)).toThrow("at least one");
     expect(prepareRequest(op, {}, base).bodyText).toBe("");
   });
+  it("asks a required repeated field for an item", () => {
+    const op = (presence: "required" | "optional"): OperationDescriptor => ({ ...operation, requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [{ name: "tags", kind: "value", scalar: "string", presence, repeated: true }] } });
+    expect(() => prepareRequest(op("required"), { tags: [] }, base)).toThrow(expect.objectContaining({ code: "missing-required", path: "/body/tags" }));
+    expect(prepareRequest(op("required"), { tags: ["a"] }, base).bodyText).toBe("tags=a");
+    expect(prepareRequest(op("optional"), { tags: [] }, base).bodyText).toBe("");
+  });
   it("matches .NET blank-to-null semantics, including NEL and excluding BOM", () => {
     const op: OperationDescriptor = { ...operation, requestBody: { kind: "form", encode: encodeFormRequest, mediaType: "application/x-www-form-urlencoded", presence: "required", get: a => a, fields: [{ name: "value", kind: "value", scalar: "string", presence: "required", repeated: false, rejectBlank: true }] } };
     for (const value of ["", "\u0085", "\t\n ", "\u3000"]) { expect(() => prepareRequest(op, { value }, base)).toThrow("blank"); }

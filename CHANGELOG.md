@@ -8,9 +8,9 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
-Contracts describe the JSON and XML of an application in cases where they said something else than System.Text.Json does:
-converters on nullable members, number handling and `DateTime` wires of collections, enums with several forms, dictionary keys.
-The client sends an empty string to a minimal API, and every item of a header list as one item.
+Contracts describe what the server reads and writes in cases where they said something else: the JSON of nullable members with a
+converter, of collections, of enums and of dictionary keys, the models of controller actions, and the media type of a form. The
+client sends an empty string to a minimal API, and every item of a header list as one item.
 
 ### Compatibility
 
@@ -31,14 +31,26 @@ differences with `tisilia diff`, and generate the clients again.
 - A type with `[JsonExtensionData]` has a member named `extensions`. The client holds the captured members under `extensions2`.
 - An operation takes a `string` from the query string or a header. For a controller action it is also a `string` from the route,
   and a `char` or a type with a parser of its own from any of them or a form.
+- A controller action takes a model from the query string, headers, the route or a form, or a parameter that it validates. See
+  [the members of a model](docs/getting-started.md#models-of-a-controller-action) for the names and for what is required.
+- A parameter declares `= default` for a struct: the contract names the value and not null.
+- An endpoint names the media types of its form, or a minimal API's form needs no field: the client may send it as another
+  media type.
 
 The contract of a controller action with a `string` parameter names a policy for white space alone that is new in this version.
 The tools of earlier versions refuse such a contract (SV01): update the CLI, the NuGet packages and the npm packages together.
+
+Export refuses three things it accepted: an endpoint that takes no media type its form can have (SV29), a member of a query model
+whose `DateTime` wire is declared `Local` (SV30), and the converters named above.
 
 ### Changed
 
 - An empty string in the query string or a header reaches a minimal API, which takes it as a value. Until now the client refused
   every empty text there.
+- The contract requires a member of a controller action's model where the server answers a request without it with 400, and no
+  longer because its type is not nullable: a `string Sort = "name"` may be left out. The defaults of a record's parameters are in
+  the contract.
+- Export warns about a member that `TisiliaOptions.DateTimes` declares and its type does not have (SV01).
 
 ### Fixed
 
@@ -61,6 +73,17 @@ The tools of earlier versions refuse such a contract (SV01): update the CLI, the
 - An item of a header list with a comma reached the server as two items, and one in quotes without them. The client puts such an
   item in quotes, and refuses one that the server would read as another text.
 - A controller took a parameter of white space alone as null. The client refuses to send one there, as it does in forms.
+- The client sent a controller's form as multipart where `[Consumes]` names only the URL-encoded media type, and the server
+  answered 415.
+- A minimal API answered 400 to a form of which every field was left out, because the request had no body.
+- The members of a controller action's model were not found by the server when the binding names a prefix
+  (`[FromQuery(Name = "f")]`), or when a member has the name of the action's parameter.
+- The contract had members that MVC never sets, such as those with `[BindNever]`, and lacked the attributes on the parameters
+  of a record.
+- A client could leave out a value that the server refuses to do without, such as a `[Required] int?` of a controller action.
+- A wire declared with `TisiliaOptions.DateTimes` had no effect on the members of a query model or an `[AsParameters]` type.
+- Export ended with an exception for a controller action whose route has a value that no parameter takes. It reports the value
+  (SV30) with the declaration that it needs.
 
 ## [0.11.0-alpha] - 2026-12-23
 

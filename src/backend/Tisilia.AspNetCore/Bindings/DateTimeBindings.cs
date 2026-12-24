@@ -50,6 +50,8 @@ public sealed class DateTimeBindingCollection
     /// </summary>
     public TimeZoneInfo? ServerTimeZone { get; set; }
 
+    internal IEnumerable<(Type Type, string Member)> Members => _members.Keys.OrderBy(k => k.Type.FullName, StringComparer.Ordinal).ThenBy(k => k.Member, StringComparer.Ordinal);
+
     internal IReadOnlyList<string> DescribeMembers() => _members.OrderBy(p => p.Key.Type.FullName, StringComparer.Ordinal)
         .ThenBy(p => p.Key.Member, StringComparer.Ordinal).Select(p => $"{p.Key.Type.FullName}.{p.Key.Member}: {p.Value}").ToArray();
 

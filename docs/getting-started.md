@@ -532,7 +532,9 @@ input (including `Z`) to the server local zone. Form mapping is independent of J
 
 `o.DateTimes.Default` and `o.DateTimes.Add(typeof(T), "Member", …)` optionally narrow the wire to `Utc`, `Unspecified` or
 `Local`; `Mixed` restores the union for a member under a narrowed default. For a member that is a collection or a dictionary, the
-declaration holds for its items, values and keys. A fixed `Local` HTTP declaration remains invalid.
+declaration holds for its items, values and keys. A declaration also holds where the member of an MVC query model or of an
+`[AsParameters]` type is a parameter, and export warns about one that names a member the type does not have. A fixed `Local`
+HTTP declaration remains invalid.
 These settings never change application values or serializer settings. Custom converters still need their own binding.
 Server-written local range extremes can be read, but values whose UTC instant is outside years 1–9999 cannot be sent back
 through the STJ reader.
@@ -868,6 +870,48 @@ the client's `headers` option (`client.ordersList(args, { headers: [["accept-lan
 module forwards during SSR. A header a browser cannot set, a credential header (the credential provider supplies those) or
 a header that is also a parameter of the operation is refused (SV32). Both also apply to the builder `MapControllers` returns.
 
+### Models of a controller action
+
+A model that a controller action reads from the query string, headers or the route is one parameter of the client for each of its
+members:
+
+```csharp
+public sealed record Search(string? Text, string Sort = "name", int Size = 20);
+
+[HttpGet("/orders")]
+[TisiliaOperation("orders.find")]
+public ActionResult<Order[]> Find([FromQuery] Search search) => …;
+```
+
+```ts
+await client.ordersFind({ Text: "tea", Size: 50 });
+```
+
+**Which members are required.** MVC starts a model with its initializers, or with the defaults of a record's parameters, sets the
+members that the request has, and validates the result. The client asks for a member where the server answers a request without it
+with 400: with `[BindRequired]`, and under `[ApiController]` where the value that the model starts with fails its validation
+attributes. A non-nullable reference type has a `[Required]` of its own.
+
+| member, under `[ApiController]` | in the client |
+|---|---|
+| `string Sort = "name"`, `[Range(1, 100)] int Size = 20` | may be left out: the model starts with a valid value |
+| `int? Page`, `List<int> Ids = []` | may be left out: null and an empty list are valid |
+| `string Sort = null!`, `[Required] int? Shop`, `[MinLength(1)] List<int> Ids = []` | required: the value it starts with is not valid |
+| `int Size` | required: the server takes 0, but nothing says that the application means it. Declare `int?`, or a record's parameter with a default |
+
+A parameter of the action itself follows the same rule, but MVC validates null for it, or an empty collection, and takes its
+default only after that. The contract names the defaults of parameters, those of a record too. The value of an initializer is
+code, which the contract does not name.
+
+**The names of the members.** MVC reads a model under the prefix that its binding names: `f.Size` for
+`[FromQuery(Name = "f")]`. Without one it takes the name of the action's parameter as the prefix when a key of the request starts
+with it, and no prefix otherwise. The client sends `Size`. It sends `search.Size` where a value of the operation is itself named
+`search`, and where another parameter has the name `Size` too, because MVC would give one text to both. In that last case MVC
+still does so for a request without a value of the model; export warns about it (SV30), and a prefix in the binding ends it.
+A model that is a property of the controller always has a prefix, the property's name unless its binding names another. Members
+that MVC does not set are not parameters: those with `[BindNever]`, those outside `[Bind("…")]`, and a value, a string or an
+array without a public setter.
+
 ### Form fields and files
 
 ```csharp
@@ -882,6 +926,13 @@ app.MapPost("/files", (IFormFile file) => SaveFileAsync(file))
 await client.formsCreate({ body: { title: "日本語", id: 9007199254740993n } });
 await client.filesCreate({ body: { file: { fileName: "report.bin", bytes: new Uint8Array([0, 255]) } } });
 ```
+
+The client sends a form as a media type that the endpoint accepts. Where the endpoint takes both or names none in `[Consumes]` or
+`Accepts<T>`, that is multipart for a form with a file and for a controller, and URL-encoded for the other forms of a minimal API.
+Export refuses an endpoint that takes no form, or only URL-encoded ones where the form has a file, because the server would answer
+every request with 415 (SV29). A minimal API answers a request without a body with 400, and a URL-encoded form without a field
+has none, so its form is multipart when every field may be left out. If such an endpoint accepts URL-encoded forms alone, send
+at least one field.
 
 ASP.NET Core protects a minimal API's form endpoint by where a request comes from. A request from the application's own
 origin, and one without `Sec-Fetch-Site` and `Origin` headers (a client outside a browser), reach the handler; a request from
@@ -961,10 +1012,12 @@ await client.ordersCreate({ body: { order: { Name: "日本語", Lines: [{ Id: in
 ```
 
 MVC reads a model under its explicit prefix, else under the parameter name when some key starts with it, else at the root;
-the client always writes the prefix, so the model never reads a sibling field's keys. Its members follow MVC's model metadata:
+the client always writes the prefix, so a model that the request has never reads a sibling field's keys. Its members follow MVC's
+model metadata:
 a record's constructor parameters, the bindable properties under their `[FromForm(Name)]` or `[ModelBinder(Name)]` names,
-without `[BindNever]` members or those outside `[Bind("…")]`. `[BindRequired]` members, and under `[ApiController]`
-validation-required ones, are required. Collections of models use indexed names; collections of values repeat the name. A
+without `[BindNever]` members or those outside `[Bind("…")]`. Its members are required as those of
+[a query model](#models-of-a-controller-action) are, except that a value type which starts as 0 is required only with
+`[Required]`. Collections of models use indexed names; collections of values repeat the name. A
 member with another request binding source, such as `[FromQuery]`, is diagnosed: MVC reads it under the model's prefix
 (`order.Page` in the query), which is not the name its API description gives. So is a member with its own `[ModelBinder]`.
 
