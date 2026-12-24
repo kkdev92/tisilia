@@ -78,6 +78,7 @@ export function encodeFormRequest({ fields, mediaType }: Pick<FormRequestBodyDes
       if (value === undefined) { throw new CodecError("undefined-not-allowed", ctx.path, "omit an absent form field instead of setting it to undefined"); }
       if (field.repeated && !Array.isArray(value)) { throw new CodecError("type-mismatch", ctx.path, "repeated form field requires an array"); }
       if (field.indexed === true && (!field.repeated || (value as unknown[]).length === 0)) { throw new CodecError("grammar", ctx.path, "indexed form collections require at least one item; omit an optional collection instead"); }
+      if (field.repeated && field.presence === "required" && (value as unknown[]).length === 0) { throw new CodecError("missing-required", ctx.path, "this form field requires at least one item"); }
       // each item with its wire name, and the path that owns that name (a repeated name has one owner; each map key owns its own)
       const items: { readonly item: unknown; readonly wireName: string; readonly itemContext: CodecContext; readonly owner: string }[] = [];
       if (field.kind === "map") {

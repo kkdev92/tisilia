@@ -91,7 +91,7 @@ public sealed class MvcComplexFormTests : IDisposable
         await app.StartAsync();
         var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
         Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
-        // [BindRequired], and under [ApiController] a non-nullable reference, are required; [BindNever] and members outside
+        // [BindRequired], and under [ApiController] a non-nullable reference that starts as null, are required; [BindNever] and members outside
         // [Bind("…")] are not bound; [Bind(Prefix)] names the model
         var rules = Assert.Single(Assert.IsType<FormRequestBody>(export.Index!.Operations["mvc.rules"].RequestBody).Fields);
         Assert.Equal("x", rules.Name);
@@ -211,7 +211,7 @@ public sealed class MvcUpperBinder : IModelBinder
 public sealed class MvcRules
 {
     [BindRequired] public int Count { get; set; }
-    public string Title { get; set; } = "";
+    public string Title { get; set; } = null!;
     public string? Note { get; set; }
     [BindNever] public string? Server { get; set; }
 }

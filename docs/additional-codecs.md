@@ -124,7 +124,8 @@ The default builtin `datetime` handles every `Kind`: `DateTimeUtc | DateTimeUnsp
 `Utc` and `Unspecified` select `datetime-utc` / `datetime-unspecified`; `Local` selects `datetime-local-wire`;
 `Mixed` selects the union. A member that is a collection or a dictionary passes its declaration on to its items, values and
 keys. Local JSON expectations depend on the server's zone.
-HTTP parameters accept the default union, but a fixed Local declaration is invalid (SV30): ASP.NET Core's
+HTTP parameters accept the default union, also those that are members of a model in the query string, whose declaration applies.
+A fixed Local declaration is invalid there (SV30): ASP.NET Core's
 `DateTimeStyles.AdjustToUniversal` converts offset input to UTC. The server converts DateTime dictionary keys with an
 offset to its own zone, which can make keys the client writes differently one key: `TisiliaOptions.DateTimes.ServerTimeZone`
 puts the zone's offsets in the contract, and the client refuses exactly those keys. See

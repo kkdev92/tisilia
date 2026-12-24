@@ -23,29 +23,32 @@ public sealed partial class TisiliaContractExporter
         && (definition == typeof(Dictionary<,>) || definition == typeof(IDictionary<,>) || definition == typeof(IReadOnlyDictionary<,>))
         || type.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDictionary<,>));
 
-    /// <summary>ComplexObjectModelBinder.CanUpdateReadOnlyProperty (aspnetcore v11.0.0): a read-only member of a mutable reference type is updated in place.</summary>
-    private static bool CanUpdateReadOnly(Type type) => !type.IsValueType && !type.IsArray && type != typeof(string);
-
-    // everyFile receives the fields the server fills with every file of the request (a minimal API's IFormFileCollection)
-    private static void AddFormFields(ApiParameterDescription parameter, bool mvc, bool apiController, IReadOnlyList<IParameterBindingMetadata> bindings, Func<ClrTypeMapper> mapper,
+    /// <summary>
+    /// Adds what a parameter bound from the form reads; <paramref name="everyFile"/> receives the fields the server fills with every file of
+    /// the request (a minimal API's IFormFileCollection). True when the request has to have one of the parameter's fields though each of
+    /// them can be left out: a minimal API makes no model from a form without its fields, and passes null to a parameter that is not
+    /// nullable (FormDataMapper, aspnetcore v11.0.0).
+    /// </summary>
+    private static bool AddFormFields(ApiParameterDescription parameter, bool mvc, bool apiController, IReadOnlyList<IParameterBindingMetadata> bindings, Func<ClrTypeMapper> mapper,
         IModelMetadataProvider? modelMetadata, ContractBuilder builder, DiagnosticBag bag, string operationId, string path, List<FormField> fields, List<FormField> everyFile)
     {
         var count = 0;
         if (mvc && parameter.ModelMetadata?.MetadataKind == ModelMetadataKind.Property)
         {
             AddMvcModel();
-            return;
+            return false;
         }
 
         var info = (parameter.ParameterDescriptor as IParameterInfoParameterDescriptor)?.ParameterInfo;
-        var required = parameter.IsRequired || (apiController && parameter.ModelMetadata?.IsRequired == true);
         var parameterType = ParameterClrType(parameter, mvc);
         var (element, repeated) = UnwrapCollection(parameterType);
         if (parameterType == typeof(IFormFileCollection)) { element = typeof(IFormFile); repeated = true; }
-        if (parameterType.IsArray && parameterType.GetArrayRank() != 1) { Unsupported("multidimensional form arrays need an explicit binding"); return; }
+        var omission = !mvc || parameter.ModelMetadata is null ? (Omission?)null : MvcModels.OfParameter(parameter.ModelMetadata, repeated ? element : null, info?.HasDefaultValue == true, apiController);
+        var required = omission is { } omitted ? omitted != Omission.Allowed : parameter.IsRequired;
+        if (parameterType.IsArray && parameterType.GetArrayRank() != 1) { Unsupported("multidimensional form arrays need an explicit binding"); return false; }
         if (!mvc && repeated && element == typeof(IFormFile) && parameterType != typeof(IFormFileCollection))
         {
-            Unsupported("root file collections require IFormFileCollection; named collections belong on a model"); return;
+            Unsupported("root file collections require IFormFileCollection; named collections belong on a model"); return false;
         }
         var rootIndexed = !mvc && repeated && parameterType != typeof(IFormFileCollection) && !parameterType.IsArray;
         // RequestDelegateFactory binds a parameter whose type, or array element type, has a TryParse (IParsable<T> included) through it,
@@ -54,37 +57,40 @@ public sealed partial class TisiliaContractExporter
         // ApiExplorer describes the parameter from that record, so it is always there for a minimal API.
         var binding = mvc ? null : bindings.FirstOrDefault(b => ReferenceEquals(b.ParameterInfo, info));
         if (TryLeaf(element, parameter.Name, repeated, indexed: rootIndexed, required, fields,
-            mvc && parameter.ModelMetadata?.ConvertEmptyStringToNull != false, info?.HasDefaultValue == true, info?.DefaultValue,
+            mvc && parameter.ModelMetadata?.ConvertEmptyStringToNull != false, info?.HasDefaultValue == true && omission != Omission.Refused, info?.DefaultValue,
             rootIndexed ? "" : null, simpleBinding: binding?.HasTryParse,
-            ownParser: mvc && (repeated ? parameter.ModelMetadata?.ElementMetadata : parameter.ModelMetadata)?.IsComplexType == false))
+            ownParser: mvc && (repeated ? parameter.ModelMetadata?.ElementMetadata : parameter.ModelMetadata)?.IsComplexType == false,
+            needsItem: omission == Omission.Refused))
         {
             // RequestDelegateFactory binds an IFormFileCollection parameter to form.Files, every file whatever its name; MVC's
             // FormFileModelBinder picks the files of its own name, ignoring case (aspnetcore v11.0.0)
             if (!mvc && parameterType == typeof(IFormFileCollection)) { everyFile.Add(fields[^1]); }
-            return;
+            return false;
         }
         if (mvc)
         {
             // a type MVC reads from one value (a TypeConverter or a TryParse) is not a model
-            if (parameter.ModelMetadata?.IsComplexType == false) { Unsupported(MvcValueBinder); return; }
+            if (parameter.ModelMetadata?.IsComplexType == false) { Unsupported(MvcValueBinder); return false; }
             AddMvcModel();
-            return;
+            return false;
         }
-        if (binding is null) { Unsupported("the endpoint does not record how it binds this parameter"); return; }
+        if (binding is null) { Unsupported("the endpoint does not record how it binds this parameter"); return false; }
         if (binding.HasTryParse)
         {
-            Unsupported("its type parses the form value with its own TryParse, which the contract cannot describe; use a builtin scalar, a type with a registered codec (the additional codecs) or a model"); return;
+            Unsupported("its type parses the form value with its own TryParse, which the contract cannot describe; use a builtin scalar, a type with a registered codec (the additional codecs) or a model"); return false;
         }
         // FormDataMapper reads complex parameters at the form root, including root collections and dictionaries.
-        if (TryMap(parameterType, parameter.Name, required, fields, wireName: "")) { return; }
-        if (repeated) { AddObject(element, parameter.Name, true, required, fields, [], 0, ""); }
-        else { Walk(parameterType, "", fields, [], 0); }
+        if (TryMap(parameterType, parameter.Name, required, fields, wireName: "")) { return false; }
+        if (repeated) { AddObject(element, parameter.Name, true, required, fields, [], 0, ""); return false; }
+        Walk(parameterType, "", fields, [], 0);
+        return required;
 
         // simpleBinding: whether RequestDelegateFactory reads this root value through the type's TryParse (false: the form mapper reads it;
         // null: the endpoint does not say). ownParser: an MVC root value whose model metadata is not complex, which MVC reads through the
-        // type's TypeConverter or TryParse.
-        bool TryLeaf(Type type, string name, bool many, bool indexed, bool needed, List<FormField> target, bool rejectBlank = false, bool hasDefault = false, object? defaultValue = null, string? wireName = null, bool? simpleBinding = false, bool ownParser = false)
+        // type's TypeConverter or TryParse. needsItem: whether the server refuses a collection without a value.
+        bool TryLeaf(Type type, string name, bool many, bool indexed, bool needed, List<FormField> target, bool rejectBlank = false, bool hasDefault = false, object? defaultValue = null, string? wireName = null, bool? simpleBinding = false, bool ownParser = false, bool needsItem = false)
         {
+            defaultValue = hasDefault ? DefaultOf(type, defaultValue) : null;
             type = Nullable.GetUnderlyingType(type) ?? type;
             var file = type == typeof(IFormFile);
             var scalar = type == typeof(DateTime) ? "datetime" : ClrTypeMapper.ScalarNameOf(type);
@@ -141,7 +147,7 @@ public sealed partial class TisiliaContractExporter
                 // MVC reads a text without characters or of white space alone as null: a string while ConvertEmptyStringToNull is on, a char and
                 // a type with its own parser always (SimpleTypeModelBinder, TryParseModelBinder, aspnetcore v11.0.0)
                 RejectBlank = scalar is "string" or "char" && (rejectBlank && !serverParsed || mvc && (serverParsed || scalar == "char")),
-                Presence = needed && (!many || indexed) ? Presence.Required : Presence.Optional,
+                Presence = needed && (!many || indexed || needsItem) ? Presence.Required : Presence.Optional,
                 HasServerDefault = hasDefault,
                 ServerDefault = !hasDefault ? null : defaultValue is null ? new JsonNullValue() : paired is not null ? paired.Value.Registration.Project?.Invoke(defaultValue) : ToJsonValue(defaultValue),
             });
@@ -272,8 +278,7 @@ public sealed partial class TisiliaContractExporter
             {
                 Unsupported("the endpoint does not record the MVC model this field belongs to"); return;
             }
-            var ownerInfo = (owner as IParameterInfoParameterDescriptor)?.ParameterInfo;
-            var ownerMetadata = ownerInfo is not null && modelMetadata is ModelMetadataProvider provider ? provider.GetMetadataForParameter(ownerInfo) : modelMetadata.GetMetadataForType(owner.ParameterType);
+            var ownerMetadata = MvcModels.Metadata(owner, modelMetadata);
             var prefix = owner.BindingInfo?.BinderModelName ?? ownerMetadata.BinderModelName ?? owner.Name;
             if (prefix.Length == 0) { Unsupported("an MVC form model with an empty prefix reads its sibling fields' keys"); return; }
             var needed = ownerMetadata.IsBindingRequired;
@@ -282,36 +287,35 @@ public sealed partial class TisiliaContractExporter
             if (ownerMetadata.IsEnumerableType)
             {
                 if (ownerMetadata.ElementMetadata is not { IsComplexType: true } item || item.ModelType == typeof(IFormFile)) { Unsupported("complex MVC forms need an explicit binding"); return; }
-                MvcObject(item, prefix, many: true, needed, fields, [], 0, filter);
+                MvcObject(item, prefix, many: true, needed, fields, [], 0, MvcModels.Start(item), filter);
                 return;
             }
-            MvcObject(ownerMetadata, prefix, many: false, needed, fields, [], 0, filter);
+            MvcObject(ownerMetadata, prefix, many: false, needed, fields, [], 0, MvcModels.Start(ownerMetadata), filter);
         }
 
-        void MvcObject(ModelMetadata model, string name, bool many, bool needed, List<FormField> target, HashSet<Type> ancestors, int depth, Func<ModelMetadata, bool>? filter = null)
+        // start: the model before the request's values are set (MvcModels.Start)
+        void MvcObject(ModelMetadata model, string name, bool many, bool needed, List<FormField> target, HashSet<Type> ancestors, int depth, object? start, Func<ModelMetadata, bool>? filter = null)
         {
             var children = new List<FormField>();
-            MvcWalk(model, children, new HashSet<Type>(ancestors), depth + 1, filter);
+            MvcWalk(model, children, new HashSet<Type>(ancestors), depth + 1, start, filter);
             if (children.Count == 0) { return; }
             count++;
             target.Add(new FormField { Name = name, Kind = "object", Fields = children, Repeated = many, Indexed = many, Presence = needed ? Presence.Required : Presence.Optional });
         }
 
-        void MvcWalk(ModelMetadata model, List<FormField> target, HashSet<Type> ancestors, int depth, Func<ModelMetadata, bool>? filter)
+        void MvcWalk(ModelMetadata model, List<FormField> target, HashSet<Type> ancestors, int depth, object? start, Func<ModelMetadata, bool>? filter)
         {
             if (!ancestors.Add(model.ModelType) || depth > 8 || count > 256)
             {
                 Unsupported("nested MVC forms require finite, non-recursive models"); return;
             }
             var parameters = model.BoundConstructor?.BoundConstructorParameters ?? [];
-            var typeFilter = model.PropertyFilterProvider?.PropertyFilter;
-            // ComplexObjectModelBinder.CanBindItem. A [FromServices] member is not request data. A member with another request source
+            // A [FromServices] member is not request data. A member with another request source
             // ([FromQuery], [FromRoute] …) is read under the model's prefix there, which the names ApiExplorer reports for it lack, and a
             // [ModelBinder] member reads the request in its own code: neither is described.
             bool Bindable(ModelMetadata member)
             {
-                if (!member.IsBindingAllowed || typeFilter?.Invoke(member) == false || filter?.Invoke(member) == false
-                    || member.BindingSource == BindingSource.Services || member.BindingSource == BindingSource.Special) { return false; }
+                if (!MvcModels.CanBind(model, member, filter) || member.BindingSource == BindingSource.Services || member.BindingSource == BindingSource.Special) { return false; }
                 if (member.BinderType is not null || member.BindingSource == BindingSource.Custom)
                 {
                     Unsupported($"MVC form member '{member.Name}' binds through a [ModelBinder], which reads the request in code the contract cannot describe"); return false;
@@ -323,35 +327,36 @@ public sealed partial class TisiliaContractExporter
                 return true;
             }
             var before = target.Count;
-            foreach (var member in parameters.Where(Bindable)) { AddMvcMember(member, target, ancestors, depth); }
+            foreach (var member in parameters.Where(Bindable)) { AddMvcMember(model, member, target, ancestors, depth, start); }
             foreach (var property in model.Properties)
             {
                 // ModelMetadata.BoundProperties: a record's constructor parameter is bound once, as the parameter
-                if (parameters.Any(p => string.Equals(p.ParameterName, property.PropertyName, StringComparison.Ordinal) && p.ModelType == property.ModelType)
-                    || !Bindable(property) || property.IsReadOnly && !CanUpdateReadOnly(property.ModelType)) { continue; }
-                AddMvcMember(property, target, ancestors, depth);
+                if (!ReferenceEquals(MvcModels.BoundThrough(model, property), property) || !Bindable(property)) { continue; }
+                AddMvcMember(model, property, target, ancestors, depth, start);
             }
             if (target.Count == before) { Unsupported("form model has no supported writable fields"); }
         }
 
-        void AddMvcMember(ModelMetadata member, List<FormField> target, HashSet<Type> ancestors, int depth)
+        void AddMvcMember(ModelMetadata model, ModelMetadata member, List<FormField> target, HashSet<Type> ancestors, int depth, object? start)
         {
             var name = member.BinderModelName ?? member.Name!;
             if (name.Length == 0) { Unsupported("form member names cannot be empty"); return; }
-            // under [ApiController] a validation-required member that is missing is an automatic 400; [BindRequired] always fails binding
-            var needed = member.IsBindingRequired || (apiController && member.IsRequired
-                && (member.IsReferenceOrNullableType || member.ValidatorMetadata.OfType<System.ComponentModel.DataAnnotations.RequiredAttribute>().Any()));
+            var value = MvcModels.StartValue(model, member, start);
+            var omission = MvcModels.OfMember(model, member, value, start, needed: false, apiController);
+            // a value type that a form leaves out is 0 or false: a browser's form has no field for an empty box, so only [Required] asks for it
+            var needed = omission == Omission.Refused || (omission == Omission.Unnamed && member.ValidatorMetadata.OfType<System.ComponentModel.DataAnnotations.RequiredAttribute>().Any());
             var type = member.ModelType;
             if (IsDictionary(type)) { Unsupported("MVC form dictionaries need an explicit binding"); return; }
             // FormFileModelBinder binds a file member, or every file part of the member's name for a file collection
             if (type == typeof(IFormFile)) { TryLeaf(type, name, false, indexed: false, needed, target); return; }
             if (type == typeof(IFormFileCollection) || UnwrapCollection(type) is ({ } fileItem, true) && fileItem == typeof(IFormFile))
             {
-                TryLeaf(typeof(IFormFile), name, true, indexed: false, needed, target); return;
+                TryLeaf(typeof(IFormFile), name, true, indexed: false, needed, target, needsItem: true); return;
             }
             if (!member.IsComplexType)
             {
-                if (!TryLeaf(type, name, false, indexed: false, needed, target, rejectBlank: member.ConvertEmptyStringToNull, ownParser: true)) { Unsupported(MvcValueBinder); }
+                var declared = needed ? null : MvcModels.DeclaredDefault(model, member);
+                if (!TryLeaf(type, name, false, indexed: false, needed, target, rejectBlank: member.ConvertEmptyStringToNull, hasDefault: declared is not null, defaultValue: declared?.DefaultValue, ownParser: true)) { Unsupported(MvcValueBinder); }
                 return;
             }
             if (member.IsEnumerableType && member.ElementMetadata is { } element)
@@ -359,13 +364,13 @@ public sealed partial class TisiliaContractExporter
                 // CollectionModelBinder reads repeated values of the member's name for simple items, indexed names for models
                 if (!element.IsComplexType)
                 {
-                    if (!TryLeaf(element.ModelType, name, true, indexed: false, needed, target, rejectBlank: element.ConvertEmptyStringToNull, ownParser: true)) { Unsupported(MvcValueBinder); }
+                    if (!TryLeaf(element.ModelType, name, true, indexed: false, needed, target, rejectBlank: element.ConvertEmptyStringToNull, ownParser: true, needsItem: true)) { Unsupported(MvcValueBinder); }
                     return;
                 }
-                MvcObject(element, name, many: true, needed, target, ancestors, depth);
+                MvcObject(element, name, many: true, needed, target, ancestors, depth, MvcModels.Start(element));
                 return;
             }
-            MvcObject(member, name, many: false, needed, target, ancestors, depth);
+            MvcObject(member, name, many: false, needed, target, ancestors, depth, MvcModels.NestedStart(member, value));
         }
 
         void Unsupported(string reason) => bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", path,
