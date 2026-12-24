@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -13,14 +14,16 @@ namespace Tisilia.AspNetCore.Conformance;
 
 /// <summary>
 /// Trusted factory that builds CLR values from projected domain ASTs. It is deliberately not the
-/// HTTP body reader: the AST is rewritten by the contract model (extension entries inlined, discriminators first) and
-/// deserialized with a copy of the profile options in which paired types are constructed by their registration's
-/// <c>Construct</c> delegate and numbers/named literals are accepted in their canonical AST forms.
+/// HTTP body reader: the AST is rewritten by the contract model (extension entries inlined, discriminators first, the names a name-domain
+/// enum holds as their values) and deserialized with a copy of the profile options in which paired types are constructed by their
+/// registration's <c>Construct</c> delegate, enums are read from their integers whatever their converter reads, and numbers/named
+/// literals are accepted in their canonical AST forms.
 /// </summary>
 public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<PairedCodecRegistration> paired)
 {
     private readonly ConditionalWeakTable<JsonSerializerOptions, Dictionary<string, JsonSerializerOptions>> _domainOptions = new();
-    private readonly Dictionary<(Type Clr, Type Converter), PairedCodecRegistration> _byConverter = paired.Where(p => p.Construct is not null).ToDictionary(p => (p.ClrType, p.ConverterType), p => p);
+    private readonly Dictionary<(Type Clr, Type Converter), PairedCodecRegistration> _byConverter = paired.ToDictionary(p => (p.ClrType, p.ConverterType), p => p);
+    private readonly HashSet<string> _pairedModels = paired.Select(p => p.ModelId).ToHashSet(StringComparer.Ordinal);
 
     public object? Construct(JsonValue domain, TypeUse use, RunnerAdapter adapter)
     {
@@ -44,10 +47,13 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
         }
     }
 
-    /// <summary>Domain AST → the JSON the domain options understand (model-driven, lossless for everything else).</summary>
+    /// <summary>
+    /// Domain AST → the JSON the domain options understand (model-driven, lossless for everything else). What a paired registration's
+    /// <c>Project</c> wrote goes to its <c>Construct</c> as it is.
+    /// </summary>
     private JsonValue Rewrite(JsonValue value, TypeUse use)
     {
-        if (value is JsonNullValue || !index.Types.TryGetValue(use.TypeId, out var model))
+        if (value is JsonNullValue || _pairedModels.Contains(use.TypeId) || !index.Types.TryGetValue(use.TypeId, out var model))
         {
             return value;
         }
@@ -64,7 +70,7 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
                     {
                         entries.Add((entry.Name, Rewrite(entry.Value, prop.Use)));
                     }
-                    else if (entry.Name == "extensions" && shape.Extension is CaptureExtension capture && entry.Value is JsonObjectValue ext)
+                    else if (shape.Extension is CaptureExtension capture && entry.Name == shape.ExtensionProperty && entry.Value is JsonObjectValue ext)
                     {
                         entries.AddRange(ext.Entries.Select(e => (e.Name, Rewrite(e.Value, capture.Value))));
                     }
@@ -80,7 +86,9 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
             case ArrayShape a when value is JsonArrayValue arr:
                 return DomainAst.Array(arr.Items.Select(i => Rewrite(i, a.Element)));
             case MapShape m when value is JsonObjectValue mobj:
-                return DomainAst.Object(mobj.Entries.Select(e => (e.Name, Rewrite(e.Value, m.Value))));
+                return DomainAst.Object(mobj.Entries.Select(e => (Rewrite(DomainAst.String(e.Name), m.Key) is { } key && DomainProjector.KeyText(key) is { } text ? text : e.Name, Rewrite(e.Value, m.Value))));
+            case EnumShape { NameDomain: true } names when value is JsonStringValue name:
+                return names.Members.FirstOrDefault(e => (e.SerializedName ?? e.Name) == name.Value) is { } member ? DomainAst.Number(member.Value) : value;
             case BrandShape b:
                 return Rewrite(value, b.Base);
             case UnionShape u when value is JsonObjectValue uo:
@@ -140,9 +148,12 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
         {
             NumberHandling = source.NumberHandling | JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.AllowNamedFloatingPointLiterals,
         };
-        foreach (var reg in paired)
+        var typeLevel = paired.Where(p => IsTypeLevel(source, p)).ToList();
+        // before the application's own converters, which may read names alone; after the paired ones, which are inserted before it
+        o.Converters.Insert(0, new EnumDomainConverterFactory(typeLevel.Select(p => p.ClrType).ToHashSet()));
+        foreach (var reg in typeLevel)
         {
-            if (reg.Construct is not null && reg != root && IsTypeLevel(source, reg))
+            if (reg.Construct is not null && reg != root)
             {
                 o.Converters.Insert(0, new PairedDomainConverterFactory(reg));
             }
@@ -154,12 +165,7 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
             o.Converters.Insert(0, new PairedDomainConverterFactory(root));
         }
 
-        if (_byConverter.Count > 0)
-        {
-            var resolver = source.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver();
-            o.TypeInfoResolver = resolver.WithAddedModifier(SwapMemberConverters);
-        }
-
+        o.TypeInfoResolver = (source.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()).WithAddedModifier(SwapMemberConverters);
         o.MakeReadOnly(populateMissingResolver: true);
         return o;
     }
@@ -168,15 +174,68 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
     private static bool IsTypeLevel(JsonSerializerOptions source, PairedCodecRegistration reg)
         => Export.ClrTypeMapper.EffectiveConverterType(source, reg.ClrType) == reg.ConverterType;
 
-    /// <summary>Member-level [JsonConverter] attributes take precedence over options converters; swap them for the domain converter of that (type, converter) registration.</summary>
+    /// <summary>
+    /// Member-level converters take precedence over options converters; swap them for the domain converter of that (type, converter)
+    /// registration, and take the one of an enum without a registration away, so that the member is read as the options read its type.
+    /// </summary>
     private void SwapMemberConverters(JsonTypeInfo typeInfo)
     {
         foreach (var prop in typeInfo.Properties)
         {
-            if (prop.CustomConverter is { } converter && _byConverter.TryGetValue((Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType, converter.GetType()), out var reg))
+            if (Export.ClrTypeMapper.NamedConverter(prop) is not { } converter)
             {
-                prop.CustomConverter = new PairedDomainConverterFactory(reg);
+                continue;
             }
+
+            var type = Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType;
+            if (_byConverter.TryGetValue((type, converter.GetType()), out var reg))
+            {
+                prop.CustomConverter = reg.Construct is null ? prop.CustomConverter : new PairedDomainConverterFactory(reg);
+            }
+            else if (type.IsEnum)
+            {
+                prop.CustomConverter = null;
+            }
+        }
+    }
+}
+
+/// <summary>Reads an enum, as a value and as a property name, from the integer the contract holds for it; all but the paired ones.</summary>
+internal sealed class EnumDomainConverterFactory(IReadOnlySet<Type> paired) : JsonConverterFactory
+{
+    public override bool CanConvert(Type typeToConvert) => typeToConvert.IsEnum && !paired.Contains(typeToConvert);
+
+    public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)
+        => (JsonConverter)Activator.CreateInstance(typeof(EnumDomainConverter<>).MakeGenericType(typeToConvert))!;
+}
+
+internal sealed class EnumDomainConverter<T> : JsonConverter<T> where T : struct, Enum
+{
+    public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        return document.RootElement.ValueKind switch
+        {
+            JsonValueKind.Number => Parse(document.RootElement.GetRawText()),
+            JsonValueKind.String => Parse(document.RootElement.GetString()!),
+            _ => throw new JsonException("an enum is built from its integer"),
+        };
+    }
+
+    public override T ReadAsPropertyName(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => Parse(reader.GetString()!);
+
+    public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) => throw new NotSupportedException("domain options only read");
+
+    private static T Parse(string text)
+    {
+        var underlying = Enum.GetUnderlyingType(typeof(T));
+        try
+        {
+            return (T)Enum.ToObject(typeof(T), Convert.ChangeType(decimal.Parse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture), underlying, CultureInfo.InvariantCulture));
+        }
+        catch (Exception e) when (e is FormatException or OverflowException)
+        {
+            throw new JsonException("not an integer of the enum's underlying type");
         }
     }
 }

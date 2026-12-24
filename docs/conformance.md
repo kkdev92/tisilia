@@ -58,7 +58,8 @@ integers and decimals are number lexemes (decimal scale preserved, no exponent, 
 .NET shortest round-trip text (`NaN`/`Infinity`/`-Infinity` as strings), guids are lowercase `D`, bytes base64,
 dates/times/durations the System.Text.Json writer text, enums their integer value (an enum held by name the name the server
 writes for it), objects carry members in model
-order (absent members omitted, captured extension data under `extensions`), maps use the key codec's canonical text,
+order (absent members omitted, captured extension data under `extensions`, or `extensions2` where a member has that name),
+maps use the key codec's canonical text,
 unions carry the discriminator first. Values are rebuilt from the AST by trusted factories — the registration's
 `Construct` for paired types, and for everything else a copy of the profile options that reads canonical number/named
 float forms and swaps paired converters for the domain factory. That factory is not the HTTP body reader.
@@ -69,7 +70,8 @@ float forms and swaps paired converters for the domain factory. That factory is 
 
 - `response-round-trip:<type>` — `dotnet-write` → `ts-decode-response` → `compare` on both runners (`p = W(c)`, `D(p) ≡ c`)
 - `request-round-trip:<type>` — `ts-encode-request` → `dotnet-read` → `compare` on both runners (`c = R(E(q)) ≡ q`)
-- `key-round-trip:<type>` — key codecs in both directions (only for profiles without a `DictionaryKeyPolicy`)
+- `key-round-trip:<type>` — key codecs in both directions; under a `DictionaryKeyPolicy` only those of enums, whose names the
+  contract has
 - `negative-wire:<type>` — an invalid corpus derived from the wire shape that the decoder must reject with a codec failure
 - `domain-validation:<type>` — `validate-domain` accepts a valid value and rejects every other AST kind / range violation
 - `oracle-discrimination:<type>` — two different values must not compare equal (the oracle has discriminating power)

@@ -3,7 +3,7 @@ import { createCodecContext, type Codec } from "../src/codec/abi.js";
 import { CodecError } from "../src/codec/errors.js";
 import { TisiliaMap } from "../src/codec/map.js";
 import { scalarCodec, webNumbers } from "../src/codec/scalars.js";
-import { arrayCodec, brandCodec, enumCodec, enumNameCodec, mapCodec, nullableCodec, objectCodec, taggedUnionCodec } from "../src/codec/structural.js";
+import { arrayCodec, brandCodec, enumCodec, enumNameCodec, extensionPropertyOf, mapCodec, nullableCodec, objectCodec, taggedUnionCodec } from "../src/codec/structural.js";
 import { parseJson } from "../src/json/parser.js";
 import { writeJson } from "../src/json/writer.js";
 import { decimalFromString } from "../src/primitives/decimal.js";
@@ -262,6 +262,13 @@ describe("collections", () => {
   });
 });
 
+describe("extension data", () => {
+  it("is held under the first name that no declared property has", () => {
+    const named = (...names: string[]) => extensionPropertyOf(names.map((name) => ({ name })));
+    expect([named(), named("a", "Extensions"), named("extensions"), named("extensions2", "extensions"), named("extensions2")]).toEqual(["extensions", "extensions", "extensions2", "extensions3", "extensions"]);
+  });
+});
+
 describe("enum codec", () => {
   const color = enumCodec({
     id: "e",
@@ -322,6 +329,31 @@ describe("enum codec", () => {
     expect(clash.decodeResponse!(parseJson('"ab"'), ctx)).toBe(1);
     expect(clash.decodeKey!("AB", ctx)).toBe(2);
     expect(writeJson(clash.encodeRequest!(2, ctx))).toBe('"AB"');
+  });
+  it("reads a whole text as a name before reading it as a number or a list of names", () => {
+    // .NET 11: [JsonStringEnumMemberName("2")] One = 1, Two = 2 and [JsonStringEnumMemberName("a, b")] Pair = 3
+    const named = enumCodec({
+      id: "n",
+      typeId: "n",
+      underlying: "int32",
+      flags: false,
+      allowUndefinedInteger: true,
+      stringForm: true,
+      members: [
+        { name: "2", value: 1n },
+        { name: "Two", value: 2n },
+        { name: "a, b", value: 3n },
+      ],
+    });
+    for (const [text, value] of [["2", 1], [" 2 ", 1], ["Two", 2], ["a, b", 3], ["3", 3], ["7", 7]] as const) {
+      expect(named.decodeResponse!(parseJson(JSON.stringify(text)), ctx), text).toBe(value);
+      expect(named.decodeKey!(text, ctx), text).toBe(value);
+    }
+    expect([1, 2, 3, 7].map((v) => named.encodeKey!(v, ctx))).toEqual(["2", "Two", "a, b", "7"]);
+    // a value without a name is written as its number, which would be read as the member that is named so
+    const taken = enumCodec({ id: "t", typeId: "t", underlying: "int32", flags: false, allowUndefinedInteger: true, stringForm: true, members: [{ name: "2", value: 1n }] });
+    expect(() => taken.encodeKey!(2, ctx)).toThrow(expect.objectContaining({ code: "domain-rule" }));
+    expect(writeJson(taken.encodeRequest!(2, ctx))).toBe("2");
   });
   it.each(["int64", "uint64"] as const)("rejects unsafe numbers for %s enums before encoding them as a different value", (underlying) => {
     const c = enumCodec({ id: "e", typeId: "e", underlying, flags: false, allowUndefinedInteger: true, stringForm: false, members: [] });

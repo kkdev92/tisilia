@@ -5,7 +5,7 @@ import { createCodecContext, withContext, type Codec, type CodecContext } from "
 import { CodecError } from "../codec/errors.js";
 import { CodecRegistry } from "../codec/registry.js";
 import { scalarCodec, type NumberProfile, type ScalarName } from "../codec/scalars.js";
-import { arrayCodec, brandCodec, enumCodec, enumNameCodec, mapCodec, nullableCodec, objectCodec, taggedUnionCodec, type AdditionalPolicy, type DuplicatePolicy, type EnumMember, type NameMatching, type Presence, type PropertyDescriptor } from "../codec/structural.js";
+import { arrayCodec, brandCodec, enumCodec, enumNameCodec, extensionPropertyOf, mapCodec, nullableCodec, objectCodec, taggedUnionCodec, type AdditionalPolicy, type DuplicatePolicy, type EnumMember, type NameMatching, type Presence, type PropertyDescriptor } from "../codec/structural.js";
 import { xmlElementCodec, xmlEnumCodec, xmlItemsCodec, xmlTextCodec, type XmlMemberDescriptor } from "../codec/xml.js";
 import type { XmlScalarGrammar } from "../xml/lexical.js";
 import type { KeyComparer } from "../codec/map.js";
@@ -567,7 +567,7 @@ function buildBuiltin(lookup: ContractLookup, codec: ContractCodec): Codec<unkno
         duplicates: duplicatesOf(lookup, any?.duplicatePolicyId),
         readAdditional: readObject?.additional.kind ?? "ignore",
         writeAdditional: writeObject?.additional.kind ?? "ignore",
-        ...(extension !== undefined ? { extension: () => registry.get(extension), extensionProperty: "extensions" } : {}),
+        ...(extension !== undefined ? { extension: () => registry.get(extension), extensionProperty: extensionPropertyOf(shape.properties) } : {}),
         request: caps.request !== undefined,
         response: caps.response !== undefined,
         ...(writeObject?.referenceMetadata === true ? { referenceMetadata: true } : {}),

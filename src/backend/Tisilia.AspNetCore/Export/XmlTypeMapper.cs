@@ -80,7 +80,11 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
     {
         private readonly Dictionary<object, Node> _nodes = new(ReferenceEqualityComparer.Instance);
 
-        public Node Plan(Mapping.Mapping mapping, string path, MemberInfo? member = null)
+        /// <summary>
+        /// <paramref name="member"/> is the member of <paramref name="owner"/> that holds the value, itself or as an item: what is declared for
+        /// it decides how a DateTime is written, so a collection or text that two members share is planned for each.
+        /// </summary>
+        public Node Plan(Mapping.Mapping mapping, string path, MemberInfo? member = null, Type? owner = null)
         {
             if (_nodes.TryGetValue(mapping.Raw, out var known))
             {
@@ -95,7 +99,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
             switch (mapping.Kind)
             {
                 case "NullableMapping":
-                    return Plan(mapping.BaseMapping, path, member);
+                    return Plan(mapping.BaseMapping, path, member, owner);
                 case "EnumMapping":
                 {
                     var type = mapping.Type ?? throw new Unsupported($"{path}: an enum without its type");
@@ -109,7 +113,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
                 }
 
                 case "PrimitiveMapping":
-                    return Remember(mapping, Primitive(mapping, path, member));
+                    return Primitive(mapping, path, member, owner);
                 case "ArrayMapping":
                 {
                     var items = mapping.Items;
@@ -124,8 +128,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
                         throw new Unsupported($"{path}: a collection of xs:any items");
                     }
 
-                    var node = new ArrayNode(mapping.Type ?? typeof(object), item.Name, item.Namespace, item.IsNullable, Plan(item.Mapping, path + "[]"));
-                    return Remember(mapping, node);
+                    return new ArrayNode(mapping.Type ?? typeof(object), item.Name, item.Namespace, item.IsNullable, Plan(item.Mapping, path + "[]", member, owner));
                 }
 
                 case "StructMapping":
@@ -141,7 +144,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
             return node;
         }
 
-        private TextNode Primitive(Mapping.Mapping mapping, string path, MemberInfo? member)
+        private TextNode Primitive(Mapping.Mapping mapping, string path, MemberInfo? member, Type? owner)
         {
             if (mapping.CollapseWhitespace)
             {
@@ -165,7 +168,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
                 "Double" => new TextNode("float64", "xml-float"),
                 "Decimal" => new TextNode("decimal", "xml-decimal"),
                 // the round-trip form, by the DateTime's Kind (XmlCustomFormatter.FromDateTime): the declared wire narrows it as for JSON
-                "DateTime" => new TextNode(options.DateTimes.Find(member?.DeclaringType, member, null) switch
+                "DateTime" => new TextNode(options.DateTimes.Find(owner, member, null) switch
                 {
                     Bindings.DateTimeWire.Utc => "datetime-utc",
                     Bindings.DateTimeWire.Unspecified => "datetime-unspecified",
@@ -233,7 +236,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
                         throw new Unsupported($"{memberPath}: {(attribute.Any ? "[XmlAnyAttribute]" : attribute.IsSpecialXmlNamespace ? "an xml: attribute" : "an attribute that lists values")}");
                     }
 
-                    var value = Plan(attribute.Mapping, memberPath, m.MemberInfo);
+                    var value = Plan(attribute.Mapping, memberPath, m.MemberInfo, type);
                     node.Members.Add(new MemberPlan(attribute.Name, XmlMemberKind.Attribute, attribute.Name, attribute.Namespace, Text(value, memberPath), false, false, m.CanBeNull, conditional, Default(attribute, value, m, memberPath), m.MemberInfo, valueType));
                 }
                 else if (m.Text is { } text)
@@ -243,7 +246,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
                         throw new Unsupported($"{memberPath}: {(m.IsArrayLike ? "character content of a collection" : "character content with a Specified or ShouldSerialize condition")}");
                     }
 
-                    var value = Plan(text.Mapping, memberPath, m.MemberInfo);
+                    var value = Plan(text.Mapping, memberPath, m.MemberInfo, type);
                     node.Members.Add(new MemberPlan(m.Name, XmlMemberKind.Text, null, "", Text(value, memberPath), false, false, m.CanBeNull, false, null, m.MemberInfo, valueType));
                 }
                 else if (m.Elements.Count == 1)
@@ -256,7 +259,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
 
                     // [XmlElement] on a collection writes each value as an element of the parent (no ArrayMapping of its own)
                     var repeated = m.IsArrayLike && element.Mapping.Kind != "ArrayMapping";
-                    var value = Plan(element.Mapping, memberPath, m.MemberInfo);
+                    var value = Plan(element.Mapping, memberPath, m.MemberInfo, type);
                     node.Members.Add(new MemberPlan(element.Name, XmlMemberKind.Element, element.Name, element.Namespace, value, element.IsNullable, repeated, m.CanBeNull, conditional,
                         repeated ? null : Default(element, value, m, memberPath), m.MemberInfo, valueType));
                 }
