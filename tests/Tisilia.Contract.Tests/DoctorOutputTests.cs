@@ -34,6 +34,7 @@ public sealed class DoctorOutputTests
         ExportSucceeds = false,
         UnboundConverters = [new DoctorUnboundConverter("C", false, ["A", "B"], ["b", "d"], "register each type with TisiliaOptions.Codecs.AddPaired (ConverterType = typeof(C))")],
         ConformanceGaps = [new DoctorConformanceGap("P", ["Project", "Oracle"], ["E"], ["a"], "give the paired registration of 'P' Project, Oracle: conformance runs need them")],
+        ValidationGaps = [new DoctorValidationGap("controllers", ["a", "c"], "declare it with [ProducesResponseType<ValidationProblemDetails>(400)]"), new DoctorValidationGap("minimal APIs", ["d"], "declare it with ProducesValidationProblem()")],
     }, TisiliaJson.IndentedOptions))!.AsObject();
 
     [Fact]
@@ -53,6 +54,8 @@ public sealed class DoctorOutputTests
         Assert.Equal("""[{"converter":"C","factory":false,"types":2,"operations":2}]""", summary["unboundConverters"]!.ToJsonString());
         // each converter whose registrations lack delegates conformance runs need once, with those delegates
         Assert.Equal("""[{"converter":"P","missing":["Project","Oracle"],"types":1,"operations":1}]""", summary["conformanceGaps"]!.ToJsonString());
+        // the operations whose responses lack the answer of ASP.NET Core's validation: how many of each kind of API
+        Assert.Equal("""[{"api":"controllers","operations":2},{"api":"minimal APIs","operations":1}]""", summary["validationGaps"]!.ToJsonString());
         Assert.DoesNotContain("operationIds", stdout.ToString(), StringComparison.Ordinal);
     }
 
@@ -71,5 +74,7 @@ public sealed class DoctorOutputTests
         Assert.Contains("which is no id of this contract; stops the export as a whole; Fix:", text.ToString(), StringComparison.Ordinal);
         Assert.Contains("unbound converter C: 2 type(s) in 2 operation(s): A, B; Fix: register each type with", text.ToString(), StringComparison.Ordinal);
         Assert.Contains("conformance delegates missing for P (Project, Oracle): 1 type(s) in 1 operation(s): E; Fix: give the paired registration of 'P'", text.ToString(), StringComparison.Ordinal);
+        Assert.Contains("validation answer missing in controllers: 2 operation(s) answer 400 when a validation rule refuses an argument, and their responses do not have it: a, c; Fix: declare it with [ProducesResponseType", text.ToString(), StringComparison.Ordinal);
+        Assert.Contains("validation answer missing in minimal APIs: 1 operation(s) answer", text.ToString(), StringComparison.Ordinal);
     }
 }

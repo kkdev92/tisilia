@@ -5,8 +5,15 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Xml.Linq;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Tisilia.AspNetCore;
 using Tisilia.AspNetCore.Export;
 using Tisilia.Generator.Building;
 using Tisilia.Generator.Diagnostics;
@@ -30,6 +37,7 @@ public class DocumentationTests
         "nested type", "generic type", "generic nested type", "property", "field", "enum field", "constructor",
         "method without parameters", "method with by-reference and array parameters", "method with a multi-dimensional array",
         "method with a constructed generic", "method with a nullable value", "generic method", "method of a generic type",
+        "constructed generic method", "method of a constructed type", "inherited method of a constructed type", "property of a constructed type",
         "record", "indexer",
     ];
 
@@ -52,6 +60,10 @@ public class DocumentationTests
             "method with a nullable value" => widget.GetMethod(nameof(DocSamples.Widget.Maybe))!,
             "generic method" => widget.GetMethod(nameof(DocSamples.Widget.Pick))!,
             "method of a generic type" => typeof(DocSamples.Box<>).GetMethod(nameof(DocSamples.Box<int>.Put))!,
+            "constructed generic method" => widget.GetMethod(nameof(DocSamples.Widget.Pick))!.MakeGenericMethod(typeof(int)),
+            "method of a constructed type" => typeof(DocSamples.Box<int>).GetMethod(nameof(DocSamples.Box<int>.Put))!,
+            "inherited method of a constructed type" => typeof(DocSamples.IntBox).GetMethod(nameof(DocSamples.IntBox.Put))!,
+            "property of a constructed type" => typeof(DocSamples.Box<int>).GetProperty("Item")!,
             "record" => typeof(DocSamples.Point),
             "indexer" => widget.GetProperty("Item")!,
             _ => typeof(DocSamples.Widget),
@@ -65,6 +77,48 @@ public class DocumentationTests
         // C# standard §D.4.2; the compiler's own documentation file of this assembly is the reference
         var id = DocumentationId.Of(Member(name));
         Assert.True(CompilerIds.ContainsKey(id), $"'{id}' is not in the compiler's file; it has: {string.Join(", ", CompilerIds.Keys.Where(k => k.Contains("DocSamples", StringComparison.Ordinal)).Order(StringComparer.Ordinal))}");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_handler_with_a_type_argument_has_the_comments_of_its_definition(bool mvc)
+    {
+        // the controller inherits an action of Store<Order>, whose parameter is an Order here and a T in the source
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddTisilia(o => o.ApiId = "docs");
+        if (mvc)
+        {
+            builder.Services.AddControllers().ConfigureApplicationPartManager(m => m.FeatureProviders.Add(new OnlyOrders()));
+        }
+
+        await using var app = builder.Build();
+        if (mvc)
+        {
+            app.MapControllers();
+        }
+        else
+        {
+            app.MapPost("/orders", DocSamples.Handlers.Add<DocSamples.Order>).WithTisiliaOperation("docs.add");
+        }
+
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        var entries = export.Index!.Document.Documentation.ToDictionary(d => d.TargetId, d => d.Summary, StringComparer.Ordinal);
+        Assert.Equal("Adds an item.", entries["docs.add"]);
+        Assert.Equal("Whether to only check the item.", entries[Assert.Single(export.Index.Operations["docs.add"].Parameters).Id]);
+    }
+
+    private sealed class OnlyOrders : IApplicationFeatureProvider<ControllerFeature>
+    {
+        public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
+        {
+            feature.Controllers.Clear();
+            feature.Controllers.Add(typeof(DocSamples.OrderStore).GetTypeInfo());
+        }
     }
 
     [Fact]

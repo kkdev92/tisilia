@@ -38,16 +38,14 @@ public sealed partial class TisiliaContractExporter
     private static HashSet<string>? SelectGroup(TisiliaOptions options, string? group, List<ApiDescription> descriptions,
         RouteEndpoint[] endpoints, DiagnosticBag bag)
     {
-        var assigned = new HashSet<string>(StringComparer.Ordinal);
-        var duplicates = new HashSet<string>(StringComparer.Ordinal);
+        var operations = SelectedEndpoints.Read(endpoints, descriptions, selection: null, bag, out _);
+        // an operation refused by now may be the only one of its group
+        var readEvery = !bag.HasErrors;
         var populated = new HashSet<string>(StringComparer.Ordinal);
         var selected = group is null ? null : new HashSet<string>(StringComparer.Ordinal);
-        foreach (var description in descriptions)
+        foreach (var (operation, _, description) in operations)
         {
-            var operation = description.ActionDescriptor.EndpointMetadata.OfType<TisiliaOperationAttribute>().FirstOrDefault();
-            if (operation is null) { continue; }
             var id = operation.OperationId;
-            if (!assigned.Add(id)) { duplicates.Add(id); }
             if (description.GroupName is not { } name || !options.ContractGroups.ContainsKey(name))
             {
                 bag.Error(TisiliaCodes.ConfigInvalid, "SV01", "/operations", $"operation '{id}' has no registered contract group", [id],
@@ -57,22 +55,7 @@ public sealed partial class TisiliaContractExporter
             populated.Add(name);
             if (group == name) { selected?.Add(id); }
         }
-        // A hidden route can reuse a visible id under another verb. Never give it the visible route's hash.
-        var endpointIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var endpoint in endpoints)
-        {
-            if (endpoint.Metadata.GetMetadata<TisiliaOperationAttribute>() is not { } operation) { continue; }
-            if (!endpointIds.Add(operation.OperationId)) { duplicates.Add(operation.OperationId); }
-            if (!assigned.Contains(operation.OperationId))
-            {
-                bag.Error(TisiliaCodes.ConfigInvalid, "SV01", "/operations", "selected endpoint is absent from ApiExplorer; analysis is incomplete", [operation.OperationId]);
-            }
-        }
-        foreach (var id in duplicates)
-        {
-            bag.Error(TisiliaCodes.DuplicateId, "SV02", "/operations", $"operation '{id}' occurs more than once across the contract groups", [id]);
-        }
-        foreach (var name in options.ContractGroups.Keys.Except(populated, StringComparer.Ordinal))
+        foreach (var name in readEvery ? options.ContractGroups.Keys.Except(populated, StringComparer.Ordinal) : [])
         {
             bag.Error(TisiliaCodes.ConfigInvalid, "SV01", "/operations", $"contract group '{name}' contains no operation", [],
                 "check the ApiExplorer group name or remove the unused group");

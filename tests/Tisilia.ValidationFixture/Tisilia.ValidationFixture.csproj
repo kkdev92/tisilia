@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    An application whose arguments ASP.NET Core validates, which ValidationAnswerTests start and call. A project of its own, because
+    AddValidation runs a source generator of ASP.NET Core over every endpoint of the project that calls it.
+  -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Tisilia.ValidationFixture</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\backend\Tisilia.AspNetCore\Tisilia.AspNetCore.csproj" />
+  </ItemGroup>
+
+</Project>

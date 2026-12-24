@@ -565,7 +565,7 @@ internal sealed class XmlDocumentation
 /// </summary>
 internal static class DocumentationId
 {
-    public static string Of(MemberInfo member) => member switch
+    public static string Of(MemberInfo member) => Definition(member) switch
     {
         Type type => "T:" + TypeName(type),
         PropertyInfo property => "P:" + TypeName(property.DeclaringType!) + "." + Escape(property.Name) + Parameters(property.GetIndexParameters()),
@@ -576,6 +576,20 @@ internal static class DocumentationId
         EventInfo e => "E:" + TypeName(e.DeclaringType!) + "." + Escape(e.Name),
         _ => "",
     };
+
+    /// <summary>
+    /// The member as the source declares it. A method of <c>Crud&lt;Order&gt;</c> takes an <c>Order</c>, and its id has the type parameter
+    /// in that place (Type.GetMemberWithSameMetadataDefinitionAs, runtime v11.0.1).
+    /// </summary>
+    private static MemberInfo Definition(MemberInfo member)
+    {
+        if (member is MethodInfo { IsGenericMethod: true, IsGenericMethodDefinition: false } method)
+        {
+            member = method.GetGenericMethodDefinition();
+        }
+
+        return member is not Type && member.DeclaringType is { IsConstructedGenericType: true } type ? type.GetGenericTypeDefinition().GetMemberWithSameMetadataDefinitionAs(member) : member;
+    }
 
     /// <summary>A type as the T: id names its definition: namespace, then each enclosing type, each with its own arity.</summary>
     public static string TypeName(Type type)

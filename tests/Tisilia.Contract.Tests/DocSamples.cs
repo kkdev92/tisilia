@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Mvc;
 
 // Shapes for DocumentationTests: their documentation ids and comments, as the compiler writes them into this assembly's XML file.
 // Never called.
@@ -63,11 +64,43 @@ public class Box<T>
     /// <param name="value">value</param>
     public void Put(T value) { }
 
+    /// <summary>By key.</summary>
+    /// <param name="key">The key.</param>
+    public int this[T key] => 0;
+
     /// <summary>Inner.</summary>
     /// <typeparam name="A">A</typeparam>
     /// <typeparam name="B">B</typeparam>
     public class Inner<A, B> { }
 }
+
+/// <summary>A box of numbers.</summary>
+public class IntBox : Box<int> { }
+
+/// <summary>Handlers.</summary>
+public static class Handlers
+{
+    /// <summary>Adds an item.</summary>
+    /// <typeparam name="T">The type of the item.</typeparam>
+    /// <param name="item">The item.</param>
+    /// <param name="dryRun">Whether to only check the item.</param>
+    public static T Add<T>(T item, bool dryRun) => item;
+}
+
+/// <summary>Stores items.</summary>
+/// <typeparam name="T">The type of the items.</typeparam>
+[ApiController, NonController, Route("docs")]
+public abstract class Store<T> : ControllerBase
+{
+    /// <summary>Adds an item.</summary>
+    /// <param name="item">The item.</param>
+    /// <param name="dryRun">Whether to only check the item.</param>
+    [HttpPost, TisiliaOperation("docs.add")]
+    public ActionResult<T> Add(T item, bool dryRun) => item;
+}
+
+/// <summary>Stores orders.</summary>
+public sealed class OrderStore : Store<Order> { }
 
 /// <summary>Colours.</summary>
 public enum Color

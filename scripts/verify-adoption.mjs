@@ -199,6 +199,8 @@ try {
     assert.deepEqual(summary.unboundConverters.map(c => [c.converter, c.types, c.operations]), doctor.unboundConverters.map(c => [c.converter, c.types.length, c.operationIds.length]));
     // each converter whose registrations lack delegates conformance runs need once, likewise
     assert.deepEqual(summary.conformanceGaps.map(c => [c.converter, c.missing, c.types, c.operations]), doctor.conformanceGaps.map(c => [c.converter, c.missing, c.types.length, c.operationIds.length]));
+    // the operations whose responses lack the answer of ASP.NET Core's validation, for controllers and for minimal APIs
+    assert.deepEqual(summary.validationGaps.map(g => [g.api, g.operations]), doctor.validationGaps.map(g => [g.api, g.operationIds.length]));
     if (mode === "diagnostics") assert(doctor.causes.some(c => c.operationIds.includes("bad.date.one") && c.operationIds.includes("bad.date.two")));
     if (mode === "diagnostics") assert.deepEqual(doctor.unboundConverters.map(c => [c.converter, c.factory, c.types, c.operationIds, c.fix.includes("AddPaired (ConverterType = typeof(UnsupportedDateConverter))")]), [["UnsupportedDateConverter", false, ["System.DateTime"], ["bad.date.one", "bad.date.two"], true]]);
     report.diagnostics.push({ mode, code: expected, selected: doctor.selectedCount, analyzed: doctor.analyzedCount });

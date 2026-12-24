@@ -31,6 +31,9 @@ public sealed record ExportResult(DiagnosticBag Diagnostics, string? Text, JsonO
 
     /// <summary>One of the errors is a response that the metadata of its endpoint does not describe: declaring it is the fix.</summary>
     internal bool UndeclaredResponse { get; init; }
+
+    /// <summary>One of the operations lacks a response that its calls can get (<see cref="ValidationAnswer"/>). Only doctor asks for this.</summary>
+    internal bool UndeclaredValidation { get; init; }
 }
 
 /// <summary>
@@ -62,7 +65,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         }
     }
 
-    private ExportResult ExportCore(IReadOnlySet<string>? selection = null, string? group = null, bool readModuleFiles = true)
+    private ExportResult ExportCore(IReadOnlySet<string>? selection = null, string? group = null, bool readModuleFiles = true, bool diagnose = false)
     {
         var bag = new DiagnosticBag();
         var opts = options.Value;
@@ -130,49 +133,19 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             selection = SelectGroup(opts, group, descriptions, endpoints, bag);
             if (bag.HasErrors) { return new ExportResult(bag, null, null, 0); }
         }
-        var incomplete = false;
+        var operations = SelectedEndpoints.Read(endpoints, descriptions, selection, bag, out var incomplete);
         var undeclaredResponse = false;
-        foreach (var endpoint in endpoints.Where(e => e.Metadata.GetMetadata<TisiliaOperationAttribute>() is { } m && (selection is null || selection.Contains(m.OperationId))))
-        {
-            var selected = endpoint.Metadata.GetMetadata<TisiliaOperationAttribute>()!;
-            if (!descriptions.Any(d => d.ActionDescriptor.EndpointMetadata.OfType<TisiliaOperationAttribute>().Any(m => m.OperationId == selected.OperationId)))
-            {
-                incomplete = true;
-                bag.Error(TisiliaCodes.ConfigInvalid, "SV01", "/operations", "selected endpoint is absent from ApiExplorer; analysis is incomplete", [selected.OperationId]);
-            }
-        }
-        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var undeclaredValidation = false;
         var count = 0;
-        foreach (var description in descriptions)
+        foreach (var (metadata, endpoint, description) in operations)
         {
-            var metadata = description.ActionDescriptor.EndpointMetadata.OfType<TisiliaOperationAttribute>().FirstOrDefault();
-            if (metadata is null || (selection is not null && !selection.Contains(metadata.OperationId)))
-            {
-                continue;
-            }
-
             var opId = metadata.OperationId;
             var opPath = "/operations/" + count;
-            if (!seenIds.Add(opId))
-            {
-                bag.Error(TisiliaCodes.DuplicateId, "SV02", opPath, $"operation id '{opId}' is registered on more than one endpoint", [opId]);
-                continue;
-            }
-
             var isMvc = description.ActionDescriptor is ControllerActionDescriptor;
             var jsonOptions = isMvc ? (mvcJson ?? minimalJson) : minimalJson;
             ProfileContext Profile() => ProfileFor(jsonOptions, isMvc ? "mvc" : "minimal");
             ClrTypeMapper Mapper() => mappers[Profile().Profile.Id];
-            var matches = endpoints.Where(e => e.Metadata.GetMetadata<TisiliaOperationAttribute>()?.OperationId == opId
-                && e.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods.Contains(description.HttpMethod!, StringComparer.OrdinalIgnoreCase) == true
-                && (description.ActionDescriptor is not ControllerActionDescriptor controller || e.Metadata.GetMetadata<ControllerActionDescriptor>()?.Id == controller.Id)).ToArray();
-            if (matches.Length != 1)
-            {
-                incomplete = true;
-                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath, "selected endpoint cannot be uniquely matched to its ApiDescription; analysis is incomplete", [opId]);
-                continue;
-            }
-            var responseDeclaration = matches[0].Metadata.GetMetadata<TisiliaJsonOptionsMetadata>();
+            var responseDeclaration = endpoint.Metadata.GetMetadata<TisiliaJsonOptionsMetadata>();
             if (isMvc && responseDeclaration is not null && services.GetService<Microsoft.AspNetCore.Mvc.Infrastructure.IActionResultExecutor<JsonResult>>()?.GetType().FullName != "Microsoft.AspNetCore.Mvc.Infrastructure.SystemTextJsonResultExecutor")
             {
                 bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath, "declared MVC JsonResult options require the standard System.Text.Json result executor", [opId]);
@@ -185,9 +158,10 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             ProfileContext EventProfile() => ProfileFor(minimalJson, "minimal");
             ClrTypeMapper EventMapper() => mappers[EventProfile().Profile.Id];
             var conflicts = builder.ProfileConflicts.Count;
-            var reader = new OperationReader(description, metadata, isMvc, Profile, Mapper, ResponseProfile, ResponseMapper, EventProfile, EventMapper, opts.DateTimes, matches[0], services.GetRequiredService<ParameterPolicyFactory>(), services.GetService<Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider>(), opts.CustomBinding, builder, bag, opId, opPath, problemDetails, mapClientErrors, nullAsNoContent, documentation, services, xml);
+            var reader = new OperationReader(description, metadata, isMvc, Profile, Mapper, ResponseProfile, ResponseMapper, EventProfile, EventMapper, opts.DateTimes, endpoint, services.GetRequiredService<ParameterPolicyFactory>(), services.GetService<Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider>(), opts.CustomBinding, builder, bag, opId, opPath, problemDetails, mapClientErrors, nullAsNoContent, documentation, services, xml);
             var operation = reader.Read();
             undeclaredResponse |= reader.UndeclaredResponse;
+            undeclaredValidation |= diagnose && operation is not null && ValidationAnswer.IsUndeclared(operation, description, endpoint, HandlerMethod(description), services);
             foreach (var conflict in builder.ProfileConflicts.Skip(conflicts))
             {
                 var id = conflict.Id.StartsWith("type:", StringComparison.Ordinal) || conflict.Id.StartsWith("wire:", StringComparison.Ordinal) ? conflict.Id[5..] : conflict.Id;
@@ -246,6 +220,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 PairedBound = pairedBound,
                 Incomplete = incomplete,
                 UndeclaredResponse = undeclaredResponse,
+                UndeclaredValidation = undeclaredValidation,
             };
         }
 
@@ -264,7 +239,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             index = SemanticValidator.Validate(loaded, bag);
         }
 
-        return bag.HasErrors ? new ExportResult(bag, null, null, count) { PairedBound = pairedBound } : new ExportResult(bag, text, root, count, index, adapters) { PairedBound = pairedBound };
+        return (bag.HasErrors ? new ExportResult(bag, null, null, count) : new ExportResult(bag, text, root, count, index, adapters)) with { PairedBound = pairedBound, UndeclaredValidation = undeclaredValidation };
     }
 
     /// <summary>A declared DateTime wire whose type has no member of that name applies to nothing, and its member keeps the default.</summary>
@@ -316,7 +291,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 return null;
             }
 
-            var apiController = isMvc && description.ActionDescriptor.EndpointMetadata.OfType<ApiControllerAttribute>().Any();
+            var apiController = isMvc && description.ActionDescriptor is ControllerActionDescriptor action && SelectedEndpoints.IsApiController(action);
             ReadParameters(apiController);
 
             var responseTypes = ResponseMetadata(description, bag, opPath, opId);
@@ -334,7 +309,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
             var authorize = endpointMetadata.OfType<IAuthorizeData>().Any();
             var anonymous = endpointMetadata.OfType<IAllowAnonymous>().Any();
-            var pipeline = PipelineBindings(endpointMetadata, authorize, anonymous);
+            var pipeline = PipelineBindings(endpointMetadata, authorize, anonymous, apiController);
             Document(endpointMetadata, handler);
 
             if (endpointMetadata.OfType<TisiliaEventResumeAttribute>().Any() && !_responses.Any(r => r.Body is SseResponseBody))
@@ -581,6 +556,11 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 return false;
             }
 
+            if (IsReadTwice(name, location, pPath))
+            {
+                return false;
+            }
+
             // ParameterInfo.DefaultValue (what minimal APIs report) is DBNull.Value when the parameter declares no default — not a default of
             // its own, and distinct from an explicit null default; MVC reports null then (ProcessParameterDefaultValue). The default of a
             // model's parameter is not that of its members: MVC constructs the model either way
@@ -744,6 +724,37 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             _documentedParameters.Add((_parameters[^1].Id, p, scalarType));
             return true;
         }
+
+        /// <summary>
+        /// Whether the operation has a parameter for a value already, or one of the same name from another part of the request. The first
+        /// would be one text for two readers, and the arguments of a client have one key for both of the second.
+        /// </summary>
+        private bool IsReadTwice(string name, ParameterLocation location, string pPath)
+        {
+            // the names of route values, query parameters and headers ignore case; the keys of an object do not
+            if (_parameters.Any(other => other.Location == location && string.Equals(other.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': more than one parameter reads the {LocationName(location)} '{name}', which a client sends once", [opId],
+                    "read the value with one parameter, and convert it in the handler where another type is needed");
+                return true;
+            }
+
+            if (_parameters.FirstOrDefault(other => other.Name == name) is { } same)
+            {
+                bag.Error(TisiliaCodes.NameCollision, "SV52", pPath, $"operation '{opId}': the {LocationName(same.Location)} and the {LocationName(location)} have one name, '{name}', and the arguments of the client have one key for it", [opId],
+                    "give one of them another name ([FromQuery(Name = \"…\")], [FromHeader(Name = \"…\")]) or rename the route value");
+                return true;
+            }
+
+            return false;
+        }
+
+        private static string LocationName(ParameterLocation location) => location switch
+        {
+            ParameterLocation.Path => "route value",
+            ParameterLocation.Query => "query parameter",
+            _ => "header",
+        };
 
         /// <summary>What a type's BindAsync and the request pipeline read from the request, as the application declares it.</summary>
         private void ReadBindAsyncAndPipelineReads()
@@ -1303,7 +1314,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         }
 
         /// <summary>The pipeline behaviors the endpoint runs with.</summary>
-        private List<string> PipelineBindings(IList<object> endpointMetadata, bool authorize, bool anonymous)
+        private List<string> PipelineBindings(IList<object> endpointMetadata, bool authorize, bool anonymous, bool apiController)
         {
             var pipeline = new List<string>();
             if (problemDetails)
@@ -1317,7 +1328,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 pipeline.Add("tisilia.pipeline.authorization@0.1");
             }
 
-            if (isMvc && endpointMetadata.OfType<ApiControllerAttribute>().Any())
+            if (apiController)
             {
                 pipeline.Add("tisilia.pipeline.api-controller-validation@0.1");
             }

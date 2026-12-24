@@ -211,6 +211,10 @@ The client it runs is one of two, and the result says which:
 The result names the operations without a codec, for which there is nothing to observe. When cases fail it names each codec
 with its operations and its first failed case; `--report <file>` writes every case.
 
+The evidence of a run stands for all of its operations together: a case that fails leaves each of them unqualified
+(`evidence-failed`), also those that do not use the codec. While that codec waits for its fix, run the others by themselves with
+`--operation a,b`, and give their evidence to `generate`.
+
 Exit codes: 0 the evidence qualifies the client, 2 no TypeScript 6 or later, 3 the output is not the client of the contract, 5
 verdict failed, 6 the client does not compile or a runner could not be started, 7 without `--allow-execute-adapters`.
 

@@ -34,6 +34,8 @@
     <!-- the source generator, and endpoints compiled with it as their analyzer (ResponseInferenceTests) -->
     <ProjectReference Include="..\..\src\backend\Tisilia.AspNetCore.SourceGenerator\Tisilia.AspNetCore.SourceGenerator.csproj" />
     <ProjectReference Include="..\Tisilia.InferenceFixture\Tisilia.InferenceFixture.csproj" />
+    <!-- an application whose arguments ASP.NET Core validates (ValidationAnswerTests) -->
+    <ProjectReference Include="..\Tisilia.ValidationFixture\Tisilia.ValidationFixture.csproj" />
   </ItemGroup>
 
 </Project>

@@ -11,5 +11,6 @@
     <Project Path="../../tests/Tisilia.Contract.Tests/Tisilia.Contract.Tests.csproj" />
     <Project Path="../../tests/Tisilia.CultureOracle/Tisilia.CultureOracle.csproj" />
     <Project Path="../../tests/Tisilia.InferenceFixture/Tisilia.InferenceFixture.csproj" />
+    <Project Path="../../tests/Tisilia.ValidationFixture/Tisilia.ValidationFixture.csproj" />
   </Folder>
 </Solution>
