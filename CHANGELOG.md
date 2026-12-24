@@ -11,7 +11,8 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 Contracts describe what the server reads and writes in cases where they said something else: the JSON of nullable members with a
 converter, of collections, of enums and of dictionary keys, the models of controller actions, and the media type of a form. The
 client sends an empty string to a minimal API, and every item of a header list as one item. The Explorer shows values, and writes
-the code of a call, as the contract declares them.
+the code of a call, as the contract declares them. Portable projects with imports, projections, nullable members and definitions
+over scalars or arrays generate C# that compiles and does what their contract says.
 
 ### Compatibility
 
@@ -43,6 +44,18 @@ The tools of earlier versions refuse such a contract (SV01): update the CLI, the
 
 Export refuses three things it accepted: an endpoint that takes no media type its form can have (SV29), a member of a query model
 whose `DateTime` wire is declared `Local` (SV30), and the converters named above.
+
+The code that an earlier version generated for a portable project keeps working. To get the fixes below, run
+`tisilia codec generate` again, and export again: a definition over a builtin scalar has a type and a codec of its own in the
+contract then, and the scalar keeps the builtin ones. The class of a projection needs `ToClr` and `ToDomain`, also where the
+definition has one direction. Generation refuses projects that it accepted (SV40, SV41, SV42):
+
+- A program allows null, or a member to be absent, where its model does not, or a definition is nullable at its root. See
+  [null and absence](docs/portable.md#programs-models-and-definitions).
+- A program describes a model inline in another way than the definition of that model.
+- The two directions of a definition have different domains.
+- A request reads one of several tokens in a member that the response program does not have.
+- The id of a model begins with `std.`, or two ids become one name in the generated files.
 
 ### Changed
 
@@ -92,6 +105,19 @@ whose `DateTime` wire is declared `Local` (SV30), and the converters named above
   it, such as `ReadWrite`, was on.
 - A text field of the Explorer lost the focus at the 81st character, and with it the characters typed after that.
 - The curl line that the Explorer shows for a HEAD request waited for a body that no such response has. It uses `--head`.
+- The C# of a portable project did not compile when a program refers to a definition over a scalar or an array, or to one of an
+  imported project, when an array may be null, when two members have one name in PascalCase or a member has one that records have
+  already, such as `clone`, or in an application without implicit usings.
+- A portable project could not import two projects that import the same one, or refer to a definition of an import's import.
+- Export refused the contract of a portable definition with a `nullable` op around a JSON value, a token union or another
+  `nullable` op (SV12).
+- `conformance` reported failures for a portable definition with a projection, and for one whose directions carry different members.
+- A portable definition over a builtin scalar, such as `std.string`, took the place of the builtin codec in the whole contract.
+- A portable program described inline was left aside when its model has a definition that says something else.
+- The module of a portable project read a floating-point number with ten or more digits in its exponent by their count:
+  `1e-0000000001` was 0, and `1e0000000001` was refused.
+- `codec generate` left the files of a definition or a model that the project no longer has. The application did not compile with
+  them, and they were in the way of a new definition of the same name.
 
 ## [0.11.0-alpha] - 2026-12-23
 

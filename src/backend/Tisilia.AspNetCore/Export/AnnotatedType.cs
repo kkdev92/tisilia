@@ -290,7 +290,7 @@ internal sealed class AnnotatedType
         _ => null,
     };
 
-    private static bool IsFramework(Type type)
+    internal static bool IsFramework(Type type)
         => type.Assembly.GetName().Name?.StartsWith("System.", StringComparison.Ordinal) == true && type.Namespace?.StartsWith("System", StringComparison.Ordinal) == true;
 
     /// <summary>

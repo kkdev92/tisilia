@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as portable from "../../../../tests/fixtures/modules/demo.portable/demo.portable.portable.js";
+import * as portable from "../../../../tests/fixtures/portable/generated/demo.portable.portable.js";
 import { createCodecContext } from "../src/codec/abi.js";
 import { scalarCodec, type ScalarName } from "../src/codec/scalars.js";
 import type { JsonValue } from "../src/json/ast.js";
@@ -9,7 +9,8 @@ import { guid } from "../src/primitives/text.js";
 /**
  * The self-contained portable module carries its own copy of the scalar primitives (PortableTsPrelude.cs, ported from
  * src/frontend/runtime/src/primitives). These tests pin both sides to the same canonical forms and the same rejections over
- * the frozen sample Invoice fixture (tests/fixtures/modules/demo.portable), which uses every scalar family.
+ * the sample Invoice, which uses every scalar family, in the module that the generator writes today: PortableTests.cs keeps
+ * tests/fixtures/portable/generated the same as its output.
  */
 const ctx = createCodecContext();
 const context = { path: "" };

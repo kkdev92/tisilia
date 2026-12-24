@@ -22,7 +22,7 @@ public static partial class OwnedOutput
 {
     // A manifest records slash-separated names. Cleanup must compare the destinations that the
     // filesystem sees, so an older spelling cannot be mistaken for an obsolete output.
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+    internal static readonly StringComparer PathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     public static string ManifestText(GenerationManifest manifest) => JsonSerializer.Serialize(manifest, TisiliaJson.IndentedOptions) + "\n";
@@ -282,22 +282,32 @@ public static partial class OwnedOutput
         }
 
         // remove files the previous manifest owned that are no longer generated (never anything else)
-        if (previous is not null)
+        foreach (var old in previous?.Files ?? [])
         {
-            foreach (var old in previous.Files)
+            if (RemoveLeftover(root, old.Path, old.Digest, generated))
             {
-                // a path that leaves the output root, by its text or through a link, is not one generation wrote
-                var full = PathContainment.Resolve(root, old.Path);
-                if (full is not null && !generated.Contains(full) && PathContainment.LinkOnTheWay(root, full) is null
-                    && File.Exists(full) && LineEndings.StillWritten(File.ReadAllBytes(full), old.Digest))
-                {
-                    File.Delete(full);
-                    changed.Add(old.Path);
-                }
+                changed.Add(old.Path);
             }
         }
 
         ReportStaleCompiledFiles(root, plan, changed, bag);
+        return true;
+    }
+
+    /// <summary>
+    /// Deletes a file that the previous generation wrote and this one (<paramref name="generated"/>, full paths) does not, and returns whether it did. A file
+    /// that was edited stays, and so does a path that leaves the output root, by its text or through a link: it is not one generation wrote.
+    /// </summary>
+    internal static bool RemoveLeftover(string root, string path, string digest, HashSet<string> generated)
+    {
+        var full = PathContainment.Resolve(root, path);
+        if (full is null || generated.Contains(full) || PathContainment.LinkOnTheWay(root, full) is not null
+            || !File.Exists(full) || !LineEndings.StillWritten(File.ReadAllBytes(full), digest))
+        {
+            return false;
+        }
+
+        File.Delete(full);
         return true;
     }
 

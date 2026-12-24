@@ -621,10 +621,13 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
         }
     }
 
-    private static IReadOnlyList<Tisilia.Generator.TypeScript.GeneratedFile> Generate(ContractIndex index, string? moduleImport = null)
+    private static IReadOnlyList<Tisilia.Generator.TypeScript.GeneratedFile> Generate(ContractIndex index, string? moduleImport = null) => Generate(index, _ => moduleImport);
+
+    /// <summary>The generated client, whose registry imports each codec module by the specifier that <paramref name="moduleImport"/> gives for its artifact.</summary>
+    internal static IReadOnlyList<Tisilia.Generator.TypeScript.GeneratedFile> Generate(ContractIndex index, Func<Artifact, string?> moduleImport)
     {
         var bag = new DiagnosticBag();
-        var files = TsGenerator.Generate(index, new TsGenerationOptions { GeneratorVersion = "0.1.0-alpha", ModuleMode = ModuleMode.Bundler, ModuleImportResolver = (_, _) => moduleImport }, bag, out _);
+        var files = TsGenerator.Generate(index, new TsGenerationOptions { GeneratorVersion = "0.1.0-alpha", ModuleMode = ModuleMode.Bundler, ModuleImportResolver = (_, artifact) => moduleImport(artifact) }, bag, out _);
         Assert.NotNull(files); Assert.False(bag.HasErrors, string.Join("\n", bag.Items));
         return files;
     }
@@ -646,6 +649,12 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
         }
         if (usage is not null) { await File.WriteAllTextAsync(Path.Combine(_dir, "usage.ts"), usage); }
 
+        await TypeCheckAsync(_dir, ["generated/**/*.ts", "usage.ts"]);
+    }
+
+    /// <summary>The TypeScript files of a folder compile under the strict options, with the types of the built runtime.</summary>
+    internal static async Task TypeCheckAsync(string directory, string[] include, bool skipLibCheck = true)
+    {
         var root = FixtureTests.RepoRoot();
         var runtimeTypes = Path.Combine(root, "src", "frontend", "runtime", "dist", "index.d.ts");
         Assert.True(File.Exists(runtimeTypes), "build the runtime first (npm run build): " + runtimeTypes);
@@ -660,17 +669,17 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
                 exactOptionalPropertyTypes = true,
                 noUncheckedIndexedAccess = true,
                 noEmit = true,
-                skipLibCheck = true,
+                skipLibCheck,
                 paths = new Dictionary<string, string[]> { ["@kkdev92/tisilia-runtime"] = [runtimeTypes.Replace('\\', '/')] },
             },
-            include = new[] { "generated/**/*.ts", "usage.ts" },
+            include,
         };
-        await File.WriteAllTextAsync(Path.Combine(_dir, "tsconfig.json"), JsonSerializer.Serialize(tsconfig));
+        await File.WriteAllTextAsync(Path.Combine(directory, "tsconfig.json"), JsonSerializer.Serialize(tsconfig));
 
-        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = _dir };
+        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory };
         start.ArgumentList.Add(Path.Combine(root, "node_modules", "typescript", "bin", "tsc"));
         start.ArgumentList.Add("-p");
-        start.ArgumentList.Add(Path.Combine(_dir, "tsconfig.json"));
+        start.ArgumentList.Add(Path.Combine(directory, "tsconfig.json"));
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync(); var error = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();

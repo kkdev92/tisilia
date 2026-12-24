@@ -10,7 +10,7 @@ namespace Tisilia.Generator.Portable;
 /// <summary>One definition with its resolved programs.</summary>
 public sealed record LoadedDefinition(PortableDefinition Definition, string File, string ProjectId)
 {
-    /// <summary>The program the TypeScript request encoder writes: the response program when the request read has token unions, else the request program.</summary>
+    /// <summary>The program the TypeScript request encoder writes: the request program, with what the response program writes wherever the request reads one of several tokens.</summary>
     public Program? CanonicalWriter { get; init; }
 
     /// <summary>
@@ -19,6 +19,9 @@ public sealed record LoadedDefinition(PortableDefinition Definition, string File
     /// programs' object/tagged-union op (one program per direction).
     /// </summary>
     public bool Synthesized { get; init; }
+
+    /// <summary>The domain type of the definition: both directions have the same one.</summary>
+    internal string DomainTypeId => (Definition.Request ?? Definition.Response)!.DomainTypeId;
 }
 
 /// <summary>A project with its transitive imports resolved.</summary>
@@ -39,13 +42,42 @@ public sealed class LoadedPortableProject
 
     /// <summary>Builtin structural equivalences of the synthesized definitions (declared for the module manifest like the project's own).</summary>
     public IReadOnlyList<Equivalence> SynthesizedEquivalences { get; init; } = [];
+
+    /// <summary>This project and every project its imports lead to, each once.</summary>
+    internal IReadOnlyList<LoadedPortableProject> Closure
+    {
+        get
+        {
+            if (field is null)
+            {
+                var closure = new List<LoadedPortableProject> { this };
+                for (var i = 0; i < closure.Count; i++)
+                {
+                    foreach (var import in closure[i].Imports)
+                    {
+                        if (!closure.Contains(import))
+                        {
+                            closure.Add(import);
+                        }
+                    }
+                }
+
+                field = closure;
+            }
+
+            return field;
+        }
+    }
+
+    /// <summary>The project that declares a model, whose namespace holds the model's record.</summary>
+    internal LoadedPortableProject OwnerOf(string modelId) => Closure.First(p => p.Project.Models.Any(m => m.Id == modelId));
 }
 
 /// <summary>
 /// Loads a <c>tisilia.portable-project</c> with its definitions and imports and applies SV40–SV42: import digests and
-/// project-level cycles, id uniqueness across the import closure, builtin scalar/representation correspondence,
-/// program/model correspondence, token unions only on the read side with all branches reaching the same domain
-/// and a unique writer, productive recursion through refs.
+/// project-level cycles, id uniqueness across the import closure, distinct names in the generated files, builtin
+/// scalar/representation correspondence, program/model correspondence, token unions only on the read side with all
+/// branches reaching the same domain and a unique writer, productive recursion through refs.
 /// </summary>
 public static class PortableProjectLoader
 {
@@ -162,15 +194,20 @@ public static class PortableProjectLoader
         {
             foreach (var (id, def) in imported.DefinitionsById)
             {
-                if (!byId.TryAdd(id, def))
+                // imports that lead to one project provide the same definition, not two of one id
+                if (!byId.TryAdd(id, def) && !ReferenceEquals(byId[id], def))
                 {
-                    bag.Error(TisiliaCodes.PortableProject, "SV40", "/imports", $"definition id '{id}' is provided by more than one imported project", [id]);
+                    bag.Error(TisiliaCodes.PortableProject, "SV40", "/imports", $"definition id '{id}' is provided by more than one imported project", [id],
+                        fix: def.Synthesized ? $"declare a definition for model '{id}' in the project that declares the model, and refer to it where the programs describe the model inline" : null);
                 }
             }
 
             foreach (var (id, model) in imported.Models)
             {
-                models.TryAdd(id, model);
+                if (!models.TryAdd(id, model) && !ReferenceEquals(models[id], model))
+                {
+                    bag.Error(TisiliaCodes.PortableProject, "SV40", "/imports", $"model id '{id}' is declared by more than one imported project", [id]);
+                }
             }
         }
 
@@ -211,6 +248,7 @@ public static class PortableProjectLoader
             }
         }
 
+        CheckModels(result, bag);
         var validated = definitions.Select(d => Validate(d, result, bag, discriminators)).ToList();
         var final = new LoadedPortableProject
         {
@@ -218,7 +256,7 @@ public static class PortableProjectLoader
             File = full,
             Directory = dir,
             Definitions = validated,
-            DefinitionsById = ById(validated.Concat(imports.SelectMany(i => i.Definitions))),
+            DefinitionsById = ById(validated.Concat(imports.SelectMany(i => i.DefinitionsById.Values))),
             Models = models,
             Imports = imports,
             CsharpOutput = result.CsharpOutput,
@@ -227,16 +265,132 @@ public static class PortableProjectLoader
         };
         CheckRecursion(final, bag);
         var complete = Synthesize(final, bag);
-        foreach (var loadedDefinition in complete.Definitions.Where(d => !PortableModel.IsCsTypeName(d.Definition.ClrType)))
+        CheckNames(complete, bag);
+        if (!bag.HasErrors)
         {
-            var id = loadedDefinition.Definition.Id;
-            bag.Error(TisiliaCodes.PortableProject, "SV40", loadedDefinition.Synthesized ? $"/models/{id}/clrIdentity" : $"/{id}/clrType",
-                $"the CLR type of '{id}', '{loadedDefinition.Definition.ClrType}', is not a type name: it is written into the generated C# as it is", [id],
+            CheckInline(complete, bag);
+        }
+
+        foreach (var (definition, clrType) in complete.Definitions.Select(d => (d, d.Synthesized ? models[d.DomainTypeId].ClrIdentity : d.Definition.ClrType)).Where(d => !PortableModel.IsCsTypeName(d.Item2)))
+        {
+            var id = definition.Definition.Id;
+            bag.Error(TisiliaCodes.PortableProject, "SV40", definition.Synthesized ? $"/models/{id}/clrIdentity" : $"/{id}/clrType",
+                $"the CLR type of '{id}', '{clrType}', is not a type name" + (definition.Synthesized ? "" : ": it is written into the generated C# as it is"), [id],
                 fix: "name the type as C# source does, for example Demo.Orders.OrderId or System.Collections.Generic.List<int>");
         }
 
         loaded[full] = complete;
         return complete;
+    }
+
+    /// <summary>What the generated records need of the project's own models, whether a program reaches them or not.</summary>
+    private static void CheckModels(LoadedPortableProject project, DiagnosticBag bag)
+    {
+        foreach (var model in project.Project.Models)
+        {
+            var path = "/models/" + model.Id;
+            if (model.Id.StartsWith("std.", StringComparison.Ordinal))
+            {
+                bag.Error(TisiliaCodes.PortableProject, "SV40", path, $"model id '{model.Id}' is reserved: ids that begin with 'std.' name the builtin scalars", [model.Id]);
+            }
+
+            IReadOnlyList<TypeUse> uses = model.Shape switch
+            {
+                ObjectShape o => o.Properties.Select(p => p.Use).ToList(),
+                ArrayShape a => [a.Element],
+                UnionShape u => u.Variants.Select(v => v.Use).ToList(),
+                _ => [],
+            };
+            foreach (var unknown in uses.Where(u => !project.Models.ContainsKey(u.TypeId) && !ContractBuilderStdType(u.TypeId)))
+            {
+                bag.Error(TisiliaCodes.UnresolvedReference, "SV03", path, $"model '{model.Id}' uses type '{unknown.TypeId}', which is not a model of the project or its imports", [model.Id, unknown.TypeId]);
+            }
+
+            switch (model.Shape)
+            {
+                case ObjectShape shape when shape.Properties.GroupBy(p => p.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1) is { } twice:
+                    bag.Error(TisiliaCodes.PortableProject, "SV40", path, $"model '{model.Id}' declares property '{twice.Key}' more than once", [model.Id]);
+                    break;
+                case ArrayShape when IsArrayOfItself(model, project):
+                    bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", path, $"array model '{model.Id}' is an array of itself: C# has no type for it", [model.Id],
+                        fix: "put an object model between the array and its elements");
+                    break;
+                case UnionShape union:
+                    foreach (var variant in union.Variants.Where(v => project.Models.ContainsKey(v.Use.TypeId) && project.Project.Models.All(m => m.Id != v.Use.TypeId)))
+                    {
+                        bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", path, $"variant '{variant.Tag}' of union model '{model.Id}' is a model of another project: its record is generated there and does not derive from the union's", [model.Id, variant.Use.TypeId],
+                            fix: "declare the union and its variants in one project");
+                    }
+
+                    break;
+            }
+        }
+    }
+
+    private static bool IsArrayOfItself(Model model, LoadedPortableProject project)
+    {
+        var passed = new HashSet<string>(StringComparer.Ordinal);
+        for (var at = model; at?.Shape is ArrayShape array; at = project.Models.GetValueOrDefault(array.Element.TypeId))
+        {
+            if (!passed.Add(at.Id))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The names in the generated files that come from ids: two of one name would not compile, or would be declared as one type.</summary>
+    private static void CheckNames(LoadedPortableProject project, DiagnosticBag bag)
+    {
+        foreach (var same in project.Closure.GroupBy(p => PortableModel.Namespace(p.Project.ProjectId), StringComparer.Ordinal).Where(g => g.Count() > 1))
+        {
+            bag.Error(TisiliaCodes.PortableProject, "SV40", "/projectId", $"projects {string.Join(" and ", same.Select(p => $"'{p.Project.ProjectId}'"))} generate C# in one namespace, {same.Key}", same.Select(p => p.Project.ProjectId).ToList(),
+                fix: "give the projects ids that differ in more than case and punctuation");
+        }
+
+        foreach (var loaded in project.Definitions.Where(d => !d.Synthesized && project.Models.ContainsKey(d.Definition.Id) && d.DomainTypeId != d.Definition.Id))
+        {
+            bag.Error(TisiliaCodes.PortableProject, "SV40", "/" + loaded.Definition.Id, $"definition id '{loaded.Definition.Id}' is the id of a model that is not the definition's domain", [loaded.Definition.Id],
+                fix: "give the definition another id");
+        }
+
+        var ns = PortableModel.Namespace(project.Project.ProjectId);
+        var csharp = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [PortableModel.RegistrationsName(project.Project.ProjectId)] = "the registrations of the project",
+        };
+        foreach (var other in project.Closure.Where(p => PortableModel.Namespace(p.Project.ProjectId).StartsWith(ns + ".", StringComparison.Ordinal)))
+        {
+            csharp.TryAdd(PortableModel.Namespace(other.Project.ProjectId)[(ns.Length + 1)..].Split('.')[0], $"the namespace of project '{other.Project.ProjectId}'");
+        }
+
+        foreach (var loaded in project.Definitions)
+        {
+            Take(csharp, PortableModel.ConverterName(loaded.Definition), $"the converter of definition '{loaded.Definition.Id}'", "/" + loaded.Definition.Id, loaded.Definition.Id, "give the definition another id");
+        }
+
+        var typescript = PortableModel.TsDeclaredTypes.ToDictionary(name => name, _ => "a type of the generated declarations", StringComparer.Ordinal);
+        foreach (var model in project.Project.Models.Where(m => m.Shape is ObjectShape or UnionShape))
+        {
+            var name = PortableModel.Pascal(model.TsName);
+            if (Take(csharp, name, $"model '{model.Id}'", "/models/" + model.Id, model.Id, "give the model another tsName"))
+            {
+                Take(typescript, name, $"model '{model.Id}'", "/models/" + model.Id, model.Id, "give the model another tsName");
+            }
+        }
+
+        bool Take(Dictionary<string, string> taken, string name, string what, string path, string id, string fix)
+        {
+            if (taken.TryAdd(name, what))
+            {
+                return true;
+            }
+
+            bag.Error(TisiliaCodes.PortableProject, "SV40", path, $"{what} and {taken[name]} have the same name in the generated files, '{name}'", [id], fix: fix);
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------ SV41 / SV42
@@ -249,12 +403,14 @@ public static class PortableProjectLoader
         if (def.Response is { } response)
         {
             CheckProgram(response.Program, response.DomainTypeId, project, bag, path + "/response/program", allowTokenUnion: false, def.Id, discriminators);
+            CheckNulls(response.Program, response.DomainTypeId, project, bag, path + "/response/program", def.Id, request: false);
             CheckDirectionRefs(response, project, bag, path + "/response");
         }
 
         if (def.Request is { } request)
         {
             CheckProgram(request.Program, request.DomainTypeId, project, bag, path + "/request/program", allowTokenUnion: true, def.Id, discriminators);
+            CheckNulls(request.Program, request.DomainTypeId, project, bag, path + "/request/program", def.Id, request: true);
             CheckDirectionRefs(request, project, bag, path + "/request");
             if (ContainsTokenUnion(request.Program))
             {
@@ -266,14 +422,20 @@ public static class PortableProjectLoader
                 {
                     bag.Error(TisiliaCodes.PortableTokenUnion, "SV41", path + "/request/program", $"definition '{def.Id}' reads a token union, so its response program must have the same domain type and projection as the request", [def.Id]);
                 }
-                else
+                else if ((writer = Writer(request.Program, def.Response.Program, project)) is null)
                 {
-                    writer = def.Response.Program;
+                    bag.Error(TisiliaCodes.PortableTokenUnion, "SV41", path + "/request/program", $"definition '{def.Id}' reads a token union where its response program writes nothing: the request encoder needs the response side's unique writer", [def.Id]);
                 }
             }
             else
             {
                 writer = request.Program;
+            }
+
+            if (def.Response is { } other && other.DomainTypeId != request.DomainTypeId && !ContainsTokenUnion(request.Program))
+            {
+                bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", path + "/response/domainTypeId", $"definition '{def.Id}' reads '{request.DomainTypeId}' and writes '{other.DomainTypeId}': both directions of a definition have one domain type", [def.Id],
+                    fix: "give both directions one model; a member that only one direction carries is optional in the model");
             }
         }
 
@@ -285,6 +447,49 @@ public static class PortableProjectLoader
         return loaded with { CanonicalWriter = writer };
     }
 
+    /// <summary>
+    /// What the request encoder writes: the request program, with the response program's node wherever the request reads one of several tokens. Null when
+    /// the response program has no node there.
+    /// </summary>
+    private static Program? Writer(Program request, Program? response, LoadedPortableProject project)
+    {
+        if (!ContainsTokenUnion(request))
+        {
+            return request;
+        }
+
+        // null is decided by the request's own nullable op, and a ref of the response stands for the program it names
+        for (var passed = new HashSet<string>(StringComparer.Ordinal); response is RefOp or NullableOp;)
+        {
+            response = response is NullableOp inner ? inner.Value
+                : response is RefOp reference && passed.Add(reference.DefinitionId) ? project.DefinitionsById.GetValueOrDefault(reference.DefinitionId)?.Definition.Response?.Program : null;
+        }
+
+        switch (request)
+        {
+            case TokenUnionOp:
+                return response;
+            case NullableOp nullable:
+                return Writer(nullable.Value, response, project) is { } value ? nullable with { Value = value } : null;
+            case ArrayOp array:
+                return Writer(array.Element, (response as ArrayOp)?.Element, project) is { } element ? array with { Element = element } : null;
+            case ObjectOp obj:
+            {
+                var members = obj.Members.Select(m => (Member: m, Node: Writer(m.Node, (response as ObjectOp)?.Members.FirstOrDefault(r => r.Name == m.Name)?.Node, project))).ToList();
+                return members.All(m => m.Node is not null) ? obj with { Members = members.Select(m => m.Member with { Node = m.Node! }).ToList() } : null;
+            }
+
+            case TaggedUnionOp tagged:
+            {
+                var branches = tagged.Branches.Select(b => (Branch: b, Node: Writer(b.Node, (response as TaggedUnionOp)?.Branches.FirstOrDefault(r => r.Tag == b.Tag)?.Node, project))).ToList();
+                return branches.All(b => b.Node is not null) ? tagged with { Branches = branches.Select(b => b.Branch with { Node = b.Node! }).ToList() } : null;
+            }
+
+            default:
+                return request;
+        }
+    }
+
     private static void CheckDirectionRefs(PortableDirection direction, LoadedPortableProject project, DiagnosticBag bag, string path)
     {
         if (!project.Models.ContainsKey(direction.DomainTypeId) && !ContractBuilderStdType(direction.DomainTypeId))
@@ -292,14 +497,14 @@ public static class PortableProjectLoader
             bag.Error(TisiliaCodes.UnresolvedReference, "SV03", path + "/domainTypeId", $"domain type '{direction.DomainTypeId}' is not a model of the project or its imports", [direction.DomainTypeId]);
         }
 
-        if (direction.ProjectionId != Builtins.ProjectionIdentity && !project.Project.Projections.Any(p => p.Id == direction.ProjectionId) && !project.Imports.Any(i => i.Project.Projections.Any(p => p.Id == direction.ProjectionId)))
+        if (direction.ProjectionId != Builtins.ProjectionIdentity && !project.Closure.Any(p => p.Project.Projections.Any(x => x.Id == direction.ProjectionId)))
         {
-            bag.Error(TisiliaCodes.UnresolvedReference, "SV22", path + "/projectionId", $"projection '{direction.ProjectionId}' is neither the identity builtin nor declared in the project", [direction.ProjectionId]);
+            bag.Error(TisiliaCodes.UnresolvedReference, "SV22", path + "/projectionId", $"projection '{direction.ProjectionId}' is neither the identity builtin nor declared in the project or its imports", [direction.ProjectionId]);
         }
 
-        if (!project.Project.Equivalences.Any(e => e.Id == direction.EquivalenceId) && !project.Imports.Any(i => i.Project.Equivalences.Any(e => e.Id == direction.EquivalenceId)))
+        if (!project.Closure.Any(p => p.Project.Equivalences.Any(e => e.Id == direction.EquivalenceId)))
         {
-            bag.Error(TisiliaCodes.UnresolvedReference, "SV21", path + "/equivalenceId", $"equivalence '{direction.EquivalenceId}' is not declared in the project", [direction.EquivalenceId]);
+            bag.Error(TisiliaCodes.UnresolvedReference, "SV21", path + "/equivalenceId", $"equivalence '{direction.EquivalenceId}' is not declared in the project or its imports", [direction.EquivalenceId]);
         }
     }
 
@@ -318,6 +523,7 @@ public static class PortableProjectLoader
     /// <summary>
     /// The domain type a program produces, checked against the declared model shape at every level. <paramref name="discriminator"/>
     /// is set for the object program of a tagged-union branch: that member is implicit (written by the union) and must not be declared.
+    /// It is implicit too where a program describes the model of a variant outside its union, as the variant's own converter reads and writes it.
     /// </summary>
     private static void CheckProgram(Program program, string domainTypeId, LoadedPortableProject project, DiagnosticBag bag, string path, bool allowTokenUnion, string definitionId, Dictionary<string, string> discriminators, string? discriminator = null)
     {
@@ -394,6 +600,7 @@ public static class PortableProjectLoader
                     return;
                 }
 
+                discriminator ??= PortableModel.VariantOf(project, domainTypeId) is { } alone ? PortableModel.DiscriminatorOf(project, alone.Union.Id) : null;
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 var i = 0;
                 foreach (var member in obj.Members)
@@ -416,11 +623,6 @@ public static class PortableProjectLoader
                     {
                         bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", mp, $"object member '{member.Name}' has no property in model '{domainTypeId}'", [definitionId]);
                         continue;
-                    }
-
-                    if (member.Node is NullableOp != prop.Use.SemanticNullable && member.Node is not NullableOp && prop.Use.SemanticNullable)
-                    {
-                        bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", mp, $"member '{member.Name}' is nullable in the model but the program has no nullable op", [definitionId]);
                     }
 
                     CheckProgram(member.Node, prop.Use.TypeId, project, bag, mp + "/node", allowTokenUnion, definitionId, discriminators);
@@ -460,9 +662,10 @@ public static class PortableProjectLoader
                         bag.Error(TisiliaCodes.PortableTokenUnion, "SV41", bp, "nested token unions are not allowed", [definitionId]);
                     }
 
-                    if (RootToken(branch.Node) is { } root && root != branch.Token)
+                    var read = PortableModel.Tokens(project, branch.Node, request: true);
+                    if (branch.Node is not (NullableOp or TokenUnionOp) && read.Count > 0 && (read.Count > 1 || read[0] != branch.Token))
                     {
-                        bag.Error(TisiliaCodes.PortableTokenUnion, "SV41", bp, $"branch for token '{branch.Token}' reads a '{root}' node", [definitionId]);
+                        bag.Error(TisiliaCodes.PortableTokenUnion, "SV41", bp, $"branch for token '{branch.Token}' reads a {(read.Count > 1 ? "node of several tokens" : $"'{read[0]}' node")}", [definitionId]);
                     }
 
                     // every branch reaches the same domain (the position's domain type)
@@ -543,6 +746,95 @@ public static class PortableProjectLoader
         }
     }
 
+    /// <summary>
+    /// Null and absence are the same in the program and in the model at every position. A record has one null for both, so a program that reads a null
+    /// into a member the model requires would give the application a null its type does not allow, and one that always writes a
+    /// member the model can be without would have nothing to write.
+    /// </summary>
+    private static void CheckNulls(Program program, string domainTypeId, LoadedPortableProject project, DiagnosticBag bag, string path, string definitionId, bool request)
+    {
+        switch (program)
+        {
+            case NullableOp nullable:
+                bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", path, "a nullable op where no null can be: it belongs around the node of a nullable or optional member, or of a nullable array element", [definitionId],
+                    fix: "take the nullable op out; a definition is used as nullable by a nullable op around the ref to it, and a token union by one around the union");
+                CheckNulls(nullable.Value, domainTypeId, project, bag, path + "/value", definitionId, request);
+                return;
+            case ArrayOp array when project.Models.GetValueOrDefault(domainTypeId)?.Shape is ArrayShape shape:
+                if (array.Element is NullableOp != shape.Element.SemanticNullable)
+                {
+                    bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", path + "/element", shape.Element.SemanticNullable
+                        ? $"the elements of '{domainTypeId}' are nullable in the model but the program has no nullable op"
+                        : $"the elements of '{domainTypeId}' are not nullable in the model but the program has a nullable op", [definitionId]);
+                }
+
+                CheckNulls(WithoutNull(array.Element), shape.Element.TypeId, project, bag, path + "/element", definitionId, request);
+                return;
+            case ObjectOp obj when project.Models.GetValueOrDefault(domainTypeId)?.Shape is ObjectShape shape:
+                for (var i = 0; i < obj.Members.Count; i++)
+                {
+                    var member = obj.Members[i];
+                    if (shape.Properties.FirstOrDefault(p => p.Name == member.Name) is not { } prop)
+                    {
+                        continue;
+                    }
+
+                    var mp = path + "/members/" + i;
+                    var canBeAbsent = prop.Presence == Presence.Optional;
+                    if (prop.Use.SemanticNullable && member.Node is not NullableOp)
+                    {
+                        bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", mp, $"member '{member.Name}' is nullable in the model but the program has no nullable op", [definitionId]);
+                    }
+                    else if (member.Node is NullableOp && !prop.Use.SemanticNullable && !canBeAbsent)
+                    {
+                        bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", mp, $"member '{member.Name}' has a nullable op but is required and not nullable in the model", [definitionId],
+                            fix: "make the property nullable or optional in the model, or take the nullable op out");
+                    }
+                    else if (request && member.Presence == Presence.Optional && !canBeAbsent && !prop.Use.SemanticNullable)
+                    {
+                        bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", mp, $"member '{member.Name}' can be left out of a request but is required and not nullable in the model", [definitionId],
+                            fix: "make the member required in the request program, or the property optional or nullable in the model");
+                    }
+                    else if (!request && member.Presence == Presence.Required && canBeAbsent && member.Node is not NullableOp)
+                    {
+                        bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", mp, $"member '{member.Name}' is always written in a response but is optional in the model", [definitionId],
+                            fix: "make the member optional in the response program or put a nullable op around its node, or make the property required in the model");
+                    }
+
+                    CheckNulls(WithoutNull(member.Node), prop.Use.TypeId, project, bag, mp + "/node", definitionId, request);
+                }
+
+                return;
+            case TokenUnionOp union:
+                for (var i = 0; i < union.Branches.Count; i++)
+                {
+                    CheckNulls(union.Branches[i].Node, domainTypeId, project, bag, path + "/branches/" + i + "/node", definitionId, request);
+                }
+
+                return;
+            case TaggedUnionOp tagged when project.Models.GetValueOrDefault(domainTypeId)?.Shape is UnionShape union:
+                for (var i = 0; i < tagged.Branches.Count; i++)
+                {
+                    if (union.Variants.FirstOrDefault(v => v.Tag == tagged.Branches[i].Tag) is { } variant)
+                    {
+                        CheckNulls(tagged.Branches[i].Node, variant.Use.TypeId, project, bag, path + "/branches/" + i + "/node", definitionId, request);
+                    }
+                }
+
+                return;
+        }
+    }
+
+    private static Program WithoutNull(Program program)
+    {
+        while (program is NullableOp nullable)
+        {
+            program = nullable.Value;
+        }
+
+        return program;
+    }
+
     /// <summary>Definitions by id; a duplicate id was already reported as SV40, the first declaration wins so loading can continue.</summary>
     private static Dictionary<string, LoadedDefinition> ById(IEnumerable<LoadedDefinition> definitions)
     {
@@ -558,12 +850,13 @@ public static class PortableProjectLoader
     /// <summary>
     /// Every object/union model that programs describe inline becomes a definition of its own (one program per
     /// direction per model), so the contract carries a truthful module-implemented codec for it instead of a structural one.
+    /// A model of an imported project that has no definition there becomes one of this project's.
     /// </summary>
     private static LoadedPortableProject Synthesize(LoadedPortableProject project, DiagnosticBag bag)
     {
         var extra = new List<LoadedDefinition>();
         var equivalences = new List<Equivalence>();
-        foreach (var model in project.Project.Models.OrderBy(m => m.Id, StringComparer.Ordinal))
+        foreach (var model in project.Models.Values.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
             if (model.Shape is not (ObjectShape or UnionShape) || PortableModel.DefinitionOfModel(project, model.Id) is not null)
             {
@@ -603,7 +896,7 @@ public static class PortableProjectLoader
                 Version = TisiliaJson.DraftVersion,
                 Id = model.Id,
                 DefinitionVersion = owner.Definition.DefinitionVersion,
-                ClrType = model.ClrIdentity,
+                ClrType = PortableModel.Namespace(project.OwnerOf(model.Id).Project.ProjectId) + "." + PortableModel.Pascal(model.TsName),
                 Request = request is null ? null : new PortableDirection { DomainTypeId = model.Id, Program = request, ProjectionId = Builtins.ProjectionIdentity, EquivalenceId = model.Id + ".request" },
                 Response = response is null ? null : new PortableDirection { DomainTypeId = model.Id, Program = response, ProjectionId = Builtins.ProjectionIdentity, EquivalenceId = model.Id + ".response" },
             };
@@ -614,8 +907,10 @@ public static class PortableProjectLoader
                 {
                     bag.Error(TisiliaCodes.PortableTokenUnion, "SV41", "/models/" + model.Id, $"model '{model.Id}' is read with a token union but never written: the request encoder needs a response program's unique writer", [model.Id]);
                 }
-
-                writer = response;
+                else if ((writer = Writer(request, response, project)) is null)
+                {
+                    bag.Error(TisiliaCodes.PortableTokenUnion, "SV41", "/models/" + model.Id, $"model '{model.Id}' is read with a token union where its response program writes nothing: the request encoder needs the response side's unique writer", [model.Id]);
+                }
             }
 
             extra.Add(new LoadedDefinition(definition, owner.File, project.Project.ProjectId) { CanonicalWriter = writer, Synthesized = true });
@@ -633,7 +928,7 @@ public static class PortableProjectLoader
             File = project.File,
             Directory = project.Directory,
             Definitions = definitions,
-            DefinitionsById = ById(definitions.Concat(project.Imports.SelectMany(i => i.Definitions))),
+            DefinitionsById = ById(definitions.Concat(project.Imports.SelectMany(i => i.DefinitionsById.Values))),
             Models = project.Models,
             Imports = project.Imports,
             CsharpOutput = project.CsharpOutput,
@@ -661,10 +956,9 @@ public static class PortableProjectLoader
             return (null, null);
         }
 
-        var canonical = JsonSerializer.Serialize(found[0].Program, TisiliaJson.Options);
         foreach (var (program, owner) in found.Skip(1))
         {
-            if (JsonSerializer.Serialize(program, TisiliaJson.Options) != canonical)
+            if (!SameWire(found[0].Program, program, request, project, []))
             {
                 bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", "/" + owner.Definition.Id, $"model '{modelId}' is {(request ? "read" : "written")} by different programs in '{found[0].Owner.Definition.Id}' and '{owner.Definition.Id}'; one model has one wire per direction (declare a second model for the other shape)", [modelId]);
                 break;
@@ -672,6 +966,83 @@ public static class PortableProjectLoader
         }
 
         return (found[0].Program, found[0].Owner);
+    }
+
+    /// <summary>Whether two programs read or write the same JSON: a ref stands for the program it names, and a cycle of refs is the same until something in it differs.</summary>
+    private static bool SameWire(Program a, Program b, bool request, LoadedPortableProject project, List<(Program A, Program B)> assumed)
+    {
+        if (a is RefOp x && b is RefOp y && x.DefinitionId == y.DefinitionId || assumed.Any(p => ReferenceEquals(p.A, a) && ReferenceEquals(p.B, b)))
+        {
+            return true;
+        }
+
+        if (a is RefOp || b is RefOp)
+        {
+            assumed.Add((a, b));
+            return Named(a) is { } named && Named(b) is { } other && SameWire(named, other, request, project, assumed);
+        }
+
+        return (a, b) switch
+        {
+            (ScalarOp p, ScalarOp q) => p == q,
+            (NullableOp p, NullableOp q) => SameWire(p.Value, q.Value, request, project, assumed),
+            (ArrayOp p, ArrayOp q) => SameWire(p.Element, q.Element, request, project, assumed),
+            (ObjectOp p, ObjectOp q) => p.UnknownMembers == q.UnknownMembers && p.Members.Count == q.Members.Count
+                && p.Members.Zip(q.Members).All(m => m.First.Name == m.Second.Name && m.First.Presence == m.Second.Presence && SameWire(m.First.Node, m.Second.Node, request, project, assumed)),
+            (TokenUnionOp p, TokenUnionOp q) => p.Branches.Count == q.Branches.Count
+                && p.Branches.Zip(q.Branches).All(m => m.First.Token == m.Second.Token && SameWire(m.First.Node, m.Second.Node, request, project, assumed)),
+            (TaggedUnionOp p, TaggedUnionOp q) => p.Discriminator == q.Discriminator && p.Branches.Count == q.Branches.Count
+                && p.Branches.Zip(q.Branches).All(m => m.First.Tag == m.Second.Tag && SameWire(m.First.Node, m.Second.Node, request, project, assumed)),
+            _ => false,
+        };
+
+        Program? Named(Program program) => program is RefOp reference ? PortableModel.ProgramOf(project.DefinitionsById.GetValueOrDefault(reference.DefinitionId), request) : program;
+    }
+
+    /// <summary>
+    /// Where a program describes a model that has a definition, that definition's converter reads and writes it: the program has to say the same. And every
+    /// object or union model in the shape of a definition's domain has a definition, which is the codec the contract names there.
+    /// </summary>
+    private static void CheckInline(LoadedPortableProject project, DiagnosticBag bag)
+    {
+        foreach (var loaded in project.Definitions)
+        {
+            foreach (var request in new[] { true, false })
+            {
+                if (PortableModel.ProgramOf(loaded, request) is { } program)
+                {
+                    PortableModel.WalkNested(project, program, loaded.DomainTypeId, (node, modelId) =>
+                    {
+                        if (node is RefOp reference)
+                        {
+                            if (PortableModel.ProgramOf(PortableModel.Ref(project, reference.DefinitionId), request) is null)
+                            {
+                                bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", "/" + loaded.Definition.Id, $"ref '{reference.DefinitionId}' has no {(request ? "request program to read" : "response program to write")} with", [loaded.Definition.Id, reference.DefinitionId]);
+                            }
+
+                            return;
+                        }
+
+                        var definition = PortableModel.DefinitionOfModel(project, modelId, loaded)!;
+                        if (PortableModel.ProgramOf(definition, request) is not { } own)
+                        {
+                            bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", "/" + loaded.Definition.Id, $"'{loaded.Definition.Id}' {(request ? "reads" : "writes")} model '{modelId}' inline, and definition '{definition.Definition.Id}' of that model has no {(request ? "request" : "response")} program", [loaded.Definition.Id, definition.Definition.Id]);
+                        }
+                        else if (!SameWire(own, node, request, project, []))
+                        {
+                            bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", "/" + loaded.Definition.Id, $"'{loaded.Definition.Id}' {(request ? "reads" : "writes")} model '{modelId}' by another program than its definition '{definition.Definition.Id}'; one model has one wire per direction", [loaded.Definition.Id, definition.Definition.Id],
+                                fix: $"refer to '{definition.Definition.Id}', or declare a second model for the other shape");
+                        }
+                    });
+                }
+            }
+
+            foreach (var (modelId, where) in PortableModel.ModelsInShape(project, loaded.DomainTypeId).Where(m => PortableModel.DefinitionOfModel(project, m.ModelId) is null))
+            {
+                bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", "/models/" + loaded.DomainTypeId, $"{where} of model '{loaded.DomainTypeId}' holds model '{modelId}', which no program reads or writes", [loaded.DomainTypeId, modelId],
+                    fix: "add the member to a program, or take the property out of the model");
+            }
+        }
     }
 
     private static void CollectPrograms(Program node, string domainTypeId, string modelId, LoadedDefinition owner, LoadedPortableProject project, List<(Program Program, LoadedDefinition Owner)> found)
@@ -787,19 +1158,4 @@ public static class PortableProjectLoader
                 return false; // scalars terminate; nullable and array positions guard the recursion
         }
     }
-
-    private static JsonToken? RootToken(Program program) => program switch
-    {
-        ScalarOp s => s.Representation == ScalarRepresentation.String ? JsonToken.String : s.ScalarId["tisilia.".Length..^"@0.1".Length] switch
-        {
-            "boolean" => JsonToken.Boolean,
-            "json-value" => null,
-            var n when Builtins.IsNumberTokenScalar(n) => JsonToken.Number,
-            _ => JsonToken.String,
-        },
-        ObjectOp or TaggedUnionOp => JsonToken.Object,
-        ArrayOp => JsonToken.Array,
-        NullableOp => null,
-        _ => null,
-    };
 }

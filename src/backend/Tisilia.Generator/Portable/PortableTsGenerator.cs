@@ -18,8 +18,8 @@ public sealed class PortableTsGenerator
     private readonly List<string> _functions = [];
     private int _counter;
 
-    /// <summary>The definition being emitted: nested models with a definition of their own are delegated to that definition's wire functions.</summary>
-    private string? _currentDefinitionId;
+    /// <summary>The definition being emitted: its programs are emitted from the root, and a model inside them is delegated to the wire functions of the model's own definition.</summary>
+    private LoadedDefinition _current = null!;
 
     /// <summary>
     /// Which wire a decoder reads: "Response" (what the server writes) or "Request" (what the server reads — the Explorer's typed
@@ -41,7 +41,15 @@ public sealed class PortableTsGenerator
         return [new GeneratedFile(baseName + ".js", g.Module()), new GeneratedFile(baseName + ".d.ts", g.Declarations())];
     }
 
-    private static string Camel(LoadedDefinition def) => PortableModel.Camel(def.Definition.Id.Split('.').Last());
+    /// <summary>What a name of an imported project begins with: the ends of two projects' ids, and the names of their models, can be the same.</summary>
+    private static string Imported(string projectId) => PortableModel.Namespace(projectId).Replace('.', '_') + "_";
+
+    /// <summary>What the names of a definition's functions begin with.</summary>
+    private string Camel(LoadedDefinition def) => (def.ProjectId == _project.Project.ProjectId ? "" : Imported(def.ProjectId)) + PortableModel.Camel(def.Definition.Id.Split('.').Last());
+
+    /// <summary>The definition whose functions a position goes to: the one a ref names, or the one of the model that the program describes there.</summary>
+    private LoadedDefinition DefinitionAt(Program node, string domainTypeId)
+        => (node is RefOp reference ? PortableModel.Ref(_project, reference.DefinitionId) : PortableModel.DefinitionOfModel(_project, domainTypeId, _current))!;
 
     private string Module()
     {
@@ -194,9 +202,9 @@ public sealed class PortableTsGenerator
     private void EmitDefinition(LoadedDefinition loaded)
     {
         var def = loaded.Definition;
-        _currentDefinitionId = def.Id;
+        _current = loaded;
         var camel = Camel(loaded);
-        var domainId = def.Request?.DomainTypeId ?? def.Response!.DomainTypeId;
+        var domainId = loaded.DomainTypeId;
         var validate = EmitValidate(domainId, def.Id);
         var w = new CodeWriter();
         w.Line($"/** {def.Id}@{def.DefinitionVersion}: domain rule / validator of {domainId}. */");
@@ -204,7 +212,7 @@ public sealed class PortableTsGenerator
         w.Line($"export const {camel}Validate = {{ validateDomain: {camel}DomainRule }};");
         if (def.Response is { } response)
         {
-            var decode = EmitDecode(response.Program, response.DomainTypeId, def.Id, "/response/program");
+            var decode = EmitDecode(response.Program, response.DomainTypeId, def.Id, "/response/program", root: true);
             w.Line($"export const {camel}ResponseDecode = {{ decodeResponse(wire, context) {{ return {validate}({decode}(wire, context.path), context.path); }} }};");
         }
 
@@ -216,9 +224,9 @@ public sealed class PortableTsGenerator
             }
             else
             {
-                var encode = EmitEncode(loaded.CanonicalWriter, request.DomainTypeId, def.Id, "/request/writer");
+                var encode = EmitEncode(loaded.CanonicalWriter, request.DomainTypeId, def.Id, "/request/writer", root: true);
                 _decodeDirection = "Request";
-                var read = EmitDecode(request.Program, request.DomainTypeId, def.Id, "/request/program");
+                var read = EmitDecode(request.Program, request.DomainTypeId, def.Id, "/request/program", root: true);
                 _decodeDirection = "Response";
                 w.Line($"export const {camel}RequestEncode = {{ encodeRequest(value, context) {{ return {encode}({validate}(value, context.path), context.path); }} }};");
                 w.Line($"/** Explorer typed input: a lossless JSON AST of the request wire, read with the request program. */");
@@ -245,9 +253,8 @@ public sealed class PortableTsGenerator
         var name = Next("validate");
         _validators[typeId] = name;
         var w = new CodeWriter();
-        if (typeId.StartsWith("std.", StringComparison.Ordinal) || (_project.Models.GetValueOrDefault(typeId)?.Shape is PrimitiveShape))
+        if (PortableModel.ScalarOf(_project, typeId) is { } scalar)
         {
-            var scalar = typeId.StartsWith("std.", StringComparison.Ordinal) ? typeId["std.".Length..] : PortableModel.ScalarName(((PrimitiveShape)_project.Models[typeId].Shape).PrimitiveId);
             w.Line($"function {name}(value, path) {{ return {ValidateScalarExpression(scalar, "value", "path", definitionId)}; }}");
         }
         else if (_project.Models.TryGetValue(typeId, out var model) && model.Shape is ObjectShape shape)
@@ -391,7 +398,7 @@ public sealed class PortableTsGenerator
 
     // ------------------------------------------------------------------ decode (wire AST → domain), following a program
 
-    private string EmitDecode(Program node, string domainTypeId, string definitionId, string path)
+    private string EmitDecode(Program node, string domainTypeId, string definitionId, string path, bool root = false)
     {
         var name = Next("decode");
         var w = new CodeWriter();
@@ -400,21 +407,19 @@ public sealed class PortableTsGenerator
             case ScalarOp scalar:
                 w.Line($"function {name}(wire, path) {{ return {DecodeScalarExpression(scalar, definitionId)}; }}");
                 break;
-            case RefOp reference:
+            case RefOp:
+            case ObjectOp or TaggedUnionOp when !root:
             {
-                var target = PortableModel.Ref(_project, reference.DefinitionId);
-                w.Line($"function {name}(wire, path) {{ return {(target is null ? "missing" : Camel(target))}{_decodeDirection}DecodeWire(wire, path); }}");
-                if (target is not null)
-                {
-                    EnsureRefDecoders(target);
-                }
-
+                // a model inside another has a definition of its own (declared or synthesized), whose wire decoder reads it
+                var target = DefinitionAt(node, domainTypeId);
+                w.Line($"function {name}(wire, path) {{ return {Camel(target)}{_decodeDirection}DecodeWire(wire, path); }}");
+                EnsureRefDecoders(target);
                 break;
             }
 
             case NullableOp nullable:
             {
-                var inner = EmitDecode(nullable.Value, domainTypeId, definitionId, path + "/value");
+                var inner = EmitDecode(nullable.Value, domainTypeId, definitionId, path + "/value", root);
                 w.Line($"function {name}(wire, path) {{ return wire.kind === \"null\" ? null : {inner}(wire, path); }}");
                 break;
             }
@@ -430,14 +435,6 @@ public sealed class PortableTsGenerator
             case ObjectOp obj:
             {
                 var model = _project.Models.GetValueOrDefault(domainTypeId);
-                if (model is not null && PortableModel.DefinitionOfModel(_project, domainTypeId) is { } nestedRead && nestedRead.Definition.Id != _currentDefinitionId)
-                {
-                    // a model with a definition of its own (declared or synthesized) is decoded by that definition's wire decoder
-                    w.Line($"function {name}(wire, path) {{ return {Camel(nestedRead)}{_decodeDirection}DecodeWire(wire, path); }}");
-                    EnsureRefDecoders(nestedRead);
-                    break;
-                }
-
                 w.Open($"function {name}(wire, path) {{");
                 w.Line("if (wire.kind !== \"object\") throw fail(\"type-mismatch\", path, \"object required\");");
                 w.Line("const out = Object.create(null); const seen = new Set();");
@@ -458,7 +455,9 @@ public sealed class PortableTsGenerator
                 {
                     var prop = (model?.Shape as ObjectShape)?.Properties.FirstOrDefault(p => p.Name == member.Name);
                     var decoder = EmitDecode(member.Node, prop?.Use.TypeId ?? domainTypeId, definitionId, path + "/members/" + i++ + "/node");
-                    w.Line($"case {PortableModel.Quote(member.Name)}: out[{PortableModel.Quote(member.Name)}] = {decoder}(entry.value, childPath(path, entry.name)); break;");
+                    // for a member that is optional and not nullable, a null says that the server has no value of it
+                    var present = member.Node is NullableOp && prop is { Use.SemanticNullable: false } ? "if (entry.value.kind !== \"null\") " : "";
+                    w.Line($"case {PortableModel.Quote(member.Name)}: {present}out[{PortableModel.Quote(member.Name)}] = {decoder}(entry.value, childPath(path, entry.name)); break;");
                 }
 
                 w.Line(obj.UnknownMembers == UnknownMembers.Reject ? "default: throw fail(\"unexpected-property\", childPath(path, entry.name), \"unknown member\");" : "default: break;");
@@ -469,9 +468,17 @@ public sealed class PortableTsGenerator
                     w.Line($"if (!seen.has({PortableModel.Quote(discriminator)})) throw fail(\"missing-required\", childPath(path, {PortableModel.Quote(discriminator)}), \"discriminator required\");");
                 }
 
-                foreach (var member in obj.Members.Where(m => m.Presence == Presence.Required))
+                foreach (var member in obj.Members)
                 {
-                    w.Line($"if (!seen.has({PortableModel.Quote(member.Name)})) throw fail(\"missing-required\", childPath(path, {PortableModel.Quote(member.Name)}), \"required member\");");
+                    if (member.Presence == Presence.Required)
+                    {
+                        w.Line($"if (!seen.has({PortableModel.Quote(member.Name)})) throw fail(\"missing-required\", childPath(path, {PortableModel.Quote(member.Name)}), \"required member\");");
+                    }
+                    else if ((model?.Shape as ObjectShape)?.Properties.FirstOrDefault(p => p.Name == member.Name) is { Presence: Presence.Required, Use.SemanticNullable: true })
+                    {
+                        // the server's value has a null there
+                        w.Line($"if (!seen.has({PortableModel.Quote(member.Name)})) out[{PortableModel.Quote(member.Name)}] = null;");
+                    }
                 }
 
                 w.Line("return out;");
@@ -482,13 +489,6 @@ public sealed class PortableTsGenerator
             case TaggedUnionOp tagged:
             {
                 var union = _project.Models.GetValueOrDefault(domainTypeId)?.Shape as UnionShape;
-                if (union is not null && PortableModel.DefinitionOfModel(_project, domainTypeId) is { } nestedUnion && nestedUnion.Definition.Id != _currentDefinitionId)
-                {
-                    w.Line($"function {name}(wire, path) {{ return {Camel(nestedUnion)}{_decodeDirection}DecodeWire(wire, path); }}");
-                    EnsureRefDecoders(nestedUnion);
-                    break;
-                }
-
                 w.Open($"function {name}(wire, path) {{");
                 w.Line("if (wire.kind !== \"object\") throw fail(\"type-mismatch\", path, \"object required\");");
                 w.Line($"const tag = entryOf(wire, {PortableModel.Quote(tagged.Discriminator)});");
@@ -515,7 +515,7 @@ public sealed class PortableTsGenerator
                 var i = 0;
                 foreach (var branch in union.Branches)
                 {
-                    var decoder = EmitDecode(branch.Node, domainTypeId, definitionId, path + "/branches/" + i++ + "/node");
+                    var decoder = EmitDecode(branch.Node, domainTypeId, definitionId, path + "/branches/" + i++ + "/node", root);
                     w.Line($"case {PortableModel.Quote(branch.Token.ToString().ToLowerInvariant())}: return {decoder}(wire, path);");
                 }
 
@@ -548,13 +548,13 @@ public sealed class PortableTsGenerator
         var camel = Camel(target);
         var w = new CodeWriter();
         // the target's programs are emitted as its own: its model is inline there, everything else delegates again
-        var outer = _currentDefinitionId;
+        var outer = _current;
         var outerDirection = _decodeDirection;
-        _currentDefinitionId = target.Definition.Id;
+        _current = target;
         _decodeDirection = "Response";
         if (target.Definition.Response is { } response)
         {
-            var decode = EmitDecode(response.Program, response.DomainTypeId, target.Definition.Id, "/response/program");
+            var decode = EmitDecode(response.Program, response.DomainTypeId, target.Definition.Id, "/response/program", root: true);
             w.Line($"function {camel}ResponseDecodeWire(wire, path) {{ return {decode}(wire, path); }}");
         }
         else
@@ -566,7 +566,7 @@ public sealed class PortableTsGenerator
         _decodeDirection = "Request";
         if (target.Definition.Request is { } request)
         {
-            var read = EmitDecode(request.Program, request.DomainTypeId, target.Definition.Id, "/request/program");
+            var read = EmitDecode(request.Program, request.DomainTypeId, target.Definition.Id, "/request/program", root: true);
             w.Line($"function {camel}RequestDecodeWire(wire, path) {{ return {read}(wire, path); }}");
         }
         else
@@ -578,7 +578,7 @@ public sealed class PortableTsGenerator
 
         if (target.CanonicalWriter is { } writer)
         {
-            var encode = EmitEncode(writer, (target.Definition.Request ?? target.Definition.Response)!.DomainTypeId, target.Definition.Id, "/request/writer");
+            var encode = EmitEncode(writer, target.DomainTypeId, target.Definition.Id, "/request/writer", root: true);
             w.Line($"function {camel}RequestEncodeDomain(value, path) {{ return {encode}(value, path); }}");
         }
         else
@@ -586,7 +586,7 @@ public sealed class PortableTsGenerator
             w.Line($"function {camel}RequestEncodeDomain(value, path) {{ throw fail(\"unsupported\", path, \"definition {target.Definition.Id} has no request writer\"); }}");
         }
 
-        _currentDefinitionId = outer;
+        _current = outer;
         _functions.Add(w.ToString());
     }
 
@@ -630,7 +630,7 @@ public sealed class PortableTsGenerator
 
     // ------------------------------------------------------------------ encode (domain → wire AST), following the canonical writer
 
-    private string EmitEncode(Program node, string domainTypeId, string definitionId, string path)
+    private string EmitEncode(Program node, string domainTypeId, string definitionId, string path, bool root = false)
     {
         var name = Next("encode");
         var w = new CodeWriter();
@@ -639,21 +639,18 @@ public sealed class PortableTsGenerator
             case ScalarOp scalar:
                 w.Line($"function {name}(value, path) {{ return {EncodeScalarExpression(scalar)}; }}");
                 break;
-            case RefOp reference:
+            case RefOp:
+            case ObjectOp or TaggedUnionOp when !root:
             {
-                var target = PortableModel.Ref(_project, reference.DefinitionId);
-                w.Line($"function {name}(value, path) {{ return {(target is null ? "missing" : Camel(target))}RequestEncodeDomain(value, path); }}");
-                if (target is not null)
-                {
-                    EnsureRefDecoders(target);
-                }
-
+                var target = DefinitionAt(node, domainTypeId);
+                w.Line($"function {name}(value, path) {{ return {Camel(target)}RequestEncodeDomain(value, path); }}");
+                EnsureRefDecoders(target);
                 break;
             }
 
             case NullableOp nullable:
             {
-                var inner = EmitEncode(nullable.Value, domainTypeId, definitionId, path + "/value");
+                var inner = EmitEncode(nullable.Value, domainTypeId, definitionId, path + "/value", root);
                 w.Line($"function {name}(value, path) {{ return value === null ? {{ kind: \"null\" }} : {inner}(value, path); }}");
                 break;
             }
@@ -669,13 +666,6 @@ public sealed class PortableTsGenerator
             case ObjectOp obj:
             {
                 var model = _project.Models.GetValueOrDefault(domainTypeId);
-                if (model is not null && PortableModel.DefinitionOfModel(_project, domainTypeId) is { } nestedWrite && nestedWrite.Definition.Id != _currentDefinitionId)
-                {
-                    w.Line($"function {name}(value, path) {{ return {Camel(nestedWrite)}RequestEncodeDomain(value, path); }}");
-                    EnsureRefDecoders(nestedWrite);
-                    break;
-                }
-
                 w.Open($"function {name}(value, path) {{");
                 w.Line("const entries = [];");
                 var variant = PortableModel.VariantOf(_project, domainTypeId);
@@ -690,14 +680,21 @@ public sealed class PortableTsGenerator
                 {
                     var prop = (model?.Shape as ObjectShape)?.Properties.FirstOrDefault(p => p.Name == member.Name);
                     var encoder = EmitEncode(member.Node, prop?.Use.TypeId ?? domainTypeId, definitionId, path + "/members/" + i++ + "/node");
-                    var access = $"value[{PortableModel.Quote(member.Name)}]";
-                    if (member.Presence == Presence.Optional)
+                    var quoted = PortableModel.Quote(member.Name);
+                    var push = $"entries.push({{ name: {quoted}, value: {encoder}(value[{quoted}], childPath(path, {quoted})) }});";
+                    if (member.Presence == Presence.Required && prop is not { Presence: Presence.Optional })
                     {
-                        w.Line($"if (Object.prototype.hasOwnProperty.call(value, {PortableModel.Quote(member.Name)}) && {access} !== undefined) entries.push({{ name: {PortableModel.Quote(member.Name)}, value: {encoder}({access}, childPath(path, {PortableModel.Quote(member.Name)})) }});");
+                        w.Line(push);
+                        continue;
                     }
-                    else
+
+                    w.Line($"if (Object.prototype.hasOwnProperty.call(value, {quoted}) && value[{quoted}] !== undefined) {push}");
+                    if (member.Presence == Presence.Required)
                     {
-                        w.Line($"entries.push({{ name: {PortableModel.Quote(member.Name)}, value: {encoder}({access}, childPath(path, {PortableModel.Quote(member.Name)})) }});");
+                        // the value is without a member that the server requires: null says so where the server reads one
+                        w.Line(member.Node is NullableOp
+                            ? $"else entries.push({{ name: {quoted}, value: {{ kind: \"null\" }} }});"
+                            : $"else throw fail(\"missing-required\", childPath(path, {quoted}), \"the server requires this member\");");
                     }
                 }
 
@@ -709,13 +706,6 @@ public sealed class PortableTsGenerator
             case TaggedUnionOp tagged:
             {
                 var union = _project.Models.GetValueOrDefault(domainTypeId)?.Shape as UnionShape;
-                if (union is not null && PortableModel.DefinitionOfModel(_project, domainTypeId) is { } nestedUnionWrite && nestedUnionWrite.Definition.Id != _currentDefinitionId)
-                {
-                    w.Line($"function {name}(value, path) {{ return {Camel(nestedUnionWrite)}RequestEncodeDomain(value, path); }}");
-                    EnsureRefDecoders(nestedUnionWrite);
-                    break;
-                }
-
                 w.Open($"function {name}(value, path) {{");
                 w.Open($"switch (value[{PortableModel.Quote(tagged.Discriminator)}]) {{");
                 var i = 0;
@@ -788,13 +778,13 @@ public sealed class PortableTsGenerator
         w.Line("export interface PortableDateTimeLocalWire { readonly kind: \"datetime-local-wire\"; readonly ticks: bigint; readonly offsetMinutes: number; }");
         w.Line("export interface PortableDateTimeOffset { readonly kind: \"datetime-offset\"; readonly ticks: bigint; readonly offsetMinutes: number; }");
         w.Line("export interface PortableDuration { readonly kind: \"duration\"; readonly ticks: bigint; }");
-        foreach (var model in _project.Project.Models.OrderBy(m => m.Id, StringComparer.Ordinal))
+        foreach (var model in DeclaredModels())
         {
             if (model.Shape is ObjectShape shape)
             {
                 var variant = PortableModel.VariantOf(_project, model.Id);
                 var discriminator = variant is null ? null : PortableModel.DiscriminatorOf(_project, variant.Value.Union.Id);
-                w.Open($"export interface {PortableModel.Pascal(model.TsName)} {{");
+                w.Open($"export interface {TsName(model)} {{");
                 foreach (var prop in shape.Properties)
                 {
                     var type = prop.Name == discriminator ? PortableModel.Quote(variant!.Value.Tag) : TsType(prop.Use);
@@ -805,14 +795,14 @@ public sealed class PortableTsGenerator
             }
             else if (model.Shape is UnionShape union)
             {
-                w.Line($"export type {PortableModel.Pascal(model.TsName)} = {string.Join(" | ", union.Variants.Select(v => TsType(v.Use)))};");
+                w.Line($"export type {TsName(model)} = {string.Join(" | ", union.Variants.Select(v => TsType(v.Use)))};");
             }
         }
 
         foreach (var def in _project.Definitions.OrderBy(d => d.Definition.Id, StringComparer.Ordinal))
         {
             var camel = Camel(def);
-            var domain = TsType(new TypeUse { TypeId = (def.Definition.Request ?? def.Definition.Response)!.DomainTypeId, CodecId = "", SemanticNullable = false });
+            var domain = TsType(new TypeUse { TypeId = def.DomainTypeId, CodecId = "", SemanticNullable = false });
             w.Line($"export function {camel}DomainRule(value: unknown, context: PortableCodecContext): {domain};");
             w.Line($"export const {camel}Validate: {{ validateDomain(value: unknown, context: PortableCodecContext): {domain} }};");
             if (def.Definition.Response is not null)
@@ -830,6 +820,45 @@ public sealed class PortableTsGenerator
         return w.ToString();
     }
 
+    /// <summary>The object and union models that the declarations name: those of the project, and those of its imports that they or its definitions lead to.</summary>
+    private IEnumerable<Model> DeclaredModels()
+    {
+        var declared = new SortedDictionary<string, Model>(StringComparer.Ordinal);
+        foreach (var typeId in _project.Project.Models.Select(m => m.Id).Concat(_project.Definitions.Select(d => d.DomainTypeId)))
+        {
+            Declare(typeId);
+        }
+
+        return declared.Values;
+
+        void Declare(string typeId)
+        {
+            var model = _project.Models.GetValueOrDefault(typeId);
+            if (model?.Shape is ObjectShape or UnionShape && !declared.TryAdd(typeId, model))
+            {
+                return;
+            }
+
+            IEnumerable<TypeUse> uses = model?.Shape switch
+            {
+                ObjectShape o => o.Properties.Select(p => p.Use),
+                UnionShape u => u.Variants.Select(v => v.Use),
+                ArrayShape a => [a.Element],
+                _ => [],
+            };
+            foreach (var use in uses)
+            {
+                Declare(use.TypeId);
+            }
+        }
+    }
+
+    private string TsName(Model model)
+    {
+        var owner = _project.OwnerOf(model.Id);
+        return (ReferenceEquals(owner.Project, _project.Project) ? "" : Imported(owner.Project.ProjectId)) + PortableModel.Pascal(model.TsName);
+    }
+
     private string TsType(TypeUse use)
     {
         string core;
@@ -843,7 +872,7 @@ public sealed class PortableTsGenerator
             {
                 ArrayShape a => $"readonly ({TsType(a.Element)})[]",
                 PrimitiveShape p => PortableModel.TsScalarType(PortableModel.ScalarName(p.PrimitiveId)),
-                _ => PortableModel.Pascal(model.TsName),
+                _ => TsName(model),
             };
         }
         else

@@ -130,10 +130,10 @@ public class PortableTests : IDisposable
     /// Runs a script with node and returns what it printed. A script that does not end is stopped and fails the test: a reader that does
     /// not come back is what some of these tests are about, and it must not hold the test run.
     /// </summary>
-    private async Task<string> RunNodeAsync(string script, TimeSpan limit, string[] arguments, string[]? nodeOptions = null)
+    internal static async Task<string> RunNodeAsync(string directory, string script, TimeSpan limit, string[] arguments, string[]? nodeOptions = null)
     {
         // A script file, not `node -e`: a version-manager shim may drop a multi-line -e argument and exit 0 without running it.
-        var file = Path.Combine(_dir, "script-" + Guid.NewGuid().ToString("N") + ".mjs");
+        var file = Path.Combine(directory, "script-" + Guid.NewGuid().ToString("N") + ".mjs");
         await File.WriteAllTextAsync(file, script);
         var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
         foreach (var argument in (nodeOptions ?? []).Append(file).Concat(arguments))
@@ -158,6 +158,8 @@ public class PortableTests : IDisposable
         Assert.True(process.ExitCode == 0, await output + await error);
         return (await output).Trim();
     }
+
+    private Task<string> RunNodeAsync(string script, TimeSpan limit, string[] arguments, string[]? nodeOptions = null) => RunNodeAsync(_dir, script, limit, arguments, nodeOptions);
 
     /// <summary>
     /// The start of the scripts below: one reader per number scalar and representation the sample project has (a decimal in a string and as a
@@ -369,7 +371,7 @@ public class PortableTests : IDisposable
               '3.40282356779733661637539395458142568448e38', '3.40282356779733661637539395458142568447e38', '1.401298464324817e-45', '7.006492321624085e-46',
               '7.006492321624086e-46', '7e-46', '1.1754943508222875e-38', '1.7976931348623157e308', '1.7976931348623158e308', '1.7976931348623159e308', '2e308',
               '4.9e-324', '5e-324', '2.4703282292062327e-324', '2.4703282292062328e-324', '2.47032822920623272e-324', '5e-325', '1e400', '1e401', '1e-400', '1e-401',
-              '1e1234567890', '-1e1234567890', '1e-1234567890', '-1e-1234567890', '1e0000000001', '9007199254740993', '9007199254740992.5', '0.1', '0.30000000000000004',
+              '1e1234567890', '-1e1234567890', '1e-1234567890', '-1e-1234567890', '9007199254740993', '9007199254740992.5', '0.1', '0.30000000000000004',
               '1' + '0'.repeat(399), '1' + '0'.repeat(400), '1' + '0'.repeat(401), '0.' + '0'.repeat(399) + '1', '0.' + '0'.repeat(400) + '1', '0.' + '0'.repeat(401) + '1',
               '1' + '0'.repeat(400) + 'e-400', '0.' + '0'.repeat(400) + '1e400', '', ' ', '1.', '.5', '1e', 'NaN', 'Infinity', '-Infinity', '0x10', '1_0', ' 1', '1 ',
             ];
@@ -403,7 +405,60 @@ public class PortableTests : IDisposable
             assert.equal(outcome(current.int64Token, '9223372036854775807'), 'bigint 9223372036854775807');
             console.log('compared ' + compared);
             """;
-        Assert.Equal("compared 17350", await RunNodeAsync(script, TimeSpan.FromSeconds(120), [await GenerateSampleModuleAsync(), EarlierSampleModule()]));
+        Assert.Equal("compared 17348", await RunNodeAsync(script, TimeSpan.FromSeconds(120), [await GenerateSampleModuleAsync(), EarlierSampleModule()]));
+    }
+
+    [Fact]
+    public async Task The_generated_module_reads_the_exponent_of_a_floating_point_number_by_its_value()
+    {
+        // an exponent of ten digits or more was taken for one beyond every number: 1e0000000001 and 0e1234567890 were out of range, and 5e-0000000001 was zero
+        var script = NumberReaders + """
+            const read = readersOf(await load(process.argv[2]));
+            const overflow = (path, type) => 'error CodecError range ' + path + ' ' + type + ' value overflows its binary format';
+            assert.equal(outcome(read.float64String, '1e0000000001'), 'number 10');
+            assert.equal(outcome(read.float64String, '-25E-0000000001'), 'number -2.5');
+            assert.equal(outcome(read.float64String, '1e+' + '0'.repeat(400) + '308'), 'number 1e+308');
+            assert.equal(outcome(read.float64String, '1e+' + '0'.repeat(400) + '309'), overflow('/ratio', 'float64'));
+            assert.equal(outcome(read.float64String, '5e-0000000324'), 'number 5e-324');
+            assert.equal(outcome(read.float32Token, '1e0000000001'), 'number 10');
+            assert.equal(outcome(read.float32Token, '1e0000000039'), overflow('/weight', 'float32'));
+            // zero is zero at any exponent
+            assert.equal(outcome(read.float64String, '0e1234567890'), 'number 0');
+            assert.equal(outcome(read.float32Token, '-0.0e+1234567890'), 'number -0');
+            // and an exponent that no number has digits for is beyond every other
+            assert.equal(outcome(read.float64String, '-1e' + '9'.repeat(400)), overflow('/ratio', 'float64'));
+            assert.equal(outcome(read.float64String, '-1e-' + '9'.repeat(400)), 'number -0');
+            console.log('checked');
+            """;
+        Assert.Equal("checked", await RunNodeAsync(script, TimeSpan.FromSeconds(120), [await GenerateSampleModuleAsync()]));
+    }
+
+    /// <summary>
+    /// tests/fixtures/portable/generated holds the module of the sample project, which the tests of the runtime compare with the runtime's own readers and writers.
+    /// When the generator writes something else, this writes the files again and fails: a second run passes, and the difference is there to read and to commit.
+    /// </summary>
+    [Fact]
+    public void The_module_that_the_runtime_is_compared_with_is_the_one_the_generator_writes()
+    {
+        var bag = new DiagnosticBag();
+        var plan = PortableCodegen.Plan(ProjectPath, null, bag);
+        Assert.True(plan is not null, Messages(bag));
+        var written = new List<string>();
+        foreach (var file in plan!.TypescriptFiles)
+        {
+            var path = Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures", "portable", "generated", file.Path);
+            if (!File.Exists(path) || BelowTheHeader(File.ReadAllText(path)) != BelowTheHeader(file.Content))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, file.Content);
+                written.Add(path);
+            }
+        }
+
+        Assert.True(plan.TypescriptFiles.Count == 2 && written.Count == 0, "written again from the generator of this build: " + string.Join(", ", written));
+
+        // the first line names the version of the generator
+        static string BelowTheHeader(string content) => content[(content.IndexOf('\n', StringComparison.Ordinal) + 1)..];
     }
 
     [Fact]
@@ -459,9 +514,14 @@ public class PortableTests : IDisposable
         Assert.Equal(["demo.portable.invoice", "demo.portable.pmoney", "demo.portable.shape", "demo.portable.tree"], declared);
         Assert.Equal(["demo.portable.Card", "demo.portable.Cash", "demo.portable.Circle", "demo.portable.Customer", "demo.portable.Line", "demo.portable.Payment", "demo.portable.Rect"], synthesized);
 
-        // the request of PMoney reads a token union, so its canonical writer is the response program
+        // the request of PMoney reads its amount as a number or a string: a client writes the one that the response writes, and the rest as the request reads it
         var pmoney = plan.Project.DefinitionsById["demo.portable.pmoney"];
-        Assert.Same(pmoney.Definition.Response!.Program, pmoney.CanonicalWriter);
+        var writer = Assert.IsType<ObjectOp>(pmoney.CanonicalWriter);
+        var (request, response) = (Assert.IsType<ObjectOp>(pmoney.Definition.Request!.Program), Assert.IsType<ObjectOp>(pmoney.Definition.Response!.Program));
+        Assert.Equal(["amount", "currency", "note"], writer.Members.Select(m => m.Name));
+        Assert.Same(response.Members[0].Node, writer.Members[0].Node);
+        Assert.Same(request.Members[1].Node, writer.Members[1].Node);
+        Assert.Same(request.Members[2].Node, writer.Members[2].Node);
         Assert.Equal("kind", plan.Project.Discriminators["demo.portable.Shape"]);
         Assert.Equal("method", plan.Project.Discriminators["demo.portable.Payment"]);
 
@@ -475,19 +535,19 @@ public class PortableTests : IDisposable
 
         var domain = plan.CsharpFiles.First(f => f.Path == "Domain.g.cs").Content;
         Assert.Contains("public abstract record Shape;", domain);
-        Assert.Contains("public sealed record Circle(decimal Radius, string? Label = null) : Shape;", domain);
-        Assert.Contains("public sealed record Cash() : Payment;", domain);
-        Assert.Contains("public sealed record Tree(int Value, Demo.Portable.Tree? Left, System.Collections.Generic.IReadOnlyList<Demo.Portable.Tree> Children);", domain);
+        Assert.Contains("public sealed record Circle(decimal Radius, string? Label = null) : global::Demo.Portable.Shape;", domain);
+        Assert.Contains("public sealed record Cash() : global::Demo.Portable.Payment;", domain);
+        Assert.Contains("public sealed record Tree(int Value, global::Demo.Portable.Tree? Left, global::System.Collections.Generic.IReadOnlyList<global::Demo.Portable.Tree> Children);", domain);
         // every record carries its converter so System.Text.Json applies it wherever the type is serialized (type attribute precedence)
-        Assert.Contains("[System.Text.Json.Serialization.JsonConverter(typeof(Demo.Portable.PmoneyPortableConverter))]", domain);
-        Assert.Contains("[System.Text.Json.Serialization.JsonConverter(typeof(Demo.Portable.ShapePortableConverter))]", domain);
-        Assert.Contains("[System.Text.Json.Serialization.JsonConverter(typeof(Demo.Portable.CirclePortableConverter))]", domain);
+        Assert.Contains("[global::System.Text.Json.Serialization.JsonConverter(typeof(global::Demo.Portable.PmoneyPortableConverter))]", domain);
+        Assert.Contains("[global::System.Text.Json.Serialization.JsonConverter(typeof(global::Demo.Portable.ShapePortableConverter))]", domain);
+        Assert.Contains("[global::System.Text.Json.Serialization.JsonConverter(typeof(global::Demo.Portable.CirclePortableConverter))]", domain);
 
         var shape = plan.CsharpFiles.First(f => f.Path == "ShapePortableConverter.g.cs").Content;
         Assert.Contains("var probe = reader;", shape); // discriminator lookahead on a copy of the reader
-        Assert.Contains("CirclePortableConverter.ReadRequest(ref reader, options)", shape);
-        Assert.Contains("case Demo.Portable.Rect v1:", shape);
-        Assert.Contains("RectPortableConverter.WriteResponse(writer, value, options)", shape);
+        Assert.Contains("global::Demo.Portable.CirclePortableConverter.ReadRequest(ref reader, options)", shape);
+        Assert.Contains("case global::Demo.Portable.Rect v1:", shape);
+        Assert.Contains("global::Demo.Portable.RectPortableConverter.WriteResponse(writer, value, options)", shape);
         var circle = plan.CsharpFiles.First(f => f.Path == "CirclePortableConverter.g.cs").Content;
         Assert.Contains("writer.WriteString(\"kind\", \"circle\");", circle);
         Assert.Contains("discriminator 'kind' must be 'circle'", circle);
@@ -498,11 +558,12 @@ public class PortableTests : IDisposable
         Assert.Contains("writer.WritePropertyName(\"note\");", pmoneyConverter);
 
         var registrations = plan.CsharpFiles.First(f => f.Path == "Registrations.g.cs").Content;
-        Assert.Contains("Origin = CodecOrigin.Portable", registrations);
-        // ordinal order of the referenced definition ids (synthesized model ids keep their casing, declared ids are lowercase)
-        Assert.Contains("Dependencies = [typeof(Demo.Portable.Card), typeof(Demo.Portable.Cash), typeof(Demo.Portable.Customer), typeof(Demo.Portable.Line), typeof(Demo.Portable.Payment), typeof(Demo.Portable.PMoney), typeof(Demo.Portable.Shape)],", registrations);
-        Assert.Contains("new TaggedUnionWire { Discriminator = \"kind\"", registrations);
-        Assert.Contains("Shape = new LiteralWire { Value = new JsonStringValue { Value = \"circle\" } }", registrations);
+        Assert.Contains("Origin = global::Tisilia.Contract.CodecOrigin.Portable", registrations);
+        // ordinal order of the referenced definition ids (synthesized model ids keep their casing, declared ids are lowercase): the contract lists the converters in the order that
+        // they are registered in, so another order would change its semantic hash
+        Assert.Contains("Dependencies = [typeof(global::Demo.Portable.Card), typeof(global::Demo.Portable.Cash), typeof(global::Demo.Portable.Customer), typeof(global::Demo.Portable.Line), typeof(global::Demo.Portable.Payment), typeof(global::Demo.Portable.PMoney), typeof(global::Demo.Portable.Shape)],", registrations);
+        Assert.Contains("new global::Tisilia.Contract.TaggedUnionWire { Discriminator = \"kind\"", registrations);
+        Assert.Contains("Shape = new global::Tisilia.Contract.LiteralWire { Value = new global::Tisilia.Contract.JsonStringValue { Value = \"circle\" } }", registrations);
 
         var js = plan.TypescriptFiles.First(f => f.Path.EndsWith(".js", StringComparison.Ordinal)).Content;
         Assert.DoesNotContain("import ", js);
@@ -776,6 +837,47 @@ public class PortableTests : IDisposable
     }
 
     [Fact]
+    public void Files_of_what_the_project_no_longer_has_are_removed()
+    {
+        // they stayed: the converter of a definition that is gone was compiled with the application, against a record that is not declared, and a new definition of its name was
+        // refused because the file is not owned
+        var original = Written();
+        var (csharp, typescript) = (original.Project.CsharpOutput, original.Project.TypescriptOutput);
+        File.WriteAllText(Path.Combine(csharp, "Mine.cs"), "// hand written");
+        File.WriteAllText(Path.Combine(typescript, "mine.js"), "// hand written");
+        LineEndingsTests.CheckOutWithCrLf(Path.Combine(csharp, "TreePortableConverter.g.cs"));
+        var before = Project();
+        var project = Project();
+        project["projectId"] = "demo.renamed";
+        Assert.Equal(1, project["definitions"]!.AsArray().RemoveAll(d => d!.GetValue<string>() == "portable/tree.definition.json"));
+        Assert.Equal(2, project["models"]!.AsArray().RemoveAll(m => m!["id"]!.GetValue<string>() is "demo.portable.Tree" or "demo.portable.TreeList"));
+        SaveProject(project);
+        var renamed = Written();
+        Assert.Contains("TreePortableConverter.g.cs", original.CsharpFiles.Select(f => f.Path));
+        Assert.Equal(Names(renamed.CsharpFiles.Select(f => f.Path), "demo.renamed.codec-manifest.json", PortableOwnership.FileName, "Mine.cs"), Names(Directory.GetFiles(csharp)));
+        Assert.Equal(["demo.renamed.portable.d.ts", "demo.renamed.portable.js"], Names(renamed.TypescriptFiles.Select(f => f.Path)));
+        Assert.Equal(Names(renamed.TypescriptFiles.Select(f => f.Path), ".gitattributes", "mine.js"), Names(Directory.GetFiles(typescript)));
+
+        // a file that was edited stays, and so does one that is generated again as it was
+        File.AppendAllText(Path.Combine(typescript, "demo.renamed.portable.js"), "// edited");
+        SaveProject(before);
+        Written();
+        Written();
+        Assert.Equal(Names(original.CsharpFiles.Select(f => f.Path), "demo.portable.codec-manifest.json", PortableOwnership.FileName, "Mine.cs"), Names(Directory.GetFiles(csharp)));
+        Assert.Equal(Names(original.TypescriptFiles.Select(f => f.Path), ".gitattributes", "demo.renamed.portable.js", "mine.js"), Names(Directory.GetFiles(typescript)));
+
+        PortablePlan Written()
+        {
+            var bag = new DiagnosticBag();
+            var plan = PortableCodegen.Plan(ProjectPath, null, bag);
+            Assert.True(plan is not null && PortableCodegen.Write(plan, force: false, bag), Messages(bag));
+            return plan;
+        }
+
+        static List<string> Names(IEnumerable<string> paths, params string[] more) => [.. paths.Select(p => Path.GetFileName(p)).Concat(more).Order(StringComparer.Ordinal)];
+    }
+
+    [Fact]
     public void A_crlf_checkout_of_the_generated_files_is_not_an_edit_and_the_module_is_pinned()
     {
         var bag = new DiagnosticBag();
@@ -901,12 +1003,12 @@ public class PortableTests : IDisposable
 
     [Theory]
     [InlineData("decimal")]
-    [InlineData("Demo.Portable.PMoney")]
+    [InlineData("Demo.Portable.PMoney", "global::Demo.Portable.PMoney")]
     [InlineData("global::Demo.Portable.PMoney")]
     [InlineData("Demo.Page<Demo.Item, int[]>.Row")]
     [InlineData("System.Collections.Generic.Dictionary<string, (int Id, string? Name)>[,][]")]
     [InlineData("Demo.@class?")]
-    public void A_clr_type_is_any_type_name_of_CSharp(string clrType)
+    public void A_clr_type_is_any_type_name_of_CSharp(string clrType, string? written = null)
     {
         var definition = Definition("pmoney");
         definition["clrType"] = clrType;
@@ -914,7 +1016,7 @@ public class PortableTests : IDisposable
         var bag = new DiagnosticBag();
         var plan = PortableCodegen.Plan(ProjectPath, null, bag);
         Assert.True(plan is not null, Messages(bag));
-        Assert.Contains(plan!.CsharpFiles, f => f.Content.Contains($"JsonConverter<{clrType}>", StringComparison.Ordinal));
+        Assert.Contains(plan!.CsharpFiles, f => f.Content.Contains($"JsonConverter<{written ?? clrType}>", StringComparison.Ordinal));
         Assert.All(plan.CsharpFiles, f => Assert.Empty(CSharpSyntaxTree.ParseText(f.Content).GetDiagnostics()));
     }
 

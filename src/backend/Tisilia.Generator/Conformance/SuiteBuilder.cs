@@ -633,6 +633,15 @@ public sealed class SuiteBuilder
         return DomainAst.Object(entries);
     }
 
+    /// <summary>The codec of a value that is not null: a nullable codec is that codec with null added to its wires.</summary>
+    private Codec? CodecOfValue(string codecId)
+        => codecId.EndsWith(".nullable", StringComparison.Ordinal) && _index.Codecs.TryGetValue(codecId[..^".nullable".Length], out var value) ? value : _index.Codecs.GetValueOrDefault(codecId);
+
+    private ObjectWire? ObjectWireOf(string codecId, GenMode mode)
+        => CodecOfValue(codecId) is { } codec
+            && (mode == GenMode.Response ? codec.Capabilities.Response : codec.Capabilities.Request) is { } capability
+            && _index.Wires.TryGetValue(capability.Wire.WireId, out var wire) ? wire.Shape as ObjectWire : null;
+
     /// <summary>
     /// Module codecs declare non-secret binding context; an entry whose name is a string property of
     /// the domain shape fixes that property's generated value (e.g. currency=JPY), which keeps generated samples
@@ -640,7 +649,7 @@ public sealed class SuiteBuilder
     /// </summary>
     private IReadOnlyDictionary<string, string> FixedStrings(string codecId)
     {
-        if (!_index.Codecs.TryGetValue(codecId, out var codec) || codec.Origin == CodecOrigin.Builtin || !_index.Bindings.TryGetValue(codec.BindingId, out var binding))
+        if (CodecOfValue(codecId) is not { } codec || codec.Origin == CodecOrigin.Builtin || !_index.Bindings.TryGetValue(codec.BindingId, out var binding))
         {
             return new Dictionary<string, string>(StringComparer.Ordinal);
         }
@@ -665,30 +674,38 @@ public sealed class SuiteBuilder
     private Dictionary<string, JsonValue> LiteralMembers(string codecId, GenMode mode)
     {
         var literals = new Dictionary<string, JsonValue>(StringComparer.Ordinal);
-        if (_index.Codecs.TryGetValue(codecId, out var codec)
-            && (mode == GenMode.Response ? codec.Capabilities.Response : codec.Capabilities.Request) is { } capability
-            && _index.Wires.TryGetValue(capability.Wire.WireId, out var wire) && wire.Shape is ObjectWire objectWire)
+        foreach (var property in ObjectWireOf(codecId, mode)?.Properties ?? [])
         {
-            foreach (var property in objectWire.Properties)
+            if (_index.Wires.TryGetValue(property.Wire.WireId, out var propertyWire) && propertyWire.Shape is LiteralWire literal)
             {
-                if (_index.Wires.TryGetValue(property.Wire.WireId, out var propertyWire) && propertyWire.Shape is LiteralWire literal)
-                {
-                    literals[property.Name] = literal.Value;
-                }
+                literals[property.Name] = literal.Value;
             }
         }
 
         return literals;
     }
 
+    /// <summary>
+    /// The optional members of a portable codec's model that its program of this direction leaves out: the other direction carries them, and no value of this one has
+    /// them. Null for any other codec, whose wire need not name its members as the model does.
+    /// </summary>
+    private HashSet<string>? MembersOnTheWire(string codecId, GenMode mode)
+        => CodecOfValue(codecId)?.Origin == CodecOrigin.Portable ? ObjectWireOf(codecId, mode)?.Properties.Select(p => p.Name).ToHashSet(StringComparer.Ordinal) : null;
+
     private JsonValue ObjectValue(Model model, ObjectShape shape, string codecId, GenMode mode, int index, int depth, string profileId)
     {
         var entries = new List<(string, JsonValue)>();
         var fixedStrings = FixedStrings(codecId);
         var literals = LiteralMembers(codecId, mode);
+        var carried = MembersOnTheWire(codecId, mode);
         var i = 0;
         foreach (var prop in shape.Properties)
         {
+            if (carried?.Contains(prop.Name) == false)
+            {
+                continue;
+            }
+
             if (literals.TryGetValue(prop.Name, out var literal))
             {
                 entries.Add((prop.Name, literal));
