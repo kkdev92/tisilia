@@ -182,6 +182,7 @@ public sealed class SuiteBuilder
     private readonly List<ConformanceCase> _cases = [];
     private readonly List<NotApplicableEntry> _notApplicable = [];
     private readonly HashSet<string> _ids = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ILookup<(ScopeKind Kind, string ClrPath), Scope>> _scopes = new(StringComparer.Ordinal);
 
     /// <summary>A G1 equivalence makes no round-trip claim (an opaque behavior on the path, SV19): no round-trip or discrimination cases, recorded as not applicable.</summary>
     private bool ClaimsRoundTrip(string codecId, string equivalenceId)
@@ -1180,17 +1181,25 @@ public sealed class SuiteBuilder
 
     // ------------------------------------------------------------------ expectations
 
-    private IgnoreCondition WriteIgnore(Model model, string propertyName, string profileId)
+    /// <summary>
+    /// The scopes that a profile has for a member or a type. A profile has one for each member of its models, and a suite asks for each member of each value, so they
+    /// are looked up by their path.
+    /// </summary>
+    private IEnumerable<Scope> ScopesOf(string profileId, ScopeKind kind, string clrPath)
     {
-        if (!_index.Profiles.TryGetValue(profileId, out var profile))
+        if (!_scopes.TryGetValue(profileId, out var scopes))
         {
-            return IgnoreCondition.Never;
+            scopes = (_index.Profiles.TryGetValue(profileId, out var profile) ? profile.Scopes : []).ToLookup(s => (s.Kind, s.ClrPath));
+            _scopes.Add(profileId, scopes);
         }
 
-        var clrPath = model.ClrIdentity + "." + propertyName;
-        var scope = profile.Scopes.FirstOrDefault(s => s.Kind == ScopeKind.Member && s.ClrPath == clrPath);
-        return scope?.EffectiveIgnoreCondition ?? IgnoreCondition.Never;
+        return scopes[(kind, clrPath)];
     }
+
+    private IEnumerable<Scope> MemberScopes(Model model, string propertyName, string profileId) => ScopesOf(profileId, ScopeKind.Member, model.ClrIdentity + "." + propertyName);
+
+    private IgnoreCondition WriteIgnore(Model model, string propertyName, string profileId)
+        => MemberScopes(model, propertyName, profileId).FirstOrDefault()?.EffectiveIgnoreCondition ?? IgnoreCondition.Never;
 
     /// <summary>
     /// The text the server produces for a datetime-local-wire value: System.Text.Json reads an offset form as
@@ -1433,10 +1442,9 @@ public sealed class SuiteBuilder
             return false;
         }
 
-        var clrPath = model.ClrIdentity + "." + propertyName;
         bool Constructs(Scope s) => s.BehaviorIds.Any(id => profile.Behaviors.FirstOrDefault(b => b.Id == id)?.Kind is BehaviorKind.Initializer or BehaviorKind.Constructor);
-        return profile.Scopes.Any(s => (s.Kind == ScopeKind.Member && s.ClrPath == clrPath && (s.EffectiveObjectCreationHandling == ObjectCreationHandling.Populate || Constructs(s)))
-            || (s.Kind == ScopeKind.Type && s.ClrPath == model.ClrIdentity && Constructs(s)));
+        return MemberScopes(model, propertyName, profileId).Any(s => s.EffectiveObjectCreationHandling == ObjectCreationHandling.Populate || Constructs(s))
+            || ScopesOf(profileId, ScopeKind.Type, model.ClrIdentity).Any(Constructs);
     }
 
     /// <summary>
@@ -1444,8 +1452,7 @@ public sealed class SuiteBuilder
     /// state, and a response leaves that state out.
     /// </summary>
     private bool KeepsAbsence(Model model, string propertyName, string profileId)
-        => _index.Profiles.TryGetValue(profileId, out var profile)
-            && profile.Scopes.Any(s => s.Kind == ScopeKind.Member && s.ClrPath == model.ClrIdentity + "." + propertyName && s.PresenceWrapper is not null);
+        => MemberScopes(model, propertyName, profileId).Any(s => s.PresenceWrapper is not null);
 
     /// <summary>
     /// Whether WhenWritingDefault leaves a member's value out. System.Text.Json compares it with default(T) of the member's own type

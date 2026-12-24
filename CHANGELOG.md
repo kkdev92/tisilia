@@ -65,6 +65,7 @@ definition has one direction. Generation refuses projects that it accepted (SV40
   longer because its type is not nullable: a `string Sort = "name"` may be left out. The defaults of a record's parameters are in
   the contract.
 - Export warns about a member that `TisiliaOptions.DateTimes` declares and its type does not have (SV01).
+- `generate`, `check` and `conformance` are faster with a large contract. The time they took grew with the square of its size.
 
 ### Fixed
 

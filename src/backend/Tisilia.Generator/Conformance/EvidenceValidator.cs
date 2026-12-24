@@ -228,7 +228,7 @@ public static class EvidenceValidator
         var entries = new List<CoverageEntry>();
         foreach (var id in index.Operations.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
-            if (!ContractClosure.Compute(index, [id]).RegistryRefs.Any(r => r.Registry == RegistryName.Codecs))
+            if (!NamesCodec(index, index.Operations[id]) && !ContractClosure.Compute(index, [id]).RegistryRefs.Any(r => r.Registry == RegistryName.Codecs))
             {
                 entries.Add(new CoverageEntry { OperationId = id, Status = CoverageStatus.Unqualified, EvidenceIds = [], ReasonCodes = ["codec-not-applicable", "http-unobserved"] });
                 continue;
@@ -259,4 +259,14 @@ public static class EvidenceValidator
 
         return entries;
     }
+
+    /// <summary>
+    /// Whether a parameter or a JSON body of the operation has a codec. This answers for most operations without their closure, which is as large as the models that
+    /// it leads to.
+    /// </summary>
+    private static bool NamesCodec(ContractIndex index, Operation operation)
+        => operation.Parameters.Select(p => p.Use)
+            .Concat(operation.RequestBody is JsonRequestBody body ? [body.Use] : [])
+            .Concat(operation.Responses.Select(r => r.Body).OfType<JsonResponseBody>().Select(b => b.Use))
+            .Any(use => index.Codecs.ContainsKey(use.CodecId));
 }

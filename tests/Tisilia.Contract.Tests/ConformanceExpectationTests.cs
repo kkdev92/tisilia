@@ -33,6 +33,39 @@ public sealed class ConformanceExpectationTests : IDisposable
         catch (IOException) { }
     }
 
+    /// <summary>
+    /// The server reads a nullable member left out as null, unless the application registers what it constructs: for the type, or for the member. The suite then
+    /// leaves the member to the behavior's projection.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, true)]
+    [InlineData(BehaviorKind.Constructor, null, false)]
+    [InlineData(BehaviorKind.Initializer, nameof(Built.Note), false)]
+    [InlineData(BehaviorKind.Initializer, nameof(Built.Other), true)]
+    public async Task A_member_left_out_is_expected_as_null_unless_the_server_constructs_it(BehaviorKind? kind, string? member, bool isNull)
+    {
+        await using var app = await StartAsync(app => app.MapPost("/built", (Built value) => TypedResults.NoContent()).WithTisiliaOperation("built"), configure: o =>
+        {
+            if (kind is not null)
+            {
+                o.Behaviors.Add(new BehaviorRegistration { ClrType = typeof(Built), MemberName = member, Kind = kind.Value, Effect = BehaviorEffect.Identity, SettingsText = "constructs a note" });
+            }
+        });
+        var export = Export(app);
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        var expected = SuiteBuilder.Build(export.Index!, ContractClosure.Compute(export.Index!, ["built"]), new SuiteOptions { Seed = 3, CasesPerCodec = 20 }).Cases
+            .OfType<RequestRoundTripCase>().Where(c => c.Domain is JsonObjectValue value && DomainAst.Entry(value, "note") is null).Select(c => DomainAst.Entry((JsonObjectValue)c.Expected, "note")).ToList();
+        Assert.NotEmpty(expected);
+        Assert.All(expected, note => Assert.Equal(isNull, note is JsonNullValue));
+    }
+
+    public sealed class Built
+    {
+        public string? Note { get; set; }
+
+        public string? Other { get; set; }
+    }
+
     [Theory]
     [InlineData(EnumDomain.Values)]
     [InlineData(EnumDomain.Names)]
