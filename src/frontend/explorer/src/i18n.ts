@@ -26,7 +26,7 @@ const en = {
   loading: "Loading the contract…",
   loadFailed: "The contract could not be loaded",
   modulesMissing: (n: number) => (n === 1 ? "A codec module is not available in this page" : `${formatNumber(n)} codec modules are not available in this page`),
-  modulesMissingText: "Values that need one of its codecs cannot be entered or read here. Everything else works.",
+  modulesMissingText: "Values that need a missing codec cannot be entered or read here. Everything else works.",
   searchPlaceholder: "Search operations",
   searchLabel: "Search operations by tag, path, method, id or summary (Enter opens the first match)",
   searchKey: "Press / to search",
