@@ -531,6 +531,28 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
             """);
     }
 
+    [Fact]
+    public async Task What_the_server_reads_an_empty_text_as_reaches_the_generated_binders()
+    {
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
+        builder.Services.AddControllers().ConfigureApplicationPartManager(m => m.FeatureProviders.Add(new OnlyController(typeof(EmptyTextController))));
+        builder.Services.AddTisilia(o => o.ApiId = "empty-texts");
+        await using var app = builder.Build();
+        app.MapControllers();
+        app.MapGet("/minimal", (string q, char letter) => q + letter).WithTisiliaOperation("minimal");
+        await app.StartAsync();
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        // the literals are the runtime's EmptyPolicy
+        await CompileAsync(export.Index!);
+        var operations = await File.ReadAllTextAsync(Path.Combine(_dir, "generated", "operations", "index.ts"));
+        foreach (var binder in new[] { "std.binder.string.query.allow-empty", "std.binder.char.query", "std.binder.string.query.reject-blank" })
+        {
+            var policy = binder.EndsWith("allow-empty", StringComparison.Ordinal) ? "allow" : binder.EndsWith("reject-blank", StringComparison.Ordinal) ? "reject-blank" : "reject";
+            Assert.Contains($"{{ id: \"{binder}\", cardinality: \"single\", nullPolicy: \"reject\", emptyPolicy: \"{policy}\" }}", operations, StringComparison.Ordinal);
+        }
+    }
+
     public static class SharedNames
     {
         public enum Map { A, B }
@@ -674,4 +696,13 @@ public sealed class XmlLotsController : ControllerBase
 public sealed class XmlLot
 {
     public int Id { get; set; }
+}
+
+[ApiController]
+[NonController]
+public sealed class EmptyTextController : ControllerBase
+{
+    [HttpGet("/mvc")]
+    [TisiliaOperation("mvc")]
+    public ActionResult<string> Get([FromQuery] string q) => q;
 }

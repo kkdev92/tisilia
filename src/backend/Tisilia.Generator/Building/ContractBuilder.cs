@@ -1241,7 +1241,13 @@ public sealed class ContractBuilder
 
     // ------------------------------------------------------------------ binders / result adapters
 
-    /// <summary>Standard binder for a scalar parameter at a location; the server acceptance is the invariant TryParse of the CLR type.</summary>
+    private static string EmptySuffix(EmptyPolicy policy) => policy switch
+    {
+        EmptyPolicy.Allow => ".allow-empty",
+        EmptyPolicy.RejectBlank => ".reject-blank",
+        _ => "",
+    };
+
     /// <summary>
     /// A binder for a parameter of a module type: the client writes the canonical text of the parameter's request codec
     /// (its wire's string value or number lexeme) through the builtin path/query/header encoder, and the server reads it with its
@@ -1249,7 +1255,7 @@ public sealed class ContractBuilder
     /// </summary>
     public string CodecBinder(TypeUse use, string grammarId, ParameterLocation location, Cardinality cardinality = Cardinality.Single, NullPolicy nullPolicy = NullPolicy.Reject, EmptyPolicy emptyPolicy = EmptyPolicy.Reject)
     {
-        var id = $"{use.CodecId}.binder.{location.ToString().ToLowerInvariant()}{(cardinality == Cardinality.Repeated ? ".repeated" : "")}{(nullPolicy == NullPolicy.Omit ? ".omit-null" : "")}{(emptyPolicy == EmptyPolicy.Allow ? ".allow-empty" : "")}";
+        var id = $"{use.CodecId}.binder.{location.ToString().ToLowerInvariant()}{(cardinality == Cardinality.Repeated ? ".repeated" : "")}{(nullPolicy == NullPolicy.Omit ? ".omit-null" : "")}{EmptySuffix(emptyPolicy)}";
         if (!_binders.ContainsKey(id))
         {
             var (impl, encoding) = location switch
@@ -1287,7 +1293,7 @@ public sealed class ContractBuilder
     /// </summary>
     public string EnumBinder(TypeUse use, bool definedOnly, ParameterLocation location, Cardinality cardinality = Cardinality.Single, NullPolicy nullPolicy = NullPolicy.Reject, EmptyPolicy emptyPolicy = EmptyPolicy.Reject)
     {
-        var id = $"{use.TypeId}.binder.{location.ToString().ToLowerInvariant()}{(definedOnly ? ".defined" : "")}{(cardinality == Cardinality.Repeated ? ".repeated" : "")}{(nullPolicy == NullPolicy.Omit ? ".omit-null" : "")}{(emptyPolicy == EmptyPolicy.Allow ? ".allow-empty" : "")}";
+        var id = $"{use.TypeId}.binder.{location.ToString().ToLowerInvariant()}{(definedOnly ? ".defined" : "")}{(cardinality == Cardinality.Repeated ? ".repeated" : "")}{(nullPolicy == NullPolicy.Omit ? ".omit-null" : "")}{EmptySuffix(emptyPolicy)}";
         if (!_binders.ContainsKey(id))
         {
             var (impl, encoding) = location switch
@@ -1323,8 +1329,12 @@ public sealed class ContractBuilder
     /// that code refuses (server acceptance <c>server-parsed</c>).
     /// </summary>
     public string ServerParsedBinder(string scalarName, ParameterLocation location, Cardinality cardinality = Cardinality.Single, NullPolicy nullPolicy = NullPolicy.Reject)
+        => ServerParsedBinder(scalarName, location, cardinality, nullPolicy, EmptyPolicy.Reject);
+
+    /// <inheritdoc cref="ServerParsedBinder(string, ParameterLocation, Cardinality, NullPolicy)"/>
+    public string ServerParsedBinder(string scalarName, ParameterLocation location, Cardinality cardinality, NullPolicy nullPolicy, EmptyPolicy emptyPolicy)
     {
-        var standard = StandardBinder(scalarName, location, cardinality, nullPolicy);
+        var standard = StandardBinder(scalarName, location, cardinality, nullPolicy, emptyPolicy);
         var id = standard.Replace(StdPrefix + "binder.", StdPrefix + "binder.server-parsed.", StringComparison.Ordinal);
         if (!_binders.ContainsKey(id))
         {
@@ -1334,10 +1344,11 @@ public sealed class ContractBuilder
         return id;
     }
 
+    /// <summary>Standard binder for a scalar parameter at a location; the server acceptance is the invariant TryParse of the CLR type.</summary>
     public string StandardBinder(string scalarName, ParameterLocation location, Cardinality cardinality = Cardinality.Single, NullPolicy nullPolicy = NullPolicy.Reject, EmptyPolicy emptyPolicy = EmptyPolicy.Reject)
     {
         var use = Scalar(scalarName);
-        var id = $"{StdPrefix}binder.{scalarName}.{location.ToString().ToLowerInvariant()}{(cardinality == Cardinality.Repeated ? ".repeated" : "")}{(nullPolicy == NullPolicy.Omit ? ".omit-null" : "")}{(emptyPolicy == EmptyPolicy.Allow ? ".allow-empty" : "")}";
+        var id = $"{StdPrefix}binder.{scalarName}.{location.ToString().ToLowerInvariant()}{(cardinality == Cardinality.Repeated ? ".repeated" : "")}{(nullPolicy == NullPolicy.Omit ? ".omit-null" : "")}{EmptySuffix(emptyPolicy)}";
         if (!_binders.ContainsKey(id))
         {
             var (impl, encoding) = location switch

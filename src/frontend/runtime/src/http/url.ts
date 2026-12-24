@@ -112,6 +112,24 @@ export function validateHeaderValue(value: string, path = ""): string {
   return value;
 }
 
+/**
+ * One item of a header list, written so that the server reads it back as it is. ASP.NET Core splits a list at the commas outside double
+ * quotes, trims white space around each item, takes one pair of outer quotes off and drops empty items; a quote has no escape
+ * (HeaderSegmentCollection, aspnetcore v11.0.0). The item travels as it is or in quotes, whichever comes back unchanged, and is refused
+ * when neither does. `last` is false when another item follows: one with an odd number of quotes would take the next comma for its own.
+ */
+export function headerListItem(value: string, last: boolean, path = ""): string {
+  for (const text of [value, `"${value}"`]) {
+    const parts = text.split('"');
+    const split = parts.some((part, i) => i % 2 === 0 && part.includes(",")) || (!last && parts.length % 2 === 0);
+    const readBack = text.length > 1 && text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text.trim();
+    if (value !== "" && !split && readBack === value) {
+      return validateHeaderValue(text, path);
+    }
+  }
+  throw new CodecError("grammar", path, "the server would read this item of a header list as another text: its commas and quotes do not balance, or it is empty");
+}
+
 export interface QueryEntry {
   readonly name: string;
   readonly value: string;

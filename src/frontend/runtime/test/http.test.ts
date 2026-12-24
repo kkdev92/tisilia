@@ -7,7 +7,7 @@ import { mapCodec, objectCodec } from "../src/codec/structural.js";
 import { xmlTextCodec } from "../src/codec/xml.js";
 import { standardBinder } from "../src/http/binders.js";
 import { execute, prepareRequest, type OperationDescriptor, type ResponseCaseDescriptor } from "../src/http/client.js";
-import { buildUrl, encodePathSegment, encodeQueryComponent, validateHeaderValue } from "../src/http/url.js";
+import { buildUrl, encodePathSegment, encodeQueryComponent, headerListItem, validateHeaderValue } from "../src/http/url.js";
 import { decodeXmlResponse } from "../src/http/xmlBody.js";
 import { parseMediaType } from "../src/http/mediaType.js";
 import { computeRequestIdentity, createRequestIdentityRecord, requestIdentityBytes } from "../src/identity.js";
@@ -207,6 +207,18 @@ describe("url building", () => {
     expect(() => validateHeaderValue("a\r\nb")).toThrow(CodecError);
   });
 
+  it("writes an item of a header list as ASP.NET Core splits the list, or refuses it", () => {
+    // ParameterTextTests sends every text of up to three of these characters to Kestrel
+    for (const [item, text] of [["a", "a"], ["a b", "a b"], ["a,b", '"a,b"'], [" a", '" a"'], ['a"b', 'a"b'], ['"a"', '""a""'], ['a","b', 'a","b']] as const) {
+      expect(headerListItem(item, true), item).toBe(text);
+    }
+    // an item with one quote opens a quoted part that would take the next comma in, so it can only be the last
+    expect(() => headerListItem('a"b', false)).toThrow("commas and quotes do not balance");
+    for (const item of ["", '",', '"a', "a\n"]) {
+      expect(() => headerListItem(item, false), item).toThrow(CodecError);
+    }
+  });
+
   it("reads route templates as ASP.NET Core does: escaped braces, constraints holding '?' or '/'", () => {
     const build = (route: string, values: [string, string][] = []) => buildUrl("https://api.example.com", route, new Map(values), []);
     // the inline regex constraint of the ASP.NET Core routing documentation: `{{3}}` belongs to the regex, not a parameter '3'
@@ -307,6 +319,24 @@ describe("execute", () => {
     expect(sent).toBe(0);
     await execute(getUser, { id, tags: ["a", "a", "b"] }, { baseUrl, transport });
     expect(sent).toBe(1);
+  });
+
+  it("treats a text without characters, or of white space alone, as the binder's policy says", () => {
+    const parameter = (name: string, emptyPolicy: "reject" | "allow" | "reject-blank", cardinality: "single" | "repeated", presence: "required" | "optional") => ({
+      name, location: "query" as const, binder: standardBinder("string", "query", { cardinality, emptyPolicy }), presence, nullable: false,
+      get: (args: unknown) => (args as Record<string, unknown>)[name],
+    });
+    const operation: OperationDescriptor = {
+      ...getUser, route: "/texts", parameters: [parameter("kept", "allow", "single", "optional"), parameter("read", "reject", "single", "optional"),
+        parameter("blank", "reject-blank", "single", "optional"), parameter("items", "reject-blank", "repeated", "optional"), parameter("some", "allow", "repeated", "optional")],
+    };
+    const url = (args: object, of = operation) => prepareRequest(of, args, { baseUrl }).url.href.slice(baseUrl.length);
+    expect(url({ kept: "", read: " ", blank: " a ", items: ["a", "b"], some: ["", ""] })).toBe("/texts?kept&read=%20&blank=%20a%20&items=a&items=b&some&some");
+    expect(() => url({ read: "" })).toThrow(expect.objectContaining({ code: "grammar", path: "/read" }));
+    for (const text of ["", " ", "\t", "\u3000\u0085"]) {
+      expect(() => url({ blank: text })).toThrow(expect.objectContaining({ code: "grammar", path: "/blank" }));
+      expect(() => url({ items: ["a", text] })).toThrow(expect.objectContaining({ code: "grammar", path: "/items/1" }));
+    }
   });
 
   it("decodes a declared JSON case, exposes only declared headers and normalizes the guid", async () => {

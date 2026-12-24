@@ -3,7 +3,7 @@ import { CodecError } from "../codec/errors.js";
 import type { ScalarName } from "../codec/scalars.js";
 import { ordinalUpper } from "../primitives/ordinalCasing.js";
 import { sha256 } from "../sha256.js";
-import { formatScalarForBinding, formatScalarForRequestCulture } from "./binders.js";
+import { formatScalarForBinding, formatScalarForRequestCulture, isBlank } from "./binders.js";
 import { RequestLimitError, type EncodedRequestBody } from "./bodies.js";
 import type { FormRequestBodyDescriptor } from "./client.js";
 import { encodeQueryComponent } from "./url.js";
@@ -141,8 +141,7 @@ export function encodeFormRequest({ fields, mediaType }: Pick<FormRequestBodyDes
           // binder text is never empty, as for parameters: ASP.NET Core skips an empty item of an optional array element type
           if (field.format !== undefined && text.length === 0) { throw new CodecError("grammar", itemContext.path, "this form value cannot be empty"); }
           if (text.length > context.limits.maxBodyBytes) { throw tooLarge(); }
-          // String.IsNullOrWhiteSpace includes NEL and excludes BOM, unlike JavaScript trim().
-          if (field.rejectBlank === true && /^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/.test(text)) { throw new CodecError("grammar", itemContext.path, "this form binder converts blank strings to null; omit optional fields instead"); }
+          if (field.rejectBlank === true && isBlank(text)) { throw new CodecError("grammar", itemContext.path, "this form binder converts blank strings to null; omit optional fields instead"); }
           encodeQueryComponent(text);
           if (!multipart) {
             const pair = `${encodeQueryComponent(wireName)}=${encodeQueryComponent(text)}`;

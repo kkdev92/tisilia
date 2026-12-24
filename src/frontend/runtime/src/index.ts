@@ -80,7 +80,7 @@ export { encodeFormRequest } from "./http/forms.js";
 export { decodeEventsResponse } from "./http/sse.js";
 export type { EncodedRequestBody } from "./http/bodies.js";
 export { standardBinder, codecBinder, enumBinder, formatScalarForBinding, formatScalarForRequestCulture } from "./http/binders.js";
-export type { Binder, ParameterLocation, NullPolicy, StandardBinderOptions, EnumBinderOptions } from "./http/binders.js";
+export type { Binder, ParameterLocation, NullPolicy, EmptyPolicy, StandardBinderOptions, EnumBinderOptions } from "./http/binders.js";
 export { send } from "./http/transport.js";
 export { AdapterFailure } from "./http/adapterFailure.js";
 export type { TransportRequest, TransportResponse, TransportOutcome, TransportOptions } from "./http/transport.js";
