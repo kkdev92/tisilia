@@ -1,45 +1,37 @@
 <script setup lang="ts">
 // One scalar: the control follows the wire grammar and the domain type (enum members, dates, GUIDs, numbers). It edits text only;
 // the codecs decide what the text means — a number field keeps its digits, it is never rounded through `number`.
-import { computed } from "vue";
-import { newUuid, nowText, type ScalarNode } from "../forms.js";
+import { computed, nextTick, ref, watch } from "vue";
+import { choiceText, flagsOf, isLongText, newUuid, nowText, withFlag, type ScalarNode } from "../forms.js";
 import { t } from "../i18n.js";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ node: ScalarNode; text: string; invalid?: boolean; optional?: boolean; id?: string; placeholder?: string }>();
 const emit = defineEmits<{ "update:text": [value: string] }>();
 
-const set = (value: string): void => emit("update:text", value);
-const choiceText = (c: NonNullable<ScalarNode["choices"]>[number]): string => (c.value.kind === "string" ? c.value.value : c.value.kind === "number" ? c.value.text : "");
+let typed: string | undefined;
+const set = (value: string): void => {
+  typed = value;
+  emit("update:text", value);
+};
 
-// flags: names joined the way System.Text.Json writes them ("A, B"), or the OR of the values on a number wire
-const flagSet = computed(() => {
-  if (props.node.widget !== "flags") {
-    return new Set<string>();
-  }
-  const text = props.text.trim();
-  if (props.node.token === "number" && /^\d+$/.test(text)) {
-    const value = BigInt(text);
-    return new Set((props.node.choices ?? []).filter((c) => c.value.kind === "number" && BigInt(c.value.text) !== 0n && (value & BigInt(c.value.text)) === BigInt(c.value.text)).map(choiceText));
-  }
-  return new Set(text.split(",").map((s) => s.trim()).filter((s) => s.length > 0));
-});
+const flags = computed(() => (props.node.widget === "flags" ? flagsOf(props.node, props.text) : new Set<string>()));
 
-function toggleFlag(name: string, on: boolean): void {
-  const next = new Set(flagSet.value);
-  if (on) {
-    next.add(name);
-  } else {
-    next.delete(name);
-  }
-  if (props.node.token === "number") {
-    set(String([...next].reduce((acc, n) => acc | BigInt(n), 0n)));
-  } else {
-    set([...next].join(", "));
-  }
+async function toggleFlag(box: HTMLInputElement, member: string): Promise<void> {
+  set(withFlag(props.node, props.text, member, box.checked));
+  // a click can leave the value as it was (the member 0 switched off): the box then shows the value again
+  await nextTick();
+  box.checked = flags.value.has(member);
 }
 
-const multiline = computed(() => props.node.widget === "text" && (props.text.includes("\n") || props.text.length > 80));
+// A long text is edited in a text area. Which of the two it is follows a text that comes from elsewhere (an example, the JSON view)
+// and not the typing: replacing the element would take the focus away, and with it the keys that follow.
+const multiline = ref(isLongText(props.text));
+watch(() => props.text, (text) => {
+  if (text !== typed) {
+    multiline.value = isLongText(text);
+  }
+});
 const timeWidget = computed(() => ["date", "time", "datetime-offset", "datetime-utc", "datetime"].includes(props.node.widget));
 const numeric = computed(() => ["integer", "decimal", "float"].includes(props.node.widget));
 </script>
@@ -53,7 +45,7 @@ const numeric = computed(() => ["integer", "decimal", "float"].includes(props.no
     </select>
     <div v-else-if="node.widget === 'flags'" class="flags">
       <label v-for="c in node.choices ?? []" :key="c.label">
-        <input type="checkbox" :checked="flagSet.has(choiceText(c))" @change="toggleFlag(choiceText(c), ($event.target as HTMLInputElement).checked)" />
+        <input type="checkbox" :checked="flags.has(choiceText(c))" @change="toggleFlag($event.target as HTMLInputElement, choiceText(c))" />
         {{ c.label }}
       </label>
     </div>
@@ -62,7 +54,7 @@ const numeric = computed(() => ["integer", "decimal", "float"].includes(props.no
       <option value="true">true</option>
       <option value="false">false</option>
     </select>
-    <textarea v-else-if="multiline" :id="id" class="textarea" :class="{ invalid }" :value="text" :placeholder="placeholder ?? t().hint(node.hint)" spellcheck="false" @input="set(($event.target as HTMLTextAreaElement).value)" />
+    <textarea v-else-if="node.widget === 'text' && multiline" :id="id" class="textarea" :class="{ invalid }" :value="text" :placeholder="placeholder ?? t().hint(node.hint)" spellcheck="false" @input="set(($event.target as HTMLTextAreaElement).value)" />
     <input
       v-else
       :id="id"

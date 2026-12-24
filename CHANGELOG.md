@@ -10,7 +10,8 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 Contracts describe what the server reads and writes in cases where they said something else: the JSON of nullable members with a
 converter, of collections, of enums and of dictionary keys, the models of controller actions, and the media type of a form. The
-client sends an empty string to a minimal API, and every item of a header list as one item.
+client sends an empty string to a minimal API, and every item of a header list as one item. The Explorer shows values, and writes
+the code of a call, as the contract declares them.
 
 ### Compatibility
 
@@ -84,6 +85,13 @@ whose `DateTime` wire is declared `Local` (SV30), and the converters named above
 - A wire declared with `TisiliaOptions.DateTimes` had no effect on the members of a query model or an `[AsParameters]` type.
 - Export ended with an exception for a controller action whose route has a value that no parameter takes. It reports the value
   (SV30) with the declaration that it needs.
+- The Explorer left the place of a response empty when a record in it has a `kind` such as `duration` or `number`. It took the
+  record for a value of the runtime.
+- The client code that the Explorer shows for a call did not compile with a `Guid`, a `long` or a dictionary in its arguments.
+- In the Explorer, a member of a `[Flags]` enum that is written as a number could not be switched off while a member that includes
+  it, such as `ReadWrite`, was on.
+- A text field of the Explorer lost the focus at the 81st character, and with it the characters typed after that.
+- The curl line that the Explorer shows for a HEAD request waited for a body that no such response has. It uses `--head`.
 
 ## [0.11.0-alpha] - 2026-12-23
 

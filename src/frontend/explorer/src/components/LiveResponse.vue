@@ -60,10 +60,11 @@ const xml = computed(() => raw.value?.kind === "raw" && raw.value.bodyKind === "
 const decoded = computed<DisplayNode | undefined>(() => {
   if (file.value !== undefined) { return undefined; }
   const r = result.value;
-  if (r === undefined || isFailure(r) || !("data" in r)) {
+  if (r === undefined || r.kind !== "response" || !("data" in r)) {
     return undefined;
   }
-  return redactTree(describeValue((r as { data: unknown }).data, "", 0, new Map(), "#", xml.value ? "XML" : "JSON"), store.reveal ? "reveal" : "mask");
+  const body = props.op.responses.find((c) => c.id === r.caseId)?.body;
+  return redactTree(describeValue(r.data, "", { wire: xml.value ? "XML" : "JSON", document: store.model!.document, use: body !== undefined && "use" in body ? body.use : undefined }), store.reveal ? "reveal" : "mask");
 });
 
 const bodyText = computed<{ text: string; json: boolean } | undefined>(() => {

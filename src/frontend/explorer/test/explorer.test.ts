@@ -488,7 +488,7 @@ describe("Explorer core", () => {
     expect(describeValue(new Map(Array.from({ length: 1001 }, (_, i) => [i, i])), "").children![500]).toMatchObject({ kind: "truncated", text: capped });
     expect(describeValue(Object.fromEntries(Array.from({ length: 1001 }, (_, i) => ["k" + i, i])), "").children![500]).toMatchObject({ kind: "truncated", text: capped });
     // an XML case points to its XML view
-    expect(describeValue(Array.from({ length: 1001 }, (_, i) => i), "", 0, new Map(), "#", "XML").children![500]).toMatchObject({ kind: "truncated", text: "501 more not shown here — the XML view has every item" });
+    expect(describeValue(Array.from({ length: 1001 }, (_, i) => i), "", { wire: "XML" }).children![500]).toMatchObject({ kind: "truncated", text: "501 more not shown here — the XML view has every item" });
     expect(describeValue([1, 2], "").children).toHaveLength(2);
   });
 

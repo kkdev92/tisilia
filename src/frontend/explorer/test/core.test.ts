@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { createCodecContext, decimalFromString, parseDateOnly, parseJson, prepareRequest, TisiliaMap, writeJson, type JsonValue, type ContractFormField, type ContractModel, type ContractOperation, type ContractTypeUse } from "@kkdev92/tisilia-runtime";
+import { createCodecContext, decimalFromString, guid, int64, parseDateOnly, parseDuration, parseJson, prepareRequest, TisiliaMap, uint64, writeJson, type ContractDocument, type JsonValue, type ContractFormField, type ContractModel, type ContractOperation, type ContractTypeUse, type PreparedRequest } from "@kkdev92/tisilia-runtime";
 import { credentialHeaders, credentialProblem, parseAuthHints, tokenField } from "../src/auth.js";
-import { buildArgs, documentationOf, filterOperations, formUploadNote, loadExplorer, mapEntryKey, summarize, type ExplorerModel } from "../src/explorer.js";
-import { cyclic, errorsByPath, exampleOf, FormSchema, grammarKind, nowText, prettyJson, sanitize, type InputNode } from "../src/forms.js";
+import { buildArgs, describeValue, documentationOf, filterOperations, formUploadNote, loadExplorer, mapEntryKey, summarize, type DisplayNode, type ExplorerModel } from "../src/explorer.js";
+import { cyclic, errorsByPath, exampleOf, flagsOf, FormSchema, grammarKind, isLongText, nowText, prettyJson, sanitize, withFlag, type InputNode, type ScalarNode } from "../src/forms.js";
 import { highlightJson } from "../src/highlight.js";
 import { prefs } from "../src/prefs.js";
 import { clientFactoryName, clientSnippet, curlSnippet, fetchSnippet, operationMethodName, tsLiteral } from "../src/snippets.js";
@@ -209,6 +209,53 @@ describe("request forms", () => {
   });
 });
 
+describe("flags fields", () => {
+  const field = (token: "string" | "number", members: readonly (readonly [string, string])[]): ScalarNode => ({
+    kind: "scalar", token, widget: "flags", grammarId: "", hint: "", typeLabel: "Access",
+    choices: members.map(([name, number]) => ({ label: `${name} (${number})`, value: token === "string" ? { kind: "string", value: name } : { kind: "number", text: number }, member: name, number })),
+  });
+  const access = [["None", "0"], ["Read", "1"], ["Write", "2"], ["ReadWrite", "3"]] as const;
+  const after = (node: ScalarNode, text: string, ...clicks: readonly (readonly [string, boolean])[]): string => clicks.reduce((value, [member, on]) => withFlag(node, value, member, on), text);
+
+  it("takes the bits of a member out of a number, also while a member made of others is on", () => {
+    const node = field("number", access);
+    expect(after(node, "0", ["1", true], ["2", true])).toBe("3");
+    expect([...flagsOf(node, "3")]).toEqual(["1", "2", "3"]);
+    expect(after(node, "3", ["1", false])).toBe("2");
+    expect(after(node, "3", ["3", false])).toBe("0");
+    expect([...flagsOf(node, "2")]).toEqual(["2"]);
+    // a bit that no member names stays
+    expect(after(node, "9", ["1", false])).toBe("8");
+    // the member 0 is on where no bit is, and switching it on clears the others
+    expect([...flagsOf(node, "0")]).toEqual(["0"]);
+    expect(after(node, "3", ["0", true])).toBe("0");
+    expect(after(node, "0", ["0", false])).toBe("0");
+    // nothing chosen yet, and a text that is no integer
+    expect([...flagsOf(node, "")]).toEqual([]);
+    expect([...flagsOf(node, "x")]).toEqual([]);
+    expect(after(node, "", ["2", true])).toBe("2");
+  });
+
+  it("keeps the bits of a negative and of a 64-bit value", () => {
+    const node = field("number", [["All", "-1"], ["Top", "-9223372036854775808"], ["One", "1"]]);
+    expect([...flagsOf(node, "-1")]).toEqual(["-1", "-9223372036854775808", "1"]);
+    expect(after(node, "-1", ["1", false])).toBe("-2");
+    expect(after(node, "1", ["-9223372036854775808", true])).toBe("-9223372036854775807");
+    expect(after(field("number", [["Top", "9223372036854775808"], ["One", "1"]]), "1", ["9223372036854775808", true])).toBe("9223372036854775809");
+  });
+
+  it("lists the names where the server reads names", () => {
+    const node = field("string", access);
+    expect(after(node, "", ["Read", true], ["ReadWrite", true])).toBe("Read, ReadWrite");
+    expect(after(node, "Read, ReadWrite", ["ReadWrite", false])).toBe("Read");
+    expect([...flagsOf(node, " Read ,Write")]).toEqual(["Read", "Write"]);
+  });
+
+  it("edits a text of several lines, and one longer than a field shows, in a text area", () => {
+    expect(["", "a".repeat(80), "a".repeat(81), "a\nb"].map(isLongText)).toEqual([false, false, true, true]);
+  });
+});
+
 describe("upload notes", () => {
   const value: ContractFormField = { name: "Title", kind: "value", repeated: false, presence: "required" };
   const file: ContractFormField = { name: "Attachment", kind: "file", repeated: false, presence: "required" };
@@ -277,7 +324,132 @@ describe("credentials", () => {
   });
 });
 
+describe("values and the types of the contract", () => {
+  // the parts of a contract that say what the values of one operation are
+  const use = (typeId: string, semanticNullable = false): ContractTypeUse => ({ typeId, codecId: typeId + ".codec", semanticNullable });
+  const model = (tsName: string, shape: ContractModel["shape"]): ContractModel => ({ id: tsName, tsName, clrIdentity: tsName, shape });
+  const scalar = (name: string): ContractModel => model(name, { kind: "primitive", primitiveId: `tisilia.${name}@0.1` });
+  const object = (properties: Readonly<Record<string, ContractTypeUse>>, captured?: ContractTypeUse): ContractModel["shape"] => ({
+    kind: "object", properties: Object.entries(properties).map(([name, use]) => ({ name, use, presence: "required" })),
+    extension: captured === undefined ? { kind: "none" } : { kind: "capture", value: captured, collision: "reject" },
+  });
+  const document = {
+    types: [
+      ...["int64", "uint64", "guid", "string", "decimal", "duration", "json-value", "bytes"].map(scalar),
+      model("Counts", { kind: "map", key: use("guid"), value: use("int64"), comparerId: "tisilia.comparer.ordinal@0.1" }),
+      model("History", { kind: "array", element: use("uint64", true) }),
+      model("Site", { kind: "brand", brandId: "Site", base: use("string") }),
+      model("OrderId", { kind: "brand", brandId: "OrderId", base: use("guid") }),
+      model("Setting", object({ kind: use("string"), value: use("string") })),
+      model("Lap", object({ kind: use("string"), ticks: use("int64") })),
+      model("Dot", object({ kind: use("string"), id: use("guid") })),
+      model("Figure", { kind: "union", variants: [{ tag: "duration", use: use("Lap") }, { tag: "dot", use: use("Dot") }] }),
+      model("Figures", { kind: "array", element: use("Figure") }),
+      model("Order", object({ id: use("OrderId"), total: use("int64", true), counts: use("Counts"), history: use("History"), site: use("Site"), setting: use("Setting"), figures: use("Figures"), took: use("duration"), note: use("json-value") }, use("int64"))),
+    ],
+    wires: [{ id: "Figure.wire", direction: "server-read", shape: { kind: "tagged-union", discriminator: "kind", variants: [{ tag: { kind: "string", value: "duration" } }, { tag: { kind: "string", value: "dot" } }] } }],
+    codecs: [{ id: "Figure.codec", capabilities: { request: { wire: { wireId: "Figure.wire", direction: "server-read" } } } }],
+    operations: [{ id: "orders.put", parameters: [{ name: "id", use: use("guid") }, { name: "after", use: use("int64") }], requestBody: { kind: "json", use: use("Order") } }],
+  } as unknown as ContractDocument;
+  const id = guid("550e8400-e29b-41d4-a716-446655440000");
+  // the setting and the first figure have the members of a JSON value and of a duration of the runtime
+  const order = {
+    id, total: int64(5n), counts: TisiliaMap.of([[id, int64(7n)]]), history: [uint64(1n), null], site: "https://example.test",
+    setting: { kind: "string", value: "abc" }, figures: [{ kind: "duration", ticks: int64(9n) }, { kind: "dot", id }], took: parseDuration("00:00:01", ""),
+    note: parseJson('{"a":1.0}'), extensions: new Map([["more", int64(3n)]]),
+  };
+
+  it("writes every value of a call as the client declares it", () => {
+    const code = clientSnippet({ document, apiId: "shop", operationId: "orders.put", baseUrl: "http://example.test", credentials: [], reveal: true, args: { id, after: [int64(1n), int64(2n)], body: order } });
+    expect(code).toBe(`import { createShopClient, type OrderId, type Site } from "./api/index.js";
+import { TisiliaMap, guid, int64, parseDuration, parseJson, uint64 } from "@kkdev92/tisilia-runtime";
+
+const client = createShopClient({
+  baseUrl: "http://example.test",
+});
+
+const result = await client.ordersPut({
+  id: guid("550e8400-e29b-41d4-a716-446655440000"),
+  after: [
+    int64(1n),
+    int64(2n),
+  ],
+  body: {
+    id: guid("550e8400-e29b-41d4-a716-446655440000") as OrderId,
+    total: int64(5n),
+    counts: TisiliaMap.of([
+      [guid("550e8400-e29b-41d4-a716-446655440000"), int64(7n)],
+    ]),
+    history: [
+      uint64(1n),
+      null,
+    ],
+    site: "https://example.test" as Site,
+    setting: {
+      kind: "string",
+      value: "abc",
+    },
+    figures: [
+      {
+        kind: "duration",
+        ticks: int64(9n),
+      },
+      {
+        kind: "dot",
+        id: guid("550e8400-e29b-41d4-a716-446655440000"),
+      },
+    ],
+    took: parseDuration("00:00:01"),
+    note: parseJson("{\\"a\\":1.0}"),
+    extensions: new Map([
+      ["more", int64(3n)],
+    ]),
+  },
+});
+if (result.kind === "response") {
+  console.log(result.status, result.caseId, "data" in result ? result.data : undefined);
+} else {
+  console.error(result.kind);
+}`);
+    const without = (args: Record<string, unknown>): string => clientSnippet({ document, apiId: "shop", operationId: "orders.put", baseUrl: "http://example.test", credentials: [], reveal: true, args });
+    expect(without({ id, after: [], body: { ...order, total: null, counts: TisiliaMap.of(), extensions: undefined } })).toContain("total: null,\n    counts: TisiliaMap.of(),");
+  });
+
+  it("edits a value of a module type as one of the type under its brand", () => {
+    expect(new FormSchema(document).parameter(use("OrderId"))).toMatchObject({ kind: "scalar", widget: "guid", typeLabel: "OrderId" });
+  });
+
+  it("shows a record of the application with its members, whatever its kind says", () => {
+    const shown = (node: DisplayNode): unknown => node.children === undefined ? `${node.kind} ${node.text}` : node.children.map((c) => [c.label, shown(c)]);
+    expect(shown(describeValue(order, "", { document, use: use("Order") }))).toEqual([
+      ["id", `string ${id}`], ["total", "int64 5"], ["counts", [[id, "int64 7"]]], ["history", [["0", "int64 1"], ["1", "null null"]]], ["site", "string https://example.test"],
+      ["setting", [["kind", "string string"], ["value", "string abc"]]],
+      ["figures", [["0", [["kind", "string duration"], ["ticks", "int64 9"]]], ["1", [["kind", "string dot"], ["id", `string ${id}`]]]]],
+      ["took", "duration 00:00:01"], ["note", 'json-value {"a":1.0}'], ["extensions", [["more", "int64 3"]]],
+    ]);
+    // the same records in a list, in a dictionary and as captured extension data
+    const list = { document: { ...document, types: [...document.types, model("Settings", { kind: "map", key: use("string"), value: use("Setting"), comparerId: "" }), model("Bag", object({}, use("Setting")))] } };
+    expect(shown(describeValue(TisiliaMap.of([["a", order.setting]]), "", { ...list, use: use("Settings") }))).toEqual([["a", [["kind", "string string"], ["value", "string abc"]]]]);
+    expect(shown(describeValue({ extensions: new Map([["a", order.setting]]) }, "", { ...list, use: use("Bag") }))).toEqual([["extensions", [["a", [["kind", "string string"], ["value", "string abc"]]]]]]);
+  });
+
+  it("shows a record without a known type by what all its members are", () => {
+    for (const record of [{ kind: "duration", minutes: 5 }, { kind: "number", value: 5 }, { kind: "array", text: "x" }, { kind: "null", reason: "gone" }, { kind: "time-only" }, { kind: "date-only", text: "2026" }, { kind: "string", value: "abc", label: "L" }, { ...decimalFromString("1"), label: "L" }]) {
+      expect(describeValue(record).children?.map((c) => c.label)).toEqual(Object.keys(record));
+    }
+    expect(describeValue(parseDuration("00:00:01", ""))).toMatchObject({ kind: "duration", text: "00:00:01" });
+    expect(describeValue(decimalFromString("1.50"))).toMatchObject({ kind: "decimal", text: "1.50" });
+    expect(describeValue(parseJson("[1.0]"))).toMatchObject({ kind: "json-value", text: "[1.0]" });
+  });
+});
+
 describe("snippets", () => {
+  it("asks curl for the headers of a HEAD request", () => {
+    const line = (method: string): string => curlSnippet({ method, url: new URL("http://api.test/items/1"), headers: [] } as unknown as PreparedRequest, { apiId: "x", operationId: "x", baseUrl: "http://api.test", credentials: [], reveal: true });
+    expect(line("HEAD")).toBe("curl --head 'http://api.test/items/1'");
+    expect(line("DELETE")).toBe("curl -X DELETE 'http://api.test/items/1'");
+  });
+
   it("writes a computed key for a property named __proto__", () => {
     const code = tsLiteral({ ["__proto__"]: "kept" }, new Set());
     expect(code).toContain('["__proto__"]: "kept"');
