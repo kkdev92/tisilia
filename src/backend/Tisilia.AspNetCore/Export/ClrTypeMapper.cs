@@ -94,6 +94,12 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     private void RecordAdapter(TypeUse use, Type clrType, NumberProfile numbers, PairedCodecRegistration? paired = null, JsonConverter? converter = null)
     {
+        // a generated converter calls the one of a model inside it itself, so the model's record need not name it: the runner reads and writes that model with it too
+        if (converter is null && paired is { Origin: CodecOrigin.Portable } && EffectiveConverterType(profile.Options, paired.ClrType) != paired.ConverterType)
+        {
+            converter = Activator.CreateInstance(paired.ConverterType) as JsonConverter;
+        }
+
         adapters.Add(new Conformance.RunnerAdapter(use.CodecId, profile.Profile.Id, clrType, paired is null || paired.NumberHandling ? OptionsForNumbers(clrType, numbers) : profile.Options, numbers, paired, converter));
         // the codec lists the profiles it was derived in (builtin codecs too), so the suite runs it under a profile the runner serves
         builder.TagCodecProfile(use.CodecId, profile.Profile.Id);
@@ -594,10 +600,14 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return null;
         }
 
-        if (options.Codecs.PairedFor(type).Any())
+        // the CLR type of a portable definition over an array is a collection of .NET, and the definitions that refer to it call its converter: where
+        // System.Text.Json writes such a collection itself, it is the array it is without the definition
+        var bound = options.Codecs.PairedFor(type).ToList();
+        var ownCollection = info.Kind == JsonTypeInfoKind.Enumerable && (type.IsArray || AnnotatedType.IsFramework(type)) && bound.All(r => r.Origin == CodecOrigin.Portable);
+        if (bound.Count > 0 && !ownCollection)
         {
-            var registered = string.Join(", ", options.Codecs.PairedFor(type).Select(r => r.ConverterType.Name));
-            var additional = options.Codecs.PairedFor(type).Any(r => r.ModuleId == Generator.Additional.AdditionalModule.ModuleId && r.ConverterType.Assembly == typeof(ClrTypeMapper).Assembly);
+            var registered = string.Join(", ", bound.Select(r => r.ConverterType.Name));
+            var additional = bound.Any(r => r.ModuleId == Generator.Additional.AdditionalModule.ModuleId && r.ConverterType.Assembly == typeof(ClrTypeMapper).Assembly);
             bag.Error(TisiliaCodes.MissingCapability, "SV05", path, $"type '{type}' is bound by paired converter(s) {registered} but System.Text.Json serializes it with '{effectiveConverter.Name}' at this position; a type-level binding must name the converter in effect", [type.FullName ?? type.Name],
                 additional ? "add the converter to the JSON options the application serves with: options.AddTisiliaAdditionalConverters() (Tisilia.AspNetCore.Codecs)" : null);
             _cache[key] = null;
@@ -2596,14 +2606,20 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return;
         }
 
-        var paired = options.Codecs.Paired.FirstOrDefault(r => r.ModelId == use.TypeId);
         var nullable = use.SemanticNullable || use.CodecId.EndsWith(".nullable", StringComparison.Ordinal);
-        RecordAdapter(use, nullable && clr.IsValueType ? typeof(Nullable<>).MakeGenericType(clr) : clr, NumberProfileOfCodecId(use.CodecId), paired);
-        if (paired is null && builder.GetType(use.TypeId)?.Shape is ArrayShape array)
+        RecordAdapter(use, nullable && clr.IsValueType ? typeof(Nullable<>).MakeGenericType(clr) : clr, NumberProfileOfCodecId(use.CodecId), PairedOf(use));
+        if (builder.GetType(use.TypeId)?.Shape is ArrayShape array)
         {
             RecordUseAdapter(array.Element, depth + 1);
         }
     }
+
+    /// <summary>
+    /// The registration whose codec a model in a paired shape has. An array in such a shape has the builtin codec of its elements, whatever definition its model has
+    /// of its own.
+    /// </summary>
+    private PairedCodecRegistration? PairedOf(TypeUse use)
+        => builder.GetCodec(use.TypeId + ".codec")?.Origin == CodecOrigin.Builtin ? null : options.Codecs.Paired.FirstOrDefault(r => r.ModelId == use.TypeId);
 
     private Type? ClrTypeOfUse(TypeUse use)
     {
@@ -2612,7 +2628,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return ClrTypeOfScalar(use.TypeId[ContractBuilder.StdPrefix.Length..]);
         }
 
-        if (options.Codecs.Paired.FirstOrDefault(r => r.ModelId == use.TypeId) is { } paired)
+        if (PairedOf(use) is { } paired)
         {
             return paired.ClrType;
         }

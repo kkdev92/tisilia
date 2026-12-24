@@ -32,12 +32,13 @@ internal static class SuiteRun
     private const string Interpreter = """
         import { readFileSync } from "node:fs";
         import { pathToFileURL } from "node:url";
-        const [runtime, runner, contractPath, module, moduleId] = process.argv.slice(2);
+        const [runtime, runner, contractPath, scripts] = process.argv.slice(2);
         const { createContractRegistry } = await import(pathToFileURL(runtime).href);
         const { runRunner } = await import(pathToFileURL(runner).href);
-        const exports = await import(pathToFileURL(module).href);
-        const { registry } = createContractRegistry(JSON.parse(readFileSync(contractPath, "utf8")), { modules: new Map([[moduleId, exports]]) });
-        await runRunner({ registry, contractPath, moduleExport: (id, name) => (id === moduleId ? exports[name] : undefined) });
+        const modules = new Map();
+        for (const [id, path] of Object.entries(JSON.parse(readFileSync(scripts, "utf8")))) { modules.set(id, await import(pathToFileURL(path).href)); }
+        const { registry } = createContractRegistry(JSON.parse(readFileSync(contractPath, "utf8")), { modules });
+        await runRunner({ registry, contractPath, moduleExport: (id, name) => modules.get(id)?.[name] });
         """;
 
     /// <summary>Every case of the operations' suite passes; the first failing ones are the message.</summary>
@@ -63,8 +64,16 @@ internal static class SuiteRun
         }
 
         var contract = Write("suite.contract.json", export.Text!);
-        var module = Path.Combine(directory, "suite." + AdditionalModule.ScriptFile);
-        await File.WriteAllBytesAsync(module, AdditionalModule.Script());
+        // the additional codecs' module, and those the application registered with a script of their own
+        var scripts = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (moduleId, script) in (application?.Codecs.Paired ?? []).Select(p => (p.ModuleId, p.Artifacts.FirstOrDefault(a => a.Target == ArtifactTarget.Node)?.Bytes)).Append((AdditionalModule.ModuleId, AdditionalModule.Script)))
+        {
+            if (script is not null && !scripts.ContainsKey(moduleId))
+            {
+                scripts[moduleId] = Path.Combine(directory, $"suite.module{scripts.Count}.mjs");
+                await File.WriteAllBytesAsync(scripts[moduleId], script());
+            }
+        }
 
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -75,7 +84,7 @@ internal static class SuiteRun
         await using (var dotnet = RunnerClient.Start(new RunnerLaunch("dotnet", "node", [Write("relay.mjs", Relay), ((IPEndPoint)listener.LocalEndpoint).Port.ToString(System.Globalization.CultureInfo.InvariantCulture)], directory, none),
             session, RunnerProtocol.DefaultMaxRecordBytes, log))
         await using (var node = RunnerClient.Start(new RunnerLaunch("node", "node",
-            [Write("interpreter.mjs", Interpreter), Path.Combine(dist, "index.js"), Path.Combine(dist, "conformance", "runner.js"), contract, module, AdditionalModule.ModuleId], directory, none),
+            [Write("interpreter.mjs", Interpreter), Path.Combine(dist, "index.js"), Path.Combine(dist, "conformance", "runner.js"), contract, Write("suite.modules.json", System.Text.Json.JsonSerializer.Serialize(scripts))], directory, none),
             session, RunnerProtocol.DefaultMaxRecordBytes, log))
         {
             var closure = ContractClosure.Compute(index, operations.Length == 0 ? index.Operations.Keys : operations);

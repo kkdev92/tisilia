@@ -28,10 +28,8 @@ internal static class PortableTsPrelude
           const negative = m[1] === "-";
           const frac = m[3] ?? "";
           let exp10 = -frac.length;
-          if (m[4] !== undefined) {
-            if (m[4].replace(/^[+-]/, "").length > 9) return { negative, digits: -1n, digitCount: 0, exp10: m[4].startsWith("-") ? -1000000000 : 1000000000 };
-            exp10 += Number.parseInt(m[4], 10);
-          }
+          // an exponent beyond this moves the point further than a lexeme has digits: one stands for them all, and zero is zero at any
+          if (m[4] !== undefined) exp10 += Math.max(-1000000000, Math.min(1000000000, Number(m[4])));
           // digitCount: how many digits the significand has, the zeros in front not counted (counted in the text, not by printing the integer)
           const all = (m[2] + frac).replace(/^0+/, "");
           return { negative, digits: all.length === 0 ? 0n : BigInt(all), digitCount: all.length, exp10 };
@@ -67,7 +65,6 @@ internal static class PortableTsPrelude
         function parseFloatCore(name, text, path) {
           const parts = splitLexeme(text);
           if (parts === undefined) throw fail("grammar", path, "invalid " + name + " lexeme");
-          if (parts.digits < 0n) return parts.exp10 > 0 ? { value: parts.negative ? -Infinity : Infinity, overflow: true } : { value: parts.negative ? -0 : 0, overflow: false };
           if (parts.digits === 0n) return { value: parts.negative ? -0 : 0, overflow: false };
           const estimate = parts.digitCount + parts.exp10;
           if (estimate < -400) return { value: parts.negative ? -0 : 0, overflow: false };

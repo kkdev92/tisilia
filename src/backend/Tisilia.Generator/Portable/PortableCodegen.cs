@@ -140,7 +140,10 @@ public static class PortableCodegen
         return TisiliaSchemas.Instance.ValidateStructure(DocumentKind.CodecManifest, node, bag) ? node : null;
     }
 
-    /// <summary>Writes the plan. Files owned by a previous generation are replaced; anything else on disk is never overwritten.</summary>
+    /// <summary>
+    /// Writes the plan. Files owned by a previous generation are replaced, and removed when the project no longer has what they are for; anything else on disk
+    /// is never touched.
+    /// </summary>
     public static bool Write(PortablePlan plan, bool force, DiagnosticBag bag)
     {
         var csRoot = plan.Project.CsharpOutput;
@@ -189,7 +192,7 @@ public static class PortableCodegen
                 var current = File.ReadAllBytes(full);
                 if (!owned.TryGetValue(relative, out var ownedDigest))
                 {
-                    bag.Error(TisiliaCodes.OwnershipConflict, "SV38", "/output", $"'{full}' exists but is not owned by a previous portable generation; refusing to overwrite");
+                    bag.Error(TisiliaCodes.OwnershipConflict, "SV38", "/output", $"'{full}' exists but is not owned by a previous portable generation; refusing to overwrite", fix: "move or delete the file, or generate into an empty directory");
                 }
                 else if (!LineEndings.StillWritten(current, ownedDigest) && !LineEndings.SameText(current, System.Text.Encoding.UTF8.GetBytes(content)) && !force)
                 {
@@ -221,6 +224,16 @@ public static class PortableCodegen
 
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
             Replace(full, bytes);
+        }
+
+        // the converter of a definition that is gone would still be compiled with the application, and be in the way of a later definition of its name
+        var generated = outputs.Select(o => o.Full).ToHashSet(OwnedOutput.PathComparer);
+        foreach (var old in previous?.Files ?? [])
+        {
+            if (old.Path.Split('/', 2) is ["csharp" or "typescript", var path])
+            {
+                OwnedOutput.RemoveLeftover(old.Path.StartsWith("csharp/", StringComparison.Ordinal) ? csRoot : tsRoot, path, old.Digest, generated);
+            }
         }
 
         var ownership = new PortableOwnership(PortableOwnership.FormatId, TisiliaJson.DraftVersion, plan.Project.Project.ProjectId, files.OrderBy(f => f.Path, StringComparer.Ordinal).ToList());
