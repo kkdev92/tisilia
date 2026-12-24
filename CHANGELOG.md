@@ -10,6 +10,7 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 Contracts describe the JSON and XML of an application in cases where they said something else than System.Text.Json does:
 converters on nullable members, number handling and `DateTime` wires of collections, enums with several forms, dictionary keys.
+The client sends an empty string to a minimal API, and every item of a header list as one item.
 
 ### Compatibility
 
@@ -28,6 +29,16 @@ differences with `tisilia diff`, and generate the clients again.
 - A dictionary has an enum for its key, and the names of its members come from `[JsonStringEnumMemberName]` or change under
   `DictionaryKeyPolicy`.
 - A type with `[JsonExtensionData]` has a member named `extensions`. The client holds the captured members under `extensions2`.
+- An operation takes a `string` from the query string or a header. For a controller action it is also a `string` from the route,
+  and a `char` or a type with a parser of its own from any of them or a form.
+
+The contract of a controller action with a `string` parameter names a policy for white space alone that is new in this version.
+The tools of earlier versions refuse such a contract (SV01): update the CLI, the NuGet packages and the npm packages together.
+
+### Changed
+
+- An empty string in the query string or a header reaches a minimal API, which takes it as a value. Until now the client refused
+  every empty text there.
 
 ### Fixed
 
@@ -47,6 +58,9 @@ differences with `tisilia diff`, and generate the clients again.
 - `conformance` reported failures for applications that agree with their contract: with an enum whose member has a converter of
   its own or whose converter refuses integers, a `DateTime` or an enum under `WhenWritingDefault`, dictionary keys of type
   `double`, and a polymorphic type whose discriminator is the only string in the contract.
+- An item of a header list with a comma reached the server as two items, and one in quotes without them. The client puts such an
+  item in quotes, and refuses one that the server would read as another text.
+- A controller took a parameter of white space alone as null. The client refuses to send one there, as it does in forms.
 
 ## [0.11.0-alpha] - 2026-12-23
 

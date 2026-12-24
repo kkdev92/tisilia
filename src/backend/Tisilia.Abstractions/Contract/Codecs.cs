@@ -180,10 +180,17 @@ public enum NullPolicy
     [JsonStringEnumMemberName("literal")] Literal,
 }
 
+/// <summary>What the client does with a parameter text that has no characters.</summary>
 public enum EmptyPolicy
 {
+    /// <summary>It is refused before sending: the server has no value for it, or drops it (an item of a header list).</summary>
     [JsonStringEnumMemberName("reject")] Reject,
+
+    /// <summary>It is sent: the server reads an empty string.</summary>
     [JsonStringEnumMemberName("allow")] Allow,
+
+    /// <summary>It is refused before sending, like a text of white space alone: the server reads either as null (MVC).</summary>
+    [JsonStringEnumMemberName("reject-blank")] RejectBlank,
 }
 
 public enum BinderEncoding

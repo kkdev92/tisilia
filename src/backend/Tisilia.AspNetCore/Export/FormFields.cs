@@ -138,7 +138,9 @@ public sealed partial class TisiliaContractExporter
                 RequestCulture = requestCulture,
                 GrammarId = paired?.Registration.ParameterGrammarId,
                 ServerParsed = serverParsed,
-                RejectBlank = rejectBlank && scalar == "string" && !serverParsed,
+                // MVC reads a text without characters or of white space alone as null: a string while ConvertEmptyStringToNull is on, a char and
+                // a type with its own parser always (SimpleTypeModelBinder, TryParseModelBinder, aspnetcore v11.0.0)
+                RejectBlank = scalar is "string" or "char" && (rejectBlank && !serverParsed || mvc && (serverParsed || scalar == "char")),
                 Presence = needed && (!many || indexed) ? Presence.Required : Presence.Optional,
                 HasServerDefault = hasDefault,
                 ServerDefault = !hasDefault ? null : defaultValue is null ? new JsonNullValue() : paired is not null ? paired.Value.Registration.Project?.Invoke(defaultValue) : ToJsonValue(defaultValue),

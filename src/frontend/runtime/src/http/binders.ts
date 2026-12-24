@@ -14,13 +14,24 @@ import type { ScalarName } from "../codec/scalars.js";
 export type ParameterLocation = "path" | "query" | "header";
 export type NullPolicy = "reject" | "omit" | "literal";
 
+/**
+ * What the client does with a text that has no characters: `reject` refuses it (the server has no value for it, or drops it), `allow`
+ * sends it, and `reject-blank` refuses it like a text of white space alone (the server reads either as null, as MVC does).
+ */
+export type EmptyPolicy = "reject" | "allow" | "reject-blank";
+
+/** String.IsNullOrWhiteSpace: it includes NEL and excludes the BOM, unlike JavaScript trim(). */
+export function isBlank(text: string): boolean {
+  return /^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/.test(text);
+}
+
 export interface Binder<T> {
   readonly id: string;
   readonly location: ParameterLocation;
   readonly cardinality: "single" | "repeated";
   readonly nullPolicy: NullPolicy;
   readonly nullLiteral?: string;
-  readonly emptyPolicy: "reject" | "allow";
+  readonly emptyPolicy: EmptyPolicy;
   /** Canonical text of one value (before percent-encoding). */
   format(value: T, context: CodecContext): string;
 }
@@ -30,7 +41,7 @@ export interface StandardBinderOptions {
   readonly cardinality?: "single" | "repeated";
   readonly nullPolicy?: NullPolicy;
   readonly nullLiteral?: string;
-  readonly emptyPolicy?: "reject" | "allow";
+  readonly emptyPolicy?: EmptyPolicy;
 }
 
 /** Canonical invariant text of a builtin scalar for route/query/header binding. */
@@ -231,7 +242,7 @@ export function standardBinder<T = unknown>(name: ScalarName, location: Paramete
     throw new Error("literal null policy requires nullLiteral");
   }
   const binder: Binder<T> = {
-    id: options.id ?? `std.binder.${name}.${location}${cardinality === "repeated" ? ".repeated" : ""}${nullPolicy === "omit" ? ".omit-null" : ""}${options.emptyPolicy === "allow" ? ".allow-empty" : ""}`,
+    id: options.id ?? `std.binder.${name}.${location}${cardinality === "repeated" ? ".repeated" : ""}${nullPolicy === "omit" ? ".omit-null" : ""}${options.emptyPolicy === "allow" ? ".allow-empty" : options.emptyPolicy === "reject-blank" ? ".reject-blank" : ""}`,
     location,
     cardinality,
     nullPolicy,

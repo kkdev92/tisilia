@@ -9,7 +9,7 @@ import { arrayCodec, brandCodec, enumCodec, enumNameCodec, extensionPropertyOf, 
 import { xmlElementCodec, xmlEnumCodec, xmlItemsCodec, xmlTextCodec, type XmlMemberDescriptor } from "../codec/xml.js";
 import type { XmlScalarGrammar } from "../xml/lexical.js";
 import type { KeyComparer } from "../codec/map.js";
-import { codecBinder, enumBinder, standardBinder, type NullPolicy, type ParameterLocation } from "../http/binders.js";
+import { codecBinder, enumBinder, standardBinder, type EmptyPolicy, type NullPolicy, type ParameterLocation } from "../http/binders.js";
 import type { HttpMethod, OperationDescriptor, ParameterDescriptor, ResponseBodyDescriptor, ResponseCaseDescriptor } from "../http/client.js";
 import { decodeFileResponse } from "../http/filename.js";
 import { encodeFormRequest, type FormFieldDescriptor } from "../http/forms.js";
@@ -171,7 +171,7 @@ export interface ContractBinder {
   readonly cardinality: "single" | "repeated";
   readonly nullPolicy: NullPolicy;
   readonly nullLiteral?: string;
-  readonly emptyPolicy: "reject" | "allow";
+  readonly emptyPolicy: EmptyPolicy;
 }
 
 export interface ContractParameter {

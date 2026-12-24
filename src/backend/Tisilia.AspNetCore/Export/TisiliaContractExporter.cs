@@ -479,6 +479,30 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             _bodyParameter = (p.ParameterDescriptor as Microsoft.AspNetCore.Mvc.Infrastructure.IParameterInfoParameterDescriptor)?.ParameterInfo;
         }
 
+        /// <summary>
+        /// What the server reads from a parameter text without characters, or of white space alone. A minimal API reads a string as it is,
+        /// so an empty one is a value of its own, and gives any other type's parser the text. MVC reads either as null
+        /// (SimpleTypeModelBinder, TryParseModelBinder), a string only while ConvertEmptyStringToNull is on. Both drop the empty items of
+        /// a header list (HeaderSegmentCollection), and a route segment is never empty (aspnetcore v11.0.0). In a repeated parameter,
+        /// <paramref name="scalar"/> and <paramref name="value"/> are an item's.
+        /// </summary>
+        private EmptyPolicy EmptyText(string scalar, bool serverParsed, ParameterLocation location, bool repeated, Microsoft.AspNetCore.Mvc.ModelBinding.ModelMetadata? value)
+        {
+            // no other scalar has a text the client could write blank
+            if (scalar is not ("string" or "char"))
+            {
+                return EmptyPolicy.Reject;
+            }
+
+            if (isMvc && (serverParsed || scalar == "char" || value?.ConvertEmptyStringToNull != false))
+            {
+                return EmptyPolicy.RejectBlank;
+            }
+
+            // an array that a minimal API parses has null for an empty item when its elements may be null
+            return scalar == "char" || location == ParameterLocation.Path || (repeated && (serverParsed || location == ParameterLocation.Header)) ? EmptyPolicy.Reject : EmptyPolicy.Allow;
+        }
+
         /// <summary>A value of the route, the query string or a header. True when the operation got a parameter for it.</summary>
         private bool ReadValueParameter(ApiParameterDescription p, BindingSource source, Type type, string pPath, bool apiController)
         {
@@ -527,6 +551,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             var parameterInfo = (p.ParameterDescriptor as Microsoft.AspNetCore.Mvc.Infrastructure.IParameterInfoParameterDescriptor)?.ParameterInfo;
             var hasServerDefault = parameterInfo?.HasDefaultValue == true;
             var scalarType = Nullable.GetUnderlyingType(elementType) ?? elementType;
+            var valueMetadata = repeated ? p.ModelMetadata?.ElementMetadata : p.ModelMetadata;
             var scalar = scalarType == typeof(DateTime) ? dateTimeWire switch
             { Bindings.DateTimeWire.Utc => "datetime-utc", Bindings.DateTimeWire.Unspecified => "datetime-unspecified", Bindings.DateTimeWire.Local => "datetime-local-wire", _ => "datetime" } : ClrTypeMapper.ScalarNameOf(scalarType);
             if (scalarType == typeof(DateTime) && scalar == "datetime-local-wire")
@@ -599,7 +624,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 return true;
             }
 
-            if (scalar is null && ReadsOwnText(scalarType, isMvc, repeated ? p.ModelMetadata?.ElementMetadata : p.ModelMetadata))
+            if (scalar is null && ReadsOwnText(scalarType, isMvc, valueMetadata))
             {
                 // The server reads the text with the type's own parser (a minimal API through its TryParse, IParsable<T> included; MVC
                 // through its TypeConverter or TryParse): the client sends it as a string the contract does not check.
@@ -618,7 +643,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     Name = p.Name,
                     HasServerDefault = hasServerDefault,
                     Location = location,
-                    BinderId = builder.ServerParsedBinder("string", location, repeated ? Cardinality.Repeated : Cardinality.Single, nullable ? NullPolicy.Omit : NullPolicy.Reject),
+                    BinderId = builder.ServerParsedBinder("string", location, repeated ? Cardinality.Repeated : Cardinality.Single, nullable ? NullPolicy.Omit : NullPolicy.Reject, EmptyText("string", serverParsed: true, location, repeated, valueMetadata)),
                     Use = builder.Scalar("string", NumberProfile.Strict, nullable),
                     Presence = parsedRequired ? Presence.Required : Presence.Optional,
                     // a default of the type itself has no text the contract could hold
@@ -641,7 +666,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             }
 
             var scalarUse = builder.Scalar(scalar, np, nullable);
-            var binderId = builder.StandardBinder(scalar, location, repeated ? Cardinality.Repeated : Cardinality.Single, nullable ? NullPolicy.Omit : NullPolicy.Reject);
+            var binderId = builder.StandardBinder(scalar, location, repeated ? Cardinality.Repeated : Cardinality.Single, nullable ? NullPolicy.Omit : NullPolicy.Reject, EmptyText(scalar, serverParsed: false, location, repeated, valueMetadata));
             // a repeated parameter that is absent binds as an empty collection (observed on .NET 11: GET /http/query?q=x → tags [] and 200)
             var required = location == ParameterLocation.Path ? pathRequired : (isRequired && !nullable && !repeated && declaredDefault is null);
             _parameters.Add(new Parameter
@@ -717,7 +742,9 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     Name = name,
                     HasServerDefault = false,
                     Location = read.Location,
-                    BinderId = builder.ServerParsedBinder(readScalar, read.Location, readRepeated ? Cardinality.Repeated : Cardinality.Single, optionalRead ? NullPolicy.Omit : NullPolicy.Reject),
+                    // the application's code gets the text as it was sent
+                    BinderId = builder.ServerParsedBinder(readScalar, read.Location, readRepeated ? Cardinality.Repeated : Cardinality.Single, optionalRead ? NullPolicy.Omit : NullPolicy.Reject,
+                        readScalar == "string" && read.Location != ParameterLocation.Path && !(readRepeated && read.Location == ParameterLocation.Header) ? EmptyPolicy.Allow : EmptyPolicy.Reject),
                     Use = builder.Scalar(readScalar, NumberProfile.Strict, optionalRead),
                     Presence = optionalRead || readRepeated ? Presence.Optional : Presence.Required,
                 });

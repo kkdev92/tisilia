@@ -5,11 +5,11 @@ import { decodeUtf8Strict, JsonParseError, parseJsonBytes } from "../json/parser
 import { inspectJson, type JsonValue } from "../json/ast.js";
 import { writeJsonBytes } from "../json/writer.js";
 import { resolveLimits, type Limits } from "../json/limits.js";
-import type { Binder } from "./binders.js";
+import { isBlank, type Binder } from "./binders.js";
 import { isUtf8OrUnspecified, parseMediaType } from "./mediaType.js";
 import type { BodylessCaseResult, ContractMismatch, DownloadCaseResult, ResponseCaseResult, ResponseMetadata, RuntimeFailure, SubscriptionCaseResult, UnexpectedResponse } from "./result.js";
 import { sendChecked, sendsHeaderBytes, supportsRequestStreams, type TransportOptions } from "./transport.js";
-import { buildUrl, encodePathSegment, encodeQueryComponent, isCredentialHeader, validateHeaderName, validateHeaderToken, validateHeaderValue, type QueryEntry } from "./url.js";
+import { buildUrl, encodePathSegment, encodeQueryComponent, headerListItem, isCredentialHeader, validateHeaderName, validateHeaderToken, validateHeaderValue, type QueryEntry } from "./url.js";
 import { buildPlannedUrl, type RoutePlan } from "./routes.js";
 import { suggestedFileName, type decodeFileResponse } from "./filename.js";
 import { BudgetEnded, discard, ExecutionBudget } from "./budget.js";
@@ -263,9 +263,13 @@ export function prepareRequest<TArgs = unknown>(operation: TypedOperation<TArgs>
     } else {
       values.push(p.binder.format(raw, pctx));
     }
-    for (const v of values) {
+    for (const [i, v] of values.entries()) {
+      const vctx = p.binder.cardinality === "repeated" ? pctx.child(i) : pctx;
       if (v.length === 0 && p.binder.emptyPolicy === "reject") {
-        throw new CodecError("grammar", pctx.path, `parameter '${p.name}' cannot be empty`);
+        throw new CodecError("grammar", vctx.path, `parameter '${p.name}' cannot be empty`);
+      }
+      if (p.binder.emptyPolicy === "reject-blank" && isBlank(v)) {
+        throw new CodecError("grammar", vctx.path, `parameter '${p.name}' cannot be empty or white space alone: the server reads such a text as null`);
       }
       switch (p.location) {
         case "path":
@@ -277,7 +281,7 @@ export function prepareRequest<TArgs = unknown>(operation: TypedOperation<TArgs>
           break;
         case "header":
           validateHeaderName(p.name, pctx.path);
-          headers.push([p.name.toLowerCase(), validateHeaderValue(v, pctx.path)]);
+          headers.push([p.name.toLowerCase(), p.binder.cardinality === "repeated" ? headerListItem(v, i === values.length - 1, vctx.path) : validateHeaderValue(v, vctx.path)]);
           break;
       }
     }

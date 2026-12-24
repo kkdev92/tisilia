@@ -604,6 +604,13 @@ and such a key gets 400. Custom reference handlers are refused under SV20. MVC
 options without Preserve next to minimal API options with it (or the other way round) give each side its own models. The
 original serializer setting remains recorded in the contract; exporting never changes it.
 
+An empty string in the query string or a header is a value of its own for a minimal API, and the client sends it. MVC reads a
+text without characters, or of white space alone, as null, except for a member with
+`[DisplayFormat(ConvertEmptyStringToNull = false)]`. The client does not send such a text to a controller: the call returns a
+`transport-failure` that names the parameter. Leave an optional parameter out instead. A header with several values is one list,
+which ASP.NET Core splits at its commas. The client puts an item with a comma in quotes, and refuses one that the server would
+read as another text, or drop because it is empty.
+
 Routes come from the mapped endpoint's resolved RoutePattern, including MapGroup/MVC prefixes and defaults. Optional
 `{id?}`, defaulted `{page=1}` and `{filename}.{ext?}` routes omit only structurally optional values. Explicit defaults are sent;
 route defaults and handler defaults are recorded separately. Omission that shifts a later argument or makes a complex value

@@ -368,7 +368,7 @@ public sealed partial class SemanticValidator
                             // the scalars whose request-culture text every culture reads as the same value or refuses
                             || field.RequestCulture && (shape is not PrimitiveShape cultured || !HttpRules.RequestCultureScalars.Contains(cultured.PrimitiveId))
                             // a string the server reads with the type's own parser
-                            || field.ServerParsed && (shape is not PrimitiveShape { PrimitiveId: var parsed } || parsed != Builtins.Scalar("string") || field.RequestCulture || field.RejectBlank || field.EnumDefinedOnly))
+                            || field.ServerParsed && (shape is not PrimitiveShape { PrimitiveId: var parsed } || parsed != Builtins.Scalar("string") || field.RequestCulture || field.EnumDefinedOnly))
                         {
                             Error(TisiliaCodes.TextBodyRule, "SV29", bp + "/fields/use", "form values require non-null builtin HTTP scalars, enums or module codecs with a parameter grammar; omit optional fields instead of null", [op.Id]);
                         }
