@@ -741,11 +741,11 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                     }
                     catch (Exception e) when (e is NotSupportedException or InvalidCastException or InvalidOperationException)
                     {
-                        return e.GetType().Name + ": " + e.Message.Split('.')[0];
+                        return e.GetType().Name + ": " + FirstSentence(e.Message);
                     }
                     catch (JsonException e) when (e.Path is null or "$")
                     {
-                        return "JsonException: " + e.Message.Split('.')[0];
+                        return "JsonException: " + FirstSentence(e.Message);
                     }
                     catch (JsonException)
                     {
@@ -760,6 +760,9 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 return null;
         }
     }
+
+    /// <summary>The first sentence of a message: the full stops in the name of a type are none of its ends.</summary>
+    private static string FirstSentence(string message) => message.Split(". ")[0].TrimEnd('.');
 
     /// <summary>
     /// The nullable form of a collection item or dictionary value of reference type: System.Text.Json never enforces the nullability of
@@ -1870,6 +1873,13 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 return null;
             }
 
+            if (derived.TypeDiscriminator is string { Length: 0 })
+            {
+                bag.Error(TisiliaCodes.TaggedUnionInvalid, "SV13", path, $"the discriminator of derived type '{derived.DerivedType}' of '{type}' is an empty string, and a contract names each variant by its discriminator", [NeutralModelId(type)],
+                    "give the derived type a discriminator with a name: [JsonDerivedType(typeof(…), \"name\")]");
+                return null;
+            }
+
             DiscriminatorTag tag = derived.TypeDiscriminator switch
             {
                 string s => new StringTag { Value = s },
@@ -2585,7 +2595,6 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         return behaviorId;
     }
 
-    /// <summary>Paired shapes reference standard scalars directly (not through Map); the runner still needs adapters for them.</summary>
     /// <summary>
     /// Runner adapters for every codec reachable from a paired shape: standard scalars, nullable wrappers of paired types and the
     /// array models a paired registration declares (their CLR type is <c>IReadOnlyList&lt;element&gt;</c>). The suite exercises each

@@ -7,6 +7,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import AuthDialog from "./components/AuthDialog.vue";
 import Icon from "./components/Icon.vue";
 import EmptyMascot from "./components/EmptyMascot.vue";
+import ModuleNotice from "./components/ModuleNotice.vue";
 import OperationBlock from "./components/OperationBlock.vue";
 import SchemasSection from "./components/SchemasSection.vue";
 import SettingsMenu from "./components/SettingsMenu.vue";
@@ -132,6 +133,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
           </p>
           <p class="intro-text">{{ t().intro }}</p>
         </section>
+
+        <ModuleNotice :problems="store.model.moduleErrors" />
 
         <div v-if="groups.length === 0" class="search-empty">
           <p>{{ t().noMatch(store.filter) }} <button type="button" class="btn small ghost" @click="store.filter = ''">{{ t().clearSearch }}</button></p>

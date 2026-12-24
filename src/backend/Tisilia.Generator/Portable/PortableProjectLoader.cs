@@ -547,12 +547,8 @@ public static class PortableProjectLoader
                     bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", path, $"scalar op at a position whose domain '{domainTypeId}' is not a primitive", [definitionId]);
                 }
 
+                // "native" for a scalar that is a string on the wire (dates, guid, bytes, char) means the string System.Text.Json writes
                 var name = scalar.ScalarId["tisilia.".Length..^"@0.1".Length];
-                if (scalar.Representation == ScalarRepresentation.Native && !Builtins.IsNumberTokenScalar(name) && name != "boolean" && name != "string" && name != "json-value")
-                {
-                    // dates, guid, bytes, char are strings on the wire: "native" means their System.Text.Json string form
-                }
-
                 if (scalar.Representation == ScalarRepresentation.String && (name is "string" or "boolean" or "json-value" || !Builtins.IsNumberTokenScalar(name)))
                 {
                     bag.Error(TisiliaCodes.PortableResponseUnion, "SV42", path + "/representation", $"'string' representation applies to number scalars only; '{name}' is already a string on the wire", [definitionId]);

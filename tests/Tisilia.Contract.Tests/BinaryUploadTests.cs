@@ -94,7 +94,7 @@ public sealed class BinaryUploadTests
                 for (var i = 0; i < read; i++) { if (buffer[i] != (byte)((count + i) % 251)) { return Results.Text($"byte {count + i} differs"); } sum += buffer[i]; }
                 count += read;
             }
-            return Results.Text($"{count}:{sum}:{context.Request.ContentLength?.ToString() ?? "chunked"}");
+            return Results.Text($"{count}:{sum}:{context.Request.ContentLength?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "chunked"}");
         }).Accepts<Stream>("application/octet-stream").Produces<string>(200, "text/plain").WithTisiliaOperation("upload");
         await app.StartAsync();
         var exported = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();

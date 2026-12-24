@@ -136,6 +136,14 @@ definition has one direction. Generation refuses projects that it accepted (SV40
   `1e-0000000001` was 0, and `1e0000000001` was refused.
 - `codec generate` left the files of a definition or a model that the project no longer has. The application did not compile with
   them, and they were in the way of a new definition of the same name.
+- `validate`, and each command that reads a contract, ended with an exception for a contract in which an object has a property twice
+  or a nullable value has two branches for null. They report the property (SV10) and the branches (SV12).
+- In the Explorer, an operation disappeared when it was opened and the page could not load the module of one of its codecs. It
+  stays, the field names the module, and the page lists the modules that it could not load.
+- Export named no type when a derived type has an empty discriminator. The reason it gives for a collection that System.Text.Json
+  cannot read ended in the middle of the name of the type.
+- On Linux and macOS, the additional codecs let the `SecurityException` through that .NET throws for a time zone id that names a
+  directory, such as `America`. They refuse the id as they refuse an unknown one.
 
 ## [0.11.0-alpha] - 2026-12-23
 

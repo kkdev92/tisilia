@@ -567,7 +567,7 @@ public sealed partial class SemanticValidator
             var path = JsonPointer.Append(JsonPointer.Append(JsonPointer.Append(cp, "capabilities"), name), "wire");
             // a nullable wrapper (bypass) carries `null | <object wire>`: the object rule applies to the non-null branch
             if (cap.NullBehavior == NullBehavior.Bypass && wire.Shape is TokenUnionWire { Branches.Count: 2 } union && union.Branches.Any(b => b.Token == JsonToken.Null)
-                && _index.Wires.TryGetValue(union.Branches.First(b => b.Token != JsonToken.Null).Wire.WireId, out var innerWire))
+                && union.Branches.FirstOrDefault(b => b.Token != JsonToken.Null) is { } branch && _index.Wires.TryGetValue(branch.Wire.WireId, out var innerWire))
             {
                 wire = innerWire;
             }
@@ -578,7 +578,8 @@ public sealed partial class SemanticValidator
                 continue;
             }
 
-            var wireProps = objWire.Properties.ToDictionary(p => p.Name, p => p, StringComparer.Ordinal);
+            // a name that the wire has twice is reported there (SV10)
+            var wireProps = objWire.Properties.DistinctBy(p => p.Name, StringComparer.Ordinal).ToDictionary(p => p.Name, StringComparer.Ordinal);
             foreach (var prop in obj.Properties)
             {
                 if (!wireProps.TryGetValue(prop.Name, out var wp))

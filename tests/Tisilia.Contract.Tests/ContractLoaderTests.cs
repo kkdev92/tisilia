@@ -97,6 +97,91 @@ public sealed class ContractLoaderTests
         Assert.True(stillLoaded < loads / 2, $"the replacements should mostly break the document: {stillLoaded} of {loads} still loaded");
     }
 
+    [Fact]
+    public void No_repeated_item_anywhere_in_a_contract_makes_loading_or_validation_throw()
+    {
+        // each item of each array in turn, written twice: an id, a property or a branch that occurs again is a problem to report, and the
+        // checks that look one up by its name still run
+        var places = Places(JsonNode.Parse(Sample)!).Where(place => place[^1] is int).ToList();
+        var failures = new List<string>();
+        var refused = 0;
+        foreach (var place in places)
+        {
+            var root = JsonNode.Parse(Sample)!;
+            var (parent, index) = Locate(root, place);
+            ((JsonArray)parent).Insert((int)index, ((JsonArray)parent)[(int)index]?.DeepClone());
+            try
+            {
+                var bag = Validate(root);
+                refused += bag.HasErrors ? 1 : 0;
+            }
+            catch (Exception e) when (e is not Xunit.Sdk.XunitException)
+            {
+                failures.Add($"{Pointer(place)} twice: {e.GetType().Name}: {e.Message}");
+            }
+        }
+
+        Assert.True(failures.Count == 0, $"{failures.Count} of {places.Count} contracts threw:\n" + string.Join("\n", failures.Take(20)));
+        Assert.True(places.Count > 200 && refused > places.Count / 2, $"{places.Count} items, {refused} refused");
+    }
+
+    [Fact]
+    public void A_property_that_a_wire_has_twice_is_reported()
+    {
+        var root = JsonNode.Parse(Sample)!;
+        var properties = root["wires"]!.AsArray().Select(w => w!["shape"]!).First(s => s["kind"]!.GetValue<string>() == "object" && s["properties"]!.AsArray().Count > 0)["properties"]!.AsArray();
+        properties.Insert(0, properties[0]!.DeepClone());
+        var problem = Assert.Single(Validate(root).Items, d => d.Rule == "SV10");
+        Assert.Contains($"'{properties[0]!["name"]!.GetValue<string>()}'", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_nullable_wire_with_two_null_branches_is_reported()
+    {
+        // the sample contract has nullable scalars only: add an object that may be null
+        var sample = SampleContracts.UsersApi();
+        var user = sample.BuildJson()["codecs"]!.AsArray().First(c => c!["bindingId"]!.GetValue<string>() == Builtins.BindingFor("object"))!;
+        sample.Nullable(new TypeUse { TypeId = user["typeId"]!.GetValue<string>(), CodecId = user["id"]!.GetValue<string>(), SemanticNullable = false });
+        var root = sample.BuildJson();
+        Assert.Empty(Validate(root).Items);
+
+        var changed = 0;
+        foreach (var branches in root["wires"]!.AsArray().Select(w => w!["shape"]!).Where(s => s["kind"]!.GetValue<string>() == "token-union").Select(s => s["branches"]!.AsArray()))
+        {
+            foreach (var branch in branches)
+            {
+                branch!["token"] = "null";
+            }
+
+            changed++;
+        }
+
+        var problems = Validate(root).Items.Where(d => d.Rule == "SV12" && d.Message.Contains("token 'null' appears in more than one branch", StringComparison.Ordinal));
+        Assert.Equal(changed, problems.SelectMany(d => d.RelatedIds).Distinct().Count());
+    }
+
+    [Fact]
+    public void A_contract_that_cannot_be_read_is_reported()
+    {
+        // a directory in the place of the file: UnauthorizedAccessException, where a missing file is an IOException
+        var bag = new DiagnosticBag();
+        Assert.Null(ContractLoader.LoadFile(Path.GetDirectoryName(typeof(ContractLoaderTests).Assembly.Location)!, bag));
+        var problem = Assert.Single(bag.Items);
+        Assert.Equal(TisiliaCodes.ConfigInvalid, problem.Code);
+        Assert.StartsWith("cannot read contract: ", problem.Message, StringComparison.Ordinal);
+    }
+
+    private static DiagnosticBag Validate(JsonNode root)
+    {
+        var bag = new DiagnosticBag();
+        if (ContractLoader.Load(root.ToJsonString(), bag) is { } loaded)
+        {
+            SemanticValidator.Validate(loaded, bag, verifyHashes: false);
+        }
+
+        return bag;
+    }
+
     private static string Pointer(IReadOnlyList<object> path) => "/" + string.Join("/", path);
 
     private static string KindOf(JsonNode? node) => node is null ? "null" : node.GetValueKind().ToString() is "True" or "False" ? "boolean" : node.GetValueKind().ToString();

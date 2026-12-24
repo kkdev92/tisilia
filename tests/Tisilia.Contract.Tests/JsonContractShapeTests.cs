@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Tisilia.AspNetCore;
 using Tisilia.AspNetCore.Export;
+using Tisilia.Generator.Diagnostics;
 using Xunit;
 
 namespace Tisilia.Contract.Tests;
@@ -100,6 +101,35 @@ public sealed class JsonContractShapeTests : IDisposable
     }
 
     /// <summary>
+    /// [JsonDerivedType(typeof(…), "")]: System.Text.Json writes the empty text as the discriminator, and a contract names each variant by
+    /// its discriminator.
+    /// </summary>
+    [Fact]
+    public async Task An_empty_discriminator_is_refused_by_the_name_of_its_type()
+    {
+        await using var app = await StartAsync("empty-discriminator");
+        using var http = new HttpClient();
+        Assert.Equal("""{"$type":"","n":1}""", await http.GetStringAsync(new Uri(new Uri(app.Urls.Single()), "/shape")));
+
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.Null(export.Text);
+        var problem = Assert.Single(export.Diagnostics.Items, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Equal("SV13", problem.Rule);
+        Assert.Contains($"the discriminator of derived type '{typeof(Unnamed)}' of '{typeof(Tagged)}' is an empty string", problem.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The reason System.Text.Json gives for a collection that it cannot create names the type, whose name has full stops.</summary>
+    [Fact]
+    public async Task A_collection_that_cannot_be_read_is_refused_with_the_whole_reason()
+    {
+        await using var app = await StartAsync("refused-collection");
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.Null(export.Text);
+        var problem = Assert.Single(export.Diagnostics.Items, d => d.Rule == "SV05");
+        Assert.Contains("(NotSupportedException: The collection type 'System.Collections.Concurrent.ConcurrentBag`1[System.Int32]' ", problem.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A type classifier names the derived type the server reads, whatever the discriminator says, so a request body of such a type is
     /// refused. It has no part in writing: the same type in a response is exported and read.
     /// </summary>
@@ -153,6 +183,8 @@ public sealed class JsonContractShapeTests : IDisposable
             "set" => app.MapGet("/shape", () => new Sets(new HashSet<int> { 1, 2 })),
             "readonly-extension" => app.MapGet("/shape", () => new ReadOnlyExtra { Id = 1, Extra = new Dictionary<string, JsonElement> { ["x"] = JsonSerializer.SerializeToElement(1) } }),
             "blank-enum" => app.MapGet("/shape", () => new Marked(Mark.None, Mark.Set)),
+            "empty-discriminator" => app.MapGet("/shape", () => (Tagged)new Unnamed(1)),
+            "refused-collection" => app.MapPost("/shape", (Bags bags) => bags.Numbers.Count),
             "classified-request" => app.MapPost("/shape", (Pet pet) => pet.GetType().Name),
             "classified-response" => app.MapGet("/shape", () => (Pet)new Cat("Tama", 9)),
             "union" => app.MapGet("/shape", () => new UnionHolder(new Reading("hello"), new Reading(42))),
@@ -188,6 +220,13 @@ public sealed class JsonContractShapeTests : IDisposable
     public sealed record Mixture(string? Notes, int? Count, int Id, bool On, JsonElement Raw);
 
     public sealed record Sets(IReadOnlySet<int> Values);
+
+    [JsonDerivedType(typeof(Unnamed), "")]
+    public abstract record Tagged;
+
+    public sealed record Unnamed(int N) : Tagged;
+
+    public sealed record Bags(System.Collections.Concurrent.ConcurrentBag<int> Numbers);
 
     [JsonPolymorphic(TypeClassifier = typeof(AlwaysDog))]
     [JsonDerivedType(typeof(Cat), "cat")]
