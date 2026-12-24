@@ -85,7 +85,7 @@ public static class ContractLoader
         {
             text = File.ReadAllText(path);
         }
-        catch (IOException e)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             diagnostics.Add(new Diagnostic { Code = TisiliaCodes.ConfigInvalid, Severity = DiagnosticSeverity.Error, Message = "cannot read contract: " + e.Message, File = path });
             return null;

@@ -42,8 +42,8 @@ foreach (var entry in corpus)
             try
             {
                 var c = JsonSerializer.Deserialize<Complex>(text, options);
-                var expectedReal = ulong.Parse(entry[3]![0]!.GetValue<string>());
-                var expectedImaginary = ulong.Parse(entry[3]![1]!.GetValue<string>());
+                var expectedReal = ulong.Parse(entry[3]![0]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
+                var expectedImaginary = ulong.Parse(entry[3]![1]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
                 accepted = BitConverter.DoubleToUInt64Bits(c.Real) == expectedReal && BitConverter.DoubleToUInt64Bits(c.Imaginary) == expectedImaginary;
                 detail = accepted ? "" : $"read ({c.Real:R}, {c.Imaginary:R}) from {text}";
                 // what the server writes back, for the TypeScript decoder (second phase)

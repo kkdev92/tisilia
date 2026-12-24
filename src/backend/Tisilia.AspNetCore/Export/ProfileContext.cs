@@ -272,11 +272,7 @@ public sealed class ProfileContext
             numberHandling.Add(NumberHandlingFlag.AllowNamedFloatingPointLiterals);
         }
 
-        if (copy.Converters.Count > 0)
-        {
-            // Global converters are described per type when they become effective; a bare list entry is not enough.
-        }
-
+        // the global converters are described with each type that they are effective for
         if (copy.ReferenceHandler is not null && !ReferenceEquals(copy.ReferenceHandler, ReferenceHandler.Preserve)
             && !ReferenceEquals(copy.ReferenceHandler, ReferenceHandler.IgnoreCycles))
         {

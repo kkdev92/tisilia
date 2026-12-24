@@ -25,6 +25,8 @@ const en = {
   // the page
   loading: "Loading the contract…",
   loadFailed: "The contract could not be loaded",
+  modulesMissing: (n: number) => (n === 1 ? "A codec module is not available in this page" : `${formatNumber(n)} codec modules are not available in this page`),
+  modulesMissingText: "Values that need one of its codecs cannot be entered or read here. Everything else works.",
   searchPlaceholder: "Search operations",
   searchLabel: "Search operations by tag, path, method, id or summary (Enter opens the first match)",
   searchKey: "Press / to search",
@@ -300,6 +302,7 @@ const codecErrorsJa: Readonly<Record<string, string>> = {
   "unknown-discriminator": "判別値が不明です",
   "key-collision": "キーが重複しています",
   unsupported: "サポートされていない値です",
+  "module-missing": "この値に必要なモジュールを読み込めていません",
   limit: "上限を超えています",
   "number-length-limit": "数値の文字数が上限を超えています",
   cancelled: "キャンセルされました",
@@ -326,6 +329,8 @@ const hintsJa: Readonly<Record<string, string>> = {
 const ja: Messages = {
   loading: "コントラクトを読み込んでいます…",
   loadFailed: "コントラクトを読み込めませんでした",
+  modulesMissing: (n) => `このページで使えないコーデックモジュールが ${formatNumber(n)} 件あります`,
+  modulesMissingText: "そのコーデックを使う値は、ここでは入力も読み取りもできません。ほかの操作は使えます。",
   searchPlaceholder: "操作を検索",
   searchLabel: "タグ・パス・メソッド・ID・サマリーで操作を検索（Enter で最初の一致を開きます）",
   searchKey: "/ キーで検索",

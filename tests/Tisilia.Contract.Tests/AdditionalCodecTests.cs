@@ -393,6 +393,8 @@ public class AdditionalCodecTests : IDisposable
         }
 
         Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<TimeZoneInfo>("\"Mars/Olympus_Mons\"", Options));
+        // a directory of the zone database on Linux and macOS, where TimeZoneInfo throws SecurityException for it
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<TimeZoneInfo>("\"America\"", Options));
         Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<CultureInfo>("\"xx-NOT-A-CULTURE\"", Options));
     }
 

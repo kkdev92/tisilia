@@ -233,6 +233,11 @@ function errorCode(error: unknown): string | undefined {
 
 /** An input error with the kind of what was thrown, when there is one. */
 function thrown(path: string, error: unknown): InputError {
+  // the runtime's words are for a program that was built without the module; here it is a module that the page could not load
+  const module = /^Tisilia module '(.*)' is not installed$/.exec(codecErrorOf(error)?.message ?? "")?.[1];
+  if (module !== undefined) {
+    return { path, message: `module '${module}' is not loaded in this page`, code: "module-missing" };
+  }
   const code = errorCode(error);
   return code === undefined ? { path, message: describeError(error) } : { path, message: describeError(error), code };
 }
@@ -254,13 +259,12 @@ export function buildArgs(model: ExplorerModel, op: ContractOperation, inputs: T
       args[p.name] = null;
       continue;
     }
-    const codec = model.registry.registry.get(p.codecId);
-    if (codec.parseRequestInput === undefined) {
-      errors.push({ path: "/" + p.name, message: `codec '${p.codecId}' has no request-input capability`, code: "no-request-input" });
-      continue;
-    }
     try {
-      if (p.repeated) {
+      // the registry throws for a codec whose module could not be loaded: an error of this field, like a value the codec refuses
+      const codec = model.registry.registry.get(p.codecId);
+      if (codec.parseRequestInput === undefined) {
+        errors.push({ path: "/" + p.name, message: `codec '${p.codecId}' has no request-input capability`, code: "no-request-input" });
+      } else if (p.repeated) {
         args[p.name] = text
           .split("\n")
           .filter((line) => line.length > 0)
@@ -279,8 +283,8 @@ export function buildArgs(model: ExplorerModel, op: ContractOperation, inputs: T
         errors.push({ path: "/body", message: "request body is required", code: "body-required" });
       }
     } else {
-      const codec = model.registry.registry.get(op.requestBody.use.codecId);
       try {
+        const codec = model.registry.registry.get(op.requestBody.use.codecId);
         const ast = inputs.bodyJson ?? parseJson(bodyText);
         if (ast.kind === "null" && op.requestBody.use.semanticNullable) {
           args["body"] = null;
@@ -304,8 +308,8 @@ export function buildArgs(model: ExplorerModel, op: ContractOperation, inputs: T
         errors.push({ path: "/body", message: "request body is required", code: "body-required" });
       }
     } else {
-      const codec = model.registry.registry.get(op.requestBody.use.codecId);
       try {
+        const codec = model.registry.registry.get(op.requestBody.use.codecId);
         const ast = inputs.bodyJson ?? parseJson(bodyText);
         if (codec.parseRequestInput === undefined) {
           errors.push({ path: "/body", message: `codec '${codec.id}' has no request-input capability`, code: "no-request-input" });

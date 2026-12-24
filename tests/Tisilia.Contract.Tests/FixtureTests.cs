@@ -25,8 +25,13 @@ public class FixtureTests
         var text = SampleContracts.UsersApi().BuildText();
         Assert.Equal(text, SampleContracts.UsersApi().BuildText());
         var path = Path.Combine(RepoRoot(), "tests", "fixtures", "sample-api.contract.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, text);
+        // written only when the contract changed: other tests read the file while this one runs
+        if (!File.Exists(path) || File.ReadAllText(path) != text)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+        }
+
         var bag = new DiagnosticBag();
         var loaded = ContractLoader.LoadFile(path, bag);
         Assert.NotNull(loaded);

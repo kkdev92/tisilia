@@ -41,4 +41,14 @@
     <AnalysisLevel>latest</AnalysisLevel>
     <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
   </PropertyGroup>
+
+  <!--
+    With InvariantGlobalization the analyzers report no culture-dependent call (CA1305 in .editorconfig). It holds for the programs built
+    here; the packages also run in applications that have a culture, so the analyzers are not told of it.
+  -->
+  <Target Name="AnalyzeForEveryCulture" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun">
+    <ItemGroup>
+      <CompilerVisibleProperty Remove="InvariantGlobalization" />
+    </ItemGroup>
+  </Target>
 </Project>

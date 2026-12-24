@@ -374,8 +374,9 @@ public sealed class TimeZoneInfoJsonConverter : JsonConverter<TimeZoneInfo>
             var zone = TimeZoneInfo.FindSystemTimeZoneById(id);
             return zone.Id == id ? zone : null;
         }
-        catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException)
+        catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException or System.Security.SecurityException)
         {
+            // SecurityException: a directory of the zone database, such as "America", or another file that cannot be read (Linux, macOS)
             return null;
         }
     }

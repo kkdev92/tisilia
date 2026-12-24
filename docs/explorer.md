@@ -21,6 +21,10 @@ and `AuthorizationPolicy` are required. Assets are sent with
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. Modules are never
 fetched from the contract or a remote origin.
 
+When the page cannot load a module, for example because its file changed after the export, it lists the module above the
+operations. A value that needs one of its codecs has an error that names the module. A JSON body can still be sent as
+written, and the operations that do not need the module work as before.
+
 Below a path the Explorer works as at the root: an application under a `PathBase` (IIS virtual application,
 `X-Forwarded-Prefix`) or behind a proxy that strips a prefix before the application sees it. The route's redirect is
 relative, and the page (which names its route in a `tisilia-explorer-route` meta element) calls the API at its own URL up
@@ -204,6 +208,8 @@ view still applies its byte/time limit and supports Cancel.
 - `src/frontend/explorer/test/docs.test.ts` — the Markdown subset documentation is shown in (HTML and other link schemes
   stay text), a type's member list read back (and a description that only uses its heading kept whole), the deprecation
   mark, entries by id.
+- `src/frontend/explorer/test/modules.test.ts` — modules that do not load: the page names them, the fields that need one say
+  so, and the other operations work.
 - `src/frontend/explorer/test/notice.test.ts` — bundled package licenses (from the build's list) and vendored material
   (from `third-party-sources.json`) are covered by both the root and Explorer npm package `NOTICE`, including copyright
   and license text. `scripts/install-check.ps1` also checks that notices ship in the npm and NuGet archives.
