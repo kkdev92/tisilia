@@ -28,6 +28,7 @@ jobs:
     # repository on the free plan has.
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       # To upload the result to the code scanning dashboard.
       security-events: write
