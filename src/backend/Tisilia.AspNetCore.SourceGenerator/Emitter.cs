@@ -15,7 +15,7 @@ namespace Tisilia.AspNetCore.SourceGenerator;
 internal static class Emitter
 {
     /// <summary>The layout of the generated class; the exporter refuses another.</summary>
-    public const int Format = 1;
+    public const int Format = 2;
 
     public const string ClassName = "Tisilia.Generated.TisiliaResponseInference";
 

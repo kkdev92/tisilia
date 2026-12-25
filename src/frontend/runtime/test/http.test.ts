@@ -103,6 +103,10 @@ beforeAll(async () => {
           res.writeHead(404, { "content-type": "application/problem+json" });
           res.end('{"title":"nope","status":404,"traceId":"x"}');
           return;
+        case "accept":
+          res.writeHead(410, { "content-type": "text/plain; charset=utf-8" });
+          res.end(req.headers.accept ?? "");
+          return;
         case "gone":
           res.writeHead(410, { "content-type": "text/plain; charset=utf-8" });
           res.end("it is gone é");
@@ -413,6 +417,10 @@ describe("execute", () => {
     const noContent = await execute(getUser, { id, mode: "nocontent" }, { baseUrl });
     expect(noContent).toMatchObject({ kind: "response", caseId: "users.get.no-content", status: 204 });
     expect("data" in noContent).toBe(false);
+  });
+
+  it("asks for the text types before the others, because MVC writes a string as JSON when JSON comes first", async () => {
+    await expect(execute(getUser, { id, mode: "accept" }, { baseUrl })).resolves.toMatchObject({ kind: "response", caseId: "users.get.gone", data: "text/plain, application/json, application/problem+json" });
   });
 
   it("distinguishes codec-failure from unexpected-response", async () => {

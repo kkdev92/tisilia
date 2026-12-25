@@ -8,6 +8,43 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Compatibility
+
+The contract changes, and with it its hash, for an application that has one of the following. Export it again, look at the
+differences with `tisilia diff`, and generate the clients again.
+
+- An operation declares failures and no success, for example with the `ProducesProblem` of its group or a filter for every
+  controller, and returns `IResult`, `IActionResult` or nothing: the contract has its successes too.
+- A controller action returns `ActionResult<T>` and answers with something other than T on one of its paths, such as
+  `NotFound()` or `CreatedAtAction(…)`: the contract has those responses, and the 200 only where a path writes it.
+- A controller action returns `IResult`, `Results<…>` or a TypedResults type: its JSON follows the options of minimal APIs, and
+  a failure without a body stays without one under `[ApiController]`.
+
+Export refuses an operation that declares only failures when neither the source nor the type of the handler says how it
+succeeds (SV34). Declare the success as well.
+
+An assembly that holds handlers has to be compiled with the source generator of this version. For one that was compiled with an
+earlier version, export says so (SV34).
+
+### Changed
+
+- Export warns about a response that the source of a handler shows and its declarations lack (SV34), when they declare a
+  success. It also warns about the type of a `[ProducesDefaultResponseType]`, which no status code stands for.
+- Export takes a response without a body beside a JSON one of the same status code, such as an empty 404 and a ProblemDetails.
+  The ids of such cases end in `.empty` and `.problem`.
+
+### Fixed
+
+- A declared failure took the successes out of the contract of an operation that returns `IResult`, `IActionResult` or nothing.
+  The client read every success as `unexpected-response`.
+- The contract of an `ActionResult<T>` action had a 200 with T, and not the 201 of `CreatedAtAction(…)` or the 404 of
+  `NotFound()`.
+- The contract described the `Results<…>` of a controller action with the JSON options of MVC, and its empty failures as
+  ProblemDetails.
+- Export refused an operation that declares a 400 of its own beside the validation problem of ASP.NET Core (SV28).
+- The client read the text of a controller action as `unexpected-response` when the operation has a JSON response too. It asked
+  for JSON first, and MVC then writes a string as JSON.
+
 ## [0.12.0-alpha] - 2026-12-24
 
 Contracts describe what the server reads and writes in cases where they said something else: the JSON of nullable members with a

@@ -278,11 +278,15 @@ public class ValidationTests(ITestOutputHelper output)
         root["operations"]![0]!["responses"]![1]!["body"]!["mediaType"] = "application/json";
         var (_, bagSameMedia) = ValidateAll(root, verifyHashes: false);
         Assert.Contains(bagSameMedia.Items, d => d.Code == TisiliaCodes.AmbiguousResponseCase);
-        // bodyless + body at the same status is also ambiguous
+        // an empty body is told from JSON, which is never empty
         root["operations"]![0]!["responses"]![1]!["body"] = new JsonObject { ["kind"] = "none" };
         root["operations"]![0]!["responses"]![1]!["resultAdapterId"] = root["operations"]![0]!["responses"]![0]!["resultAdapterId"]!.GetValue<string>();
         var (_, bagBodyless) = ValidateAll(root, verifyHashes: false);
-        Assert.Contains(bagBodyless.Items, d => d.Code == TisiliaCodes.AmbiguousResponseCase);
+        Assert.DoesNotContain(bagBodyless.Items, d => d.Code == TisiliaCodes.AmbiguousResponseCase);
+        // and not from a text, which can be empty
+        root["operations"]![0]!["responses"]![0]!["body"] = new JsonObject { ["kind"] = "text", ["mediaType"] = "text/plain", ["use"] = new JsonObject { ["typeId"] = "tisilia.string", ["codecId"] = "tisilia.string", ["semanticNullable"] = false } };
+        var (_, bagEmptyText) = ValidateAll(root, verifyHashes: false);
+        Assert.Contains(bagEmptyText.Items, d => d.Code == TisiliaCodes.AmbiguousResponseCase && d.Message.Contains("has a bodyless case and a text, file or event stream case", StringComparison.Ordinal));
     }
 
     [Fact]

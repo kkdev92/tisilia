@@ -275,7 +275,7 @@ public sealed class ModelDefaultTests : IDisposable
         ]);
         // the last request is the one the export warns about: with no value of the model, MVC reads the other parameter's into it
         Assert.Equal(["200 \"a|b\"", "200 \"inner|b\"", "200 \"a|\"", "200 \"b|b\""], sent);
-        var warning = Assert.Single(export.Diagnostics.Items, d => d.Severity == DiagnosticSeverity.Warning);
+        var warning = Assert.Single(export.Diagnostics.Items, d => d is { Severity: DiagnosticSeverity.Warning, Rule: "SV30" });
         Assert.Contains($"takes '{names["Sort"]}' of another parameter into it", warning.Message, StringComparison.Ordinal);
         Assert.Contains("[FromQuery(Name = \"" + names["Inner.Sort"][..5] + "\")]", warning.Fix, StringComparison.Ordinal);
     }

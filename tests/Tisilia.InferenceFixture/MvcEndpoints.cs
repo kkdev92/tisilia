@@ -172,16 +172,6 @@ public sealed class ModelStateController : ControllerBase
     public IActionResult Get() => BadRequest(ModelState);
 }
 
-[ApiController]
-[NonController]
-[Route("unreadable-mvc/result")]
-public sealed class MinimalResultController : ControllerBase
-{
-    [HttpGet]
-    [TisiliaOperation("mvc.unreadable.result")]
-    public IResult Get() => Results.Ok(new InferredSummary(1));
-}
-
 /// <summary>An action whose controller replaces the helper it calls.</summary>
 public abstract class InferredBaseController : ControllerBase
 {

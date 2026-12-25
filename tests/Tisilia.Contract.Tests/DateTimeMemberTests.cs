@@ -126,9 +126,9 @@ public sealed class TimeController : ControllerBase
 {
     [HttpGet("/times/model")]
     [TisiliaOperation("times.model")]
-    public ActionResult<string> Model([FromQuery] TimeQuery query) => query.Utc.Kind + "|" + query.Any.Kind;
+    public string Model([FromQuery] TimeQuery query) => query.Utc.Kind + "|" + query.Any.Kind;
 
     [HttpGet("/times/record")]
     [TisiliaOperation("times.record")]
-    public ActionResult<string> Record([FromQuery] TimeRecordQuery query) => query.Utc.Kind + "|" + query.Any.Kind;
+    public string Record([FromQuery] TimeRecordQuery query) => query.Utc.Kind + "|" + query.Any.Kind;
 }

@@ -5,9 +5,10 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Tisilia.AspNetCore.SourceGenerator;
 
 /// <summary>
-/// Reads every return path of a handler that returns <c>IResult</c> (a minimal API) or <c>IActionResult</c>/<c>ActionResult</c>
-/// (an MVC action) and maps each to the response the helper it calls produces, as aspnetcore v11.0.0 implements them. One path it
-/// cannot read makes the operation unreadable: the exporter reports that path rather than describe the others.
+/// Reads every return path of a handler that returns <c>IResult</c> (a minimal API, or an MVC action) or <c>IActionResult</c>,
+/// <c>ActionResult</c> or <c>ActionResult&lt;T&gt;</c> (an MVC action) and maps each to the response the helper it calls produces, as
+/// aspnetcore v11.0.0 implements them. One path it cannot read makes the operation unreadable: the exporter reports that path rather
+/// than describe the others. An <c>ActionResult&lt;T&gt;</c> action is described by T in any case, so its other paths are kept.
 /// </summary>
 /// <remarks>
 /// A minimal API path is recorded as the TypedResults type the call creates, whose own endpoint metadata the exporter reads
@@ -26,8 +27,11 @@ internal sealed class HandlerReader
     private const string TextDefault = "text/plain; charset=utf-8";
     // HttpResponseJsonExtensions.WriteAsJsonAsync (ContentTypeConstants.JsonContentTypeWithCharset)
     private const string JsonDefault = "application/json; charset=utf-8";
+    private const string ActionResultOfT = "Microsoft.AspNetCore.Mvc.ActionResult`1";
 
     private readonly Compilation compilation;
+    // T of an ActionResult<T> action, unless it is object, which says as little as IActionResult
+    private readonly ITypeSymbol? declared;
     private readonly List<ResponseModel> responses = [];
     private readonly List<HelperModel> helpers = [];
     private readonly List<WriteModel> writes = [];
@@ -35,23 +39,26 @@ internal sealed class HandlerReader
     private SourceSpot? failureAt;
     private bool broken;
 
-    private HandlerReader(Compilation compilation)
+    private HandlerReader(Compilation compilation, ITypeSymbol? declared)
     {
         this.compilation = compilation;
+        this.declared = declared;
     }
 
     /// <summary>
     /// The operation's model, or null when there is nothing to record: the handler returns a type that carries its own metadata
-    /// (T, ActionResult&lt;T&gt;, Results&lt;…&gt;, a TypedResults type), or the code does not compile.
+    /// (T, Results&lt;…&gt;, a TypedResults type), or the code does not compile.
     /// </summary>
     public static OperationModel? Read(string id, SourceSpot at, IMethodSymbol handler, string kind, IBlockOperation? body, Compilation compilation)
     {
-        var flavor = Awaited(handler.ReturnType) switch
+        var result = Awaited(handler.ReturnType);
+        var declared = Is(result, ActionResultOfT) && !IsObject(((INamedTypeSymbol)result).TypeArguments[0]) ? ((INamedTypeSymbol)result).TypeArguments[0] : null;
+        var flavor = result switch
         {
             var t when Is(t, "Microsoft.AspNetCore.Http.IResult") => "minimal",
-            var t when Is(t, "Microsoft.AspNetCore.Mvc.IActionResult") || Is(t, "Microsoft.AspNetCore.Mvc.ActionResult") => "mvc",
-            // its metadata comes from T, but a value it passes to Ok(value) is written with the value's own type
-            var t when Is(t, "Microsoft.AspNetCore.Mvc.ActionResult`1") => "mvc-typed",
+            // T describes the value the action returns; NotFound(), CreatedAtAction(…, value) and the others are not in its metadata
+            _ when declared is not null => "mvc-typed",
+            var t when Is(t, "Microsoft.AspNetCore.Mvc.IActionResult") || Is(t, "Microsoft.AspNetCore.Mvc.ActionResult") || Is(t, ActionResultOfT) => "mvc",
             _ => null,
         };
         if (flavor is null)
@@ -59,7 +66,7 @@ internal sealed class HandlerReader
             return null;
         }
 
-        var reader = new HandlerReader(compilation);
+        var reader = new HandlerReader(compilation, declared);
         var handlerModel = new HandlerModel(
             kind,
             reader.TypeName(handler.ContainingType),
@@ -80,13 +87,7 @@ internal sealed class HandlerReader
             return null;
         }
 
-        if (flavor == "mvc-typed")
-        {
-            // only what MVC writes with the value's own type matters for an action whose metadata comes from its result type
-            return reader.writes.Count == 0 ? null : new OperationModel(id, at, flavor, handlerModel, null, null,
-                new EquatableArray<ResponseModel>([]), new EquatableArray<HelperModel>([]), new EquatableArray<WriteModel>(reader.writes.Distinct()));
-        }
-
+        var read = reader.failure is null || declared is not null;
         return new OperationModel(
             id,
             at,
@@ -94,8 +95,8 @@ internal sealed class HandlerReader
             handlerModel,
             reader.failure,
             reader.failureAt,
-            new EquatableArray<ResponseModel>(reader.failure is null ? reader.responses.Distinct() : []),
-            new EquatableArray<HelperModel>(reader.failure is null ? reader.helpers.Distinct() : []),
+            new EquatableArray<ResponseModel>(read ? reader.responses.Distinct() : []),
+            new EquatableArray<HelperModel>(read ? reader.helpers.Distinct() : []),
             new EquatableArray<WriteModel>(reader.writes.Distinct()));
     }
 
@@ -159,6 +160,12 @@ internal sealed class HandlerReader
             return;
         }
 
+        if (ReturnedItself(returned) is { } itself)
+        {
+            ReturnedValue(itself);
+            return;
+        }
+
         var value = Unwrap(returned, out var userDefined);
         if (userDefined)
         {
@@ -182,6 +189,15 @@ internal sealed class HandlerReader
                 }
 
                 return;
+            case ICoalesceOperation { ValueConversion: { IsUserDefined: true, MethodSymbol: { } conversion } } choice when TakesValue(conversion):
+                // todo ?? (ActionResult<Todo>)NotFound()
+                ReturnedValue(choice.Value);
+                ReadValue(choice.WhenNull);
+                return;
+            case IObjectCreationOperation { Constructor.ContainingType: { } created, Arguments.Length: 1 } creation when Is(created, ActionResultOfT):
+                // new ActionResult<Todo>(NotFound())
+                ReadValue(creation.Arguments[0].Value);
+                return;
             case IThrowOperation:
                 // an exception, not a response
                 return;
@@ -199,6 +215,56 @@ internal sealed class HandlerReader
             default:
                 Fail(value, $"it returns {Text(value)}, which is not a call to a Results, TypedResults or ControllerBase helper");
                 return;
+        }
+    }
+
+    /// <summary>The value a return path of an ActionResult&lt;T&gt; action returns itself, through the conversion or the constructor that takes T; null for a result.</summary>
+    private static IOperation? ReturnedItself(IOperation returned)
+    {
+        for (var operation = returned; ;)
+        {
+            switch (operation)
+            {
+                case IConversionOperation { Conversion.IsUserDefined: false } conversion:
+                    operation = conversion.Operand;
+                    break;
+                case IConversionOperation { OperatorMethod: { } method } conversion when Is(method.ContainingType, ActionResultOfT):
+                    if (TakesValue(method))
+                    {
+                        return conversion.Operand;
+                    }
+
+                    operation = conversion.Operand;
+                    break;
+                case IObjectCreationOperation { Constructor: { Parameters.Length: 1 } constructor, Arguments.Length: 1 } creation when Is(constructor.ContainingType, ActionResultOfT) && TakesValue(constructor):
+                    return creation.Arguments[0].Value;
+                default:
+                    return null;
+            }
+        }
+    }
+
+    /// <summary>Whether a conversion or a constructor of ActionResult&lt;T&gt; takes the value, and not an ActionResult.</summary>
+    private static bool TakesValue(IMethodSymbol method) =>
+        Is(method.ContainingType, ActionResultOfT) && !Is(method.Parameters[0].Type, "Microsoft.AspNetCore.Mvc.ActionResult");
+
+    /// <summary>
+    /// ActionResult&lt;T&gt;.Convert writes the value as T with 200, or with the status code a ProblemDetails carries. An
+    /// ActionResult&lt;object&gt; says nothing about the value, which is then described by its static type.
+    /// </summary>
+    private void ReturnedValue(IOperation value)
+    {
+        if ((declared ?? Unwrap(value, out _).Type) is { } type && IsProblemDetails(type))
+        {
+            Fail(value, $"it returns {Text(value)}, a ProblemDetails, which sets the status code itself");
+        }
+        else if (declared is null)
+        {
+            MvcBody(value, value, 200);
+        }
+        else
+        {
+            Add(new ResponseModel(200, "returned", null, null, null));
         }
     }
 
@@ -557,10 +623,25 @@ internal sealed class HandlerReader
         MvcBody(call, value.Value, status);
     }
 
-    private void MvcBody(IInvocationOperation call, IOperation value, int status)
+    private void MvcBody(IOperation call, IOperation value, int status)
     {
         // the static type of the value, before its conversion to object
         var type = Unwrap(value, out _).Type;
+        if (status == 200 && declared is not null)
+        {
+            // Ok(value) of an ActionResult<T> action: its metadata says T, which holds unless the source passes another type
+            if (type is null || IsObject(type) || compilation.ClassifyCommonConversion(type, declared) is { IsImplicit: true, IsUserDefined: false })
+            {
+                Add(new ResponseModel(200, "returned", null, null, null));
+            }
+            else
+            {
+                Fail(call, $"{Text(call)} passes {type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}, which is not the {declared.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)} the action declares");
+            }
+
+            return;
+        }
+
         if (CheckValueType(call, type, allowObject: false))
         {
             Add(new ResponseModel(status, "value", null, TypeName(type), null));
@@ -739,7 +820,7 @@ internal sealed class HandlerReader
         while (operation is IConversionOperation conversion)
         {
             // ActionResult<TValue>'s own conversions, from the value and from an ActionResult, keep what they convert
-            if (conversion.Conversion.IsUserDefined && !Is(conversion.OperatorMethod?.ContainingType, "Microsoft.AspNetCore.Mvc.ActionResult`1"))
+            if (conversion.Conversion.IsUserDefined && !Is(conversion.OperatorMethod?.ContainingType, ActionResultOfT))
             {
                 userDefined = true;
                 return operation;
@@ -776,6 +857,8 @@ internal sealed class HandlerReader
             && (Is(named, "System.Threading.Tasks.Task`1") || Is(named, "System.Threading.Tasks.ValueTask`1"))
             ? named.TypeArguments[0]
             : type;
+
+    private static bool IsObject(ITypeSymbol type) => type.SpecialType == SpecialType.System_Object || type.TypeKind == TypeKind.Dynamic;
 
     private static bool IsProblemDetails(ITypeSymbol type)
     {

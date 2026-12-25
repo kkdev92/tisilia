@@ -5,7 +5,8 @@ namespace Tisilia.AspNetCore.SourceGenerator;
 
 /// <summary>
 /// An operation the source registers: where its id is declared, its handler, and either the responses every return path of the
-/// handler produces or the first path that could not be read. Types are C# type expressions (<c>global::App.Todo</c>) the
+/// handler produces or the first path that could not be read (an ActionResult&lt;T&gt; action has both: what its other paths
+/// produce is described beside its T). Types are C# type expressions (<c>global::App.Todo</c>) the
 /// generated code names with <c>typeof</c>; null where generated code cannot name the type.
 /// </summary>
 internal sealed record OperationModel(
@@ -40,7 +41,7 @@ internal sealed record ParameterModel(string Name, string? Type);
 /// <summary>
 /// A response a return path produces. <see cref="Result"/> is a TypedResults type whose own endpoint metadata describes it (the
 /// exporter reads it from the type); otherwise <see cref="Status"/>, <see cref="Kind"/> (none, json, text, value, problem,
-/// validation), the body type and the media type the helper writes.
+/// validation, or returned for the T of ActionResult&lt;T&gt;), the body type and the media type the helper writes.
 /// </summary>
 internal sealed record ResponseModel(int? Status, string Kind, string? Result, string? Body, string? Media);
 

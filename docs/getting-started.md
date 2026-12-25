@@ -207,9 +207,11 @@ not declare), `codec-failure` (a declared case whose body does not decode), `tra
 the client never follows one —, or arguments that cannot be encoded: `reason: "request-encoding"`), `cancelled`, `timeout`,
 `limit-failure` and `contract-mismatch`.
 When an operation declares several cases, narrow on `caseId` or `status` before reading `data`. The id of a case is the
-operation's with a word for the status: `orders.get.ok`, `orders.get.not-found`. A file or another binary body has an id with a
-hash instead (`binary.…`), and so does XML beside a second format for the same status (`xml.…`). Narrow those on `status`; when
-one status has several files, the media type in `data.contentType` tells them apart.
+operation's with a word for the status: `orders.get.ok`, `orders.get.not-found`. When one status has several cases, the JSON
+value has that id, and the ids of the others end in what they carry: `orders.create.bad-request.problem` for a ProblemDetails
+beside your own type, `orders.get.not-found.empty` for a response without a body. A file or another binary body has an id with
+a hash instead (`binary.…`), and so does XML beside a second format for the same status (`xml.…`). Narrow those on `status`;
+when one status has several files, the media type in `data.contentType` tells them apart.
 
 Options: `baseUrl` (required; may carry a path, `https://host/app`), `credentials` (`same-origin` by default),
 `credentialProvider` (credential headers such as `Authorization`, asked for on every call), `headers` (non-credential headers
@@ -734,9 +736,10 @@ body binding and GET/HEAD bodies are diagnosed.
 ### Responses read from the handler
 
 A minimal API handler that returns `IResult` and an MVC action that returns `IActionResult` or `ActionResult` declare no
-response types: the result they return decides at run time what is written. Kkdev92.Tisilia.AspNetCore carries a source
-generator that reads, at build time, the handlers of the operations a project registers, and export describes each return
-path the way the typed declaration would:
+response types: the result they return decides at run time what is written. `ActionResult<T>` names one response, T with 200,
+and not the `NotFound()` of another path. Kkdev92.Tisilia.AspNetCore carries a source generator that reads, at build time,
+the handlers of the operations a project registers, and export describes each return path the way the typed declaration
+would:
 
 ```csharp
 app.MapGet("/todos/{id}", async (int id, TodoDb db) =>
@@ -753,10 +756,15 @@ app.MapGet("/todos/{id}", async (int id, TodoDb db) =>
 - **Controllers.** A path is what `[ProducesResponseType(typeof(T), status)]` declares, with the static type of the value
   the helper receives: `Ok(todo)`, `NotFound()`, `CreatedAtAction(…, todo)`, `StatusCode(…)`, `Problem(…)`,
   `ValidationProblem(…)`, `Content(…)` and the others of `ControllerBase`. Under `[ApiController]` a bodyless 4xx is a
-  ProblemDetails, as for a declared one.
+  ProblemDetails, as for a declared one. In an `ActionResult<T>` action, the value itself (`return todo;`) and `Ok(todo)` are
+  T with 200. An action that returns `IResult`, `Results<…>` or a TypedResults type is described as a minimal API, with the
+  JSON options of minimal APIs and without the ProblemDetails of `[ApiController]`: such a result writes itself.
 - **Return paths.** Every return statement counts, through `?:`, switch expressions and `async` bodies; a `throw` writes
-  no response of its own, and a lambda or local function written inside the handler returns from itself. The order of the
-  paths is the order of the responses.
+  no response of its own, and a lambda or local function written inside the handler returns from itself.
+- **Declared responses.** Declare every response, or only the failures. Declared failures, such as the `ProducesProblem` of
+  a group, are added to what the source shows. A declared success makes the declarations the whole answer: export describes
+  what they say, and a warning (SV34) names each response that only the source shows. A status code declared without a type
+  has the body that the source shows.
 
 As with a declared type, the body is described by its static type: System.Text.Json writes an instance of a derived class
 with its own members, which the client ignores. MVC writes a value passed to `Ok(value)`, `CreatedAtAction(…, value)` or
@@ -766,6 +774,22 @@ wherever it reads the source. Return the value itself from an `ActionResult<T>` 
 with the declared type. The handler is found by
 the operation id written as a constant — `WithTisiliaOperation("id")` on the Map call, or `[TisiliaOperation("id")]` on
 the action, method or lambda — and export checks that the endpoint runs the handler the source declares it for.
+
+A path the generator cannot read leaves the operation undescribed, and SV34 names it with its place
+(`Endpoints/Todos.cs(14,9)`): a result held in a variable or returned by a method of the application, a value passed as
+`object`, an anonymous type or a tuple, a status code or content type that is not a constant, `Json(value, options)`, a
+file, a redirect, an authentication result, `Ok(null)` in MVC (written as 204), a `ControllerBase` helper the controller
+overrides, and a builder the Map call does not create in the same expression. Declare the responses of that operation, the
+success too, with `.Produces<T>()` / `[ProducesResponseType]`, or return a typed result. In an `ActionResult<T>` action the
+path is a warning: the contract has T and the responses of the other paths.
+
+The generator runs in the compiler of each project that references the package itself, reads only the handlers of
+registered operations, executes nothing, and adds one internal class, `Tisilia.Generated.TisiliaResponseInference`, with
+what it read; the source positions in it are relative to the project. Handlers in a project that references only
+Kkdev92.Tisilia.Abstractions are not read, and the diagnostic says so.
+
+An application that writes a body into empty failures itself, as `UseStatusCodePages` does, declares what it writes: the
+source shows `NotFound()` without a body, and `.ProducesProblem(404)` adds the ProblemDetails.
 
 ### Failures every operation shares
 
@@ -780,9 +804,9 @@ builder.Services.AddControllers(o =>
     o.Filters.Add(new ProducesResponseTypeAttribute(typeof(ProblemDetails), 404, "application/problem+json")));
 ```
 
-Every operation under the declaration has those cases: the generated client reads such a response as a `kind: "response"`
-result whose `data` is the ProblemDetails, instead of `unexpected-response`, and a `ProblemHttpResult` a handler returns
-is described by them.
+Every operation under the declaration has those cases beside its own: the generated client reads such a response as a
+`kind: "response"` result whose `data` is the ProblemDetails, instead of `unexpected-response`, and a `ProblemHttpResult` a
+handler returns is described by them. A handler that returns nothing keeps its 200 without a body.
 
 **Validation.** Where ASP.NET Core validates the arguments, it answers one that breaks a rule such as `[Range(1, 100)]` with a
 400 of its own, before the handler runs. The types of the client do not hold the rules, so a call can get this answer. Declare
@@ -794,20 +818,11 @@ it like the failures above:
   `builder.Services.AddProblemDetails()`. Without this service ASP.NET Core writes the answer as `application/json`, and
   `ProducesValidationProblem()` declares `application/problem+json`.
 
+A 400 of your own type can stand beside it, because the client tells `application/json` from `application/problem+json`. In a
+controller, write both attributes on the action then: ASP.NET Core ignores a declaration of the controller or the filter for
+a status code that the action declares.
+
 `tisilia doctor` lists the operations that lack it (`validationGaps`).
-
-A path the generator cannot read leaves the operation undescribed, and SV34 names it with its place
-(`Endpoints/Todos.cs(14,9)`): a result held in a variable or returned by a method of the application, a value passed as
-`object`, an anonymous type or a tuple, a status code or content type that is not a constant, `Json(value, options)`, a
-file, a redirect, an authentication result, `Ok(null)` in MVC (written as 204), a `ControllerBase` helper the controller
-overrides, and a builder the Map call does not create in the same expression. Declare those responses with
-`.Produces<T>()` / `[ProducesResponseType]`, or return a typed result. Declared metadata is always used as it is: the
-generator only describes endpoints that declare nothing.
-
-The generator runs in the compiler of each project that references the package itself, reads only the handlers of
-registered operations, executes nothing, and adds one internal class, `Tisilia.Generated.TisiliaResponseInference`, with
-what it read; the source positions in it are relative to the project. Handlers in a project that references only
-Kkdev92.Tisilia.Abstractions are not read, and the diagnostic says so.
 
 ### Custom resolvers and type info modifiers
 
@@ -1303,7 +1318,7 @@ header of [the contract guard](#the-contract-guard).
 | `module '…': artifact '…' is not installed at …` | copy the module there; for `tisilia-additional`: `dotnet tisilia codec install-additional --project <app dir>` |
 | `artifact '…' digest … does not match the contract; it differs only in line endings` | git converted the script on checkout: put a `.gitattributes` with `* -text` in its folder, delete the files there and restore them with `git checkout -- .` (for `tisilia-additional`, `codec install-additional` does both) |
 | `DateTime parameter … declared Local` | use the default mixed wire, Utc, Unspecified, or DateTimeOffset (section 6) |
-| `… declares no response types` (SV34) | the message names the return path the source generator could not read; declare that response with `.Produces<T>()` / `[ProducesResponseType]`, or return a typed result |
+| `… declares no response types`, `… declares only 404 …` (SV34) | nothing says what the operation answers when it succeeds. The message names the return path the source generator could not read; declare every response, the success too, with `.Produces<T>()` / `[ProducesResponseType]`, or return a typed result |
 | `export host exited with <code>` | the application failed to start or the export failed; the application's log is above the message. Startup work that cannot run on this machine can be left out of the run (section 3) |
 | `doctor: analysis-incomplete; … application did not produce a doctor report; startup or metadata failed` | the application did not start, and doctor withholds its exception text: run `export` with the same settings to see the application's log. Export and doctor run startup only and serve no request, so the configuration startup reads — connection strings, an identity provider's authority — can be placeholders passed as environment variables (`ConnectionStrings__Default=…`) as long as startup does not connect; startup work that does can be left out of these runs (section 3) |
 | `the application did not finish the export within 120 s` | the application does not call `AddTisilia`, or its startup takes longer: `--timeout <seconds>` |

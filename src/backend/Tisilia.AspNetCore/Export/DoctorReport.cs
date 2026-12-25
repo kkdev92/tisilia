@@ -207,7 +207,7 @@ public sealed partial class TisiliaContractExporter
 
     // without a problem details service, a minimal API answers with application/json, which ProducesValidationProblem does not declare
     private string ValidationFix(bool controllers) => controllers
-        ? "declare it with [ProducesResponseType<ValidationProblemDetails>(400)] on each action or its controller, or once for every controller: MvcOptions.Filters.Add(new ProducesResponseTypeAttribute(typeof(ValidationProblemDetails), 400))"
+        ? "declare it with [ProducesResponseType<ValidationProblemDetails>(400)] on each action or its controller, or once for every controller: MvcOptions.Filters.Add(new ProducesResponseTypeAttribute(typeof(ValidationProblemDetails), 400)). An action that declares a 400 of its own needs both on the action, because ASP.NET Core then ignores those of a wider scope"
         : "declare it with ProducesValidationProblem() on each endpoint or its group" + (services.GetService<IProblemDetailsService>() is null ? ", and call services.AddProblemDetails(), which gives the answer the media type that this declares" : "");
 
     // what binds every type a converter serializes: a factory's registration (or, once one is registered, its callback) or each type's

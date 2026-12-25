@@ -23,6 +23,8 @@ _Built for teams that need consistent value semantics across .NET and TypeScript
 >
 > The contract format, Codec ABI, portable codec DSL and conformance protocol all use version 0.1. Format versions
 > are separate from the package version and may still change incompatibly before 1.0.0.
+>
+> This README follows the `main` branch, which is ahead of `0.12.0-alpha`. See the [unreleased changes](CHANGELOG.md#unreleased).
 
 ---
 
@@ -52,7 +54,7 @@ Before reporting a problem or working on this project, read the [project guide](
 - **A Contract From the Application Itself**: `tisilia export` builds and starts the application, records the endpoints it registered for Tisilia and the serializer options each one uses, and stops it again
 - **Exact Values**: `long`, `ulong`, `decimal`, `Guid`, `DateOnly`, `TimeOnly`, `DateTime`, `DateTimeOffset` and `TimeSpan` arrive as exact TypeScript values (bigint, scaled decimal, 100 ns ticks), never through a JavaScript `number` that cannot hold them
 - **Types That Say What the Server Does**: nullability as the serializer writes it, enums by name or number (a union of the names where the server reads and writes names alone), members a request can leave out, set to null or set (`Optional<T>`), dictionaries with their key codecs, polymorphic types as tagged unions with literal discriminators, and one result type per declared response case
-- **Responses Read From the Handlers**: a handler that returns `Results.Ok(value)` or an `IActionResult` declares no response types; a source generator reads its return paths at build time, and export describes them as the typed declaration would
+- **Responses Read From the Handlers**: a handler that returns `Results.Ok(value)` or an `IActionResult` declares no response types, and `ActionResult<T>` declares only T; a source generator reads the return paths at build time, and export describes them as the typed declaration would
 - **Fail Closed**: a converter without a binding, or a response whose wire format cannot be determined exactly — anything the contract cannot describe exactly is a diagnostic with a fix, checked by 55 semantic rules (SV01–SV55)
 - **Calls That Return, Not Throw**: a call gives a declared response case or a named failure — `unexpected-response`, `codec-failure`, `transport-failure`, `timeout`, `limit-failure`, `contract-mismatch` — and never follows a redirect; a fetch adapter of your own that throws an `AdapterFailure` gets its cause back in the `transport-failure`
 - **Response Headers**: `WithTisiliaResponseHeaders` / `[TisiliaResponseHeaders]` name the headers a client may read — an `ETag`, a correlation id, `Retry-After` — on every response case or on the cases of one status; a declared response carries no other header, and credential headers cannot be named
@@ -239,15 +241,16 @@ as part of development and CI. It generates clients for ASP.NET Core APIs and re
 - **URL normalization** still excludes values that cannot reach ASP.NET Core unchanged. Optional/default, complex optional,
   catch-all and outbound-transformer routes are supported with explicit incoming values. Proxy behavior requires separate verification.
 - **Results without response metadata.** A minimal API handler that returns `IResult` (`Results.Ok(value)`) and an MVC
-  action that returns `IActionResult` are described from their return paths, which a source generator reads at build
-  time: each path as the TypedResults type it creates, or as `[ProducesResponseType]` with the static type of the value.
-  A path it cannot read — a result held in a variable or returned by the application's own method, a value passed as
-  `object`, a status code that is not a constant, a file, a redirect — is reported with its place in the source, and that
-  operation needs `.Produces<T>()` / `[ProducesResponseType]`. As with a declared type, a derived instance is written with
-  its own members, which the client ignores. MVC writes a value passed to `Ok(value)` with the value's own type, whatever
-  the action declares, so a polymorphic response written that way loses its discriminator: export refuses it wherever it
-  reads the source. Only projects that reference Kkdev92.Tisilia.AspNetCore themselves are read. `TypedResults.Json` and
-  MVC `JsonResult` work with `WithTisiliaJsonOptions<T>`; undeclared dynamic JSON options remain diagnosed.
+  action that returns `IActionResult` or `ActionResult<T>` are described from their return paths, which a source generator
+  reads at build time: each path as the TypedResults type it creates, or as `[ProducesResponseType]` with the static type
+  of the value. A path it cannot read — a result held in a variable or returned by the application's own method, a value
+  passed as `object`, a status code that is not a constant, a file, a redirect — is reported with its place in the source,
+  and that operation needs `.Produces<T>()` / `[ProducesResponseType]`. For `ActionResult<T>` the report is a warning, and
+  the contract has T with the paths that were read. As with a declared type, a derived instance is written with its own
+  members, which the client ignores. MVC writes a value passed to `Ok(value)` with the value's own type, whatever the action
+  declares, so a polymorphic response written that way loses its discriminator: export refuses it wherever it reads the
+  source. Only projects that reference Kkdev92.Tisilia.AspNetCore themselves are read. `TypedResults.Json` and MVC
+  `JsonResult` work with `WithTisiliaJsonOptions<T>`; undeclared dynamic JSON options remain diagnosed.
 - **`ReferenceHandler.Preserve`.** The contract marks where System.Text.Json writes `$id` (objects, mutable collections as
   `{"$id","$values"}`, dictionaries) and where it writes none (arrays, immutable collections, structs, JSON nodes), so data
   that looks like metadata stays data, and a value the server writes twice — a shared object or a cycle, written as

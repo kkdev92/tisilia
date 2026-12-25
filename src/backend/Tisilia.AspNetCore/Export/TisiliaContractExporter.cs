@@ -136,6 +136,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         var operations = SelectedEndpoints.Read(endpoints, descriptions, selection, bag, out var incomplete);
         var undeclaredResponse = false;
         var undeclaredValidation = false;
+        var notGenerated = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
         var count = 0;
         foreach (var (metadata, endpoint, description) in operations)
         {
@@ -145,23 +146,32 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             var jsonOptions = isMvc ? (mvcJson ?? minimalJson) : minimalJson;
             ProfileContext Profile() => ProfileFor(jsonOptions, isMvc ? "mvc" : "minimal");
             ClrTypeMapper Mapper() => mappers[Profile().Profile.Id];
+            // an IResult writes itself, from an MVC action as from a minimal API: HttpActionResult calls its ExecuteAsync, past the
+            // output formatters and the client error mapping, with the minimal API JsonOptions (aspnetcore v11.0.0)
+            var mvcWrites = isMvc && !(HandlerMethod(description) is { } action && typeof(IResult).IsAssignableFrom(UnwrapAwaitable(action.ReturnType)));
             var responseDeclaration = endpoint.Metadata.GetMetadata<TisiliaJsonOptionsMetadata>();
             if (isMvc && responseDeclaration is not null && services.GetService<Microsoft.AspNetCore.Mvc.Infrastructure.IActionResultExecutor<JsonResult>>()?.GetType().FullName != "Microsoft.AspNetCore.Mvc.Infrastructure.SystemTextJsonResultExecutor")
             {
                 bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath, "declared MVC JsonResult options require the standard System.Text.Json result executor", [opId]);
                 continue;
             }
-            ProfileContext ResponseProfile(int status) => responseDeclaration is null || status != responseDeclaration.StatusCode ? Profile() : ProfileFor(responseDeclaration.Options, "endpoint." + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(opId)))[..24]);
+            ProfileContext ResponseProfile(int status) => responseDeclaration is null || status != responseDeclaration.StatusCode ? (mvcWrites == isMvc ? Profile() : EventProfile()) : ProfileFor(responseDeclaration.Options, "endpoint." + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(opId)))[..24]);
             ClrTypeMapper ResponseMapper(int status) => mappers[ResponseProfile(status).Profile.Id];
             // ServerSentEventsResult<T> serializes event data with the minimal API JsonOptions from DI, also when an MVC action
             // returns it, and whatever an endpoint declares for TypedResults.Json (aspnetcore v11.0.0)
             ProfileContext EventProfile() => ProfileFor(minimalJson, "minimal");
             ClrTypeMapper EventMapper() => mappers[EventProfile().Profile.Id];
             var conflicts = builder.ProfileConflicts.Count;
-            var reader = new OperationReader(description, metadata, isMvc, Profile, Mapper, ResponseProfile, ResponseMapper, EventProfile, EventMapper, opts.DateTimes, endpoint, services.GetRequiredService<ParameterPolicyFactory>(), services.GetService<Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider>(), opts.CustomBinding, builder, bag, opId, opPath, problemDetails, mapClientErrors, nullAsNoContent, documentation, services, xml);
+            var reader = new OperationReader(description, metadata, isMvc, mvcWrites, Profile, Mapper, ResponseProfile, ResponseMapper, EventProfile, EventMapper, opts.DateTimes, endpoint, services.GetRequiredService<ParameterPolicyFactory>(), services.GetService<Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider>(), opts.CustomBinding, builder, bag, opId, opPath, problemDetails, mapClientErrors, nullAsNoContent, documentation, services, xml);
             var operation = reader.Read();
             undeclaredResponse |= reader.UndeclaredResponse;
-            undeclaredValidation |= diagnose && operation is not null && ValidationAnswer.IsUndeclared(operation, description, endpoint, HandlerMethod(description), services);
+            undeclaredValidation |= diagnose && operation is not null && ValidationAnswer.IsUndeclared(reader.ProblemMedia, description, endpoint, HandlerMethod(description), services);
+            if (operation is not null && reader.NotGenerated is { } unread)
+            {
+                if (!notGenerated.TryGetValue(unread, out var unreadOperations)) { notGenerated.Add(unread, unreadOperations = []); }
+                unreadOperations.Add(opId);
+            }
+
             foreach (var conflict in builder.ProfileConflicts.Skip(conflicts))
             {
                 var id = conflict.Id.StartsWith("type:", StringComparison.Ordinal) || conflict.Id.StartsWith("wire:", StringComparison.Ordinal) ? conflict.Id[5..] : conflict.Id;
@@ -174,6 +184,12 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 builder.AddOperation(operation);
                 count++;
             }
+        }
+
+        foreach (var (assembly, unreadOperations) in notGenerated)
+        {
+            bag.Warning(TisiliaCodes.PipelineOrResultClosure, "SV34", "/operations", $"{assembly} has actions that return ActionResult<T> and declare no success, and Tisilia's source generator did not run for it: a response they write besides the T with 200, such as NotFound(), is in the contract only when it is declared, and the client reports any other as unexpected-response", unreadOperations,
+                $"reference Kkdev92.Tisilia.AspNetCore in the project of {assembly} itself, which has the generator read the responses from the source, or declare every response of these actions, the success too, with [ProducesResponseType]");
         }
 
         if (count == 0 && !bag.HasErrors)
@@ -266,7 +282,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
     /// Reads one operation from its endpoint: the parameters and the request body, the response cases, then the pipeline and the
     /// documentation. <see cref="Read"/> runs the steps in the order their diagnostics are reported in.
     /// </summary>
-    private sealed class OperationReader(ApiDescription description, TisiliaOperationAttribute metadata, bool isMvc, Func<ProfileContext> profile, Func<ClrTypeMapper> mapper, Func<int, ProfileContext> responseProfile, Func<int, ClrTypeMapper> responseMapper, Func<ProfileContext> eventProfile, Func<ClrTypeMapper> eventMapper, Bindings.DateTimeBindingCollection dateTimes, RouteEndpoint endpoint, ParameterPolicyFactory policyFactory, Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider? modelMetadata, Bindings.CustomBindingCollection customBinding, ContractBuilder builder, DiagnosticBag bag, string opId, string opPath, bool problemDetails, bool mapClientErrors, bool nullAsNoContent, ApiDocumentation documentation, IServiceProvider services, XmlTypeMapper xml)
+    private sealed class OperationReader(ApiDescription description, TisiliaOperationAttribute metadata, bool isMvc, bool mvcWrites, Func<ProfileContext> profile, Func<ClrTypeMapper> mapper, Func<int, ProfileContext> responseProfile, Func<int, ClrTypeMapper> responseMapper, Func<ProfileContext> eventProfile, Func<ClrTypeMapper> eventMapper, Bindings.DateTimeBindingCollection dateTimes, RouteEndpoint endpoint, ParameterPolicyFactory policyFactory, Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider? modelMetadata, Bindings.CustomBindingCollection customBinding, ContractBuilder builder, DiagnosticBag bag, string opId, string opPath, bool problemDetails, bool mapClientErrors, bool nullAsNoContent, ApiDocumentation documentation, IServiceProvider services, XmlTypeMapper xml)
     {
         private readonly List<Parameter> _parameters = [];
         private readonly List<FormField> _formFields = [];
@@ -276,11 +292,17 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         private readonly List<Response> _responses = [];
         // what the documentation is read from, once the operation is known to be exported
         private readonly List<(string Id, ApiParameterDescription Description, Type ValueType)> _documentedParameters = [];
-        private readonly List<(string Id, int Status, string? Description, bool ReturnedValue)> _documentedResponses = [];
+        private readonly List<(int Case, string? Description, bool ReturnedValue)> _documentedResponses = [];
         private System.Reflection.ParameterInfo? _bodyParameter;
 
         /// <summary>One of the errors is a response that the endpoint's metadata does not describe.</summary>
         public bool UndeclaredResponse { get; private set; }
+
+        /// <summary>The media types of the 400 cases that read problem details with their errors.</summary>
+        public HashSet<string> ProblemMedia { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The assembly of an ActionResult&lt;T&gt; action whose other responses are unknown, because no source generator ran for it.</summary>
+        public string? NotGenerated { get; private set; }
 
         /// <summary>The operation, or null once a diagnostic says why it is not exported.</summary>
         public Operation? Read()
@@ -294,17 +316,17 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             var apiController = isMvc && description.ActionDescriptor is ControllerActionDescriptor action && SelectedEndpoints.IsApiController(action);
             ReadParameters(apiController);
 
-            var responseTypes = ResponseMetadata(description, bag, opPath, opId);
             var endpointMetadata = description.ActionDescriptor.EndpointMetadata;
             var handler = HandlerMethod(description);
             ReadBindAsyncAndPipelineReads();
-            if (ResolveResponseTypes(responseTypes, endpointMetadata, handler) is not { } resolved)
+            if (ResolveResponseTypes(method, apiController, endpointMetadata, handler) is not { } resolved)
             {
                 return null;
             }
 
             ReadFormBody();
-            ReadResponses(method, apiController, endpointMetadata, resolved);
+            ReadResponses(method, endpointMetadata, resolved);
+            NameCases();
             ApplyResponseHeaders();
 
             var authorize = endpointMetadata.OfType<IAuthorizeData>().Any();
@@ -827,9 +849,10 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         /// The response types to describe (declared, read from the handler's source, or the value the handler returns) with what the
         /// handler returns, or null once a diagnostic says why they cannot be described.
         /// </summary>
-        private ResolvedResponses? ResolveResponseTypes(List<ApiResponseType> responseTypes, IList<object> endpointMetadata, System.Reflection.MethodInfo? handler)
+        private ResolvedResponses? ResolveResponseTypes(HttpMethodKind method, bool apiController, IList<object> endpointMetadata, System.Reflection.MethodInfo? handler)
         {
             var handlerResult = handler is null ? null : UnwrapAwaitable(handler.ReturnType);
+            var responseTypes = DescribedResponses(description);
             var jsonDeclaration = endpoint.Metadata.GetMetadata<TisiliaJsonOptionsMetadata>();
             if (jsonDeclaration is not null)
             {
@@ -850,31 +873,49 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                         return null;
                     }
                     responseTypes.RemoveAll(r => r.StatusCode == jsonDeclaration.StatusCode);
-                    var declared = new ApiResponseType { StatusCode = jsonDeclaration.StatusCode, Type = jsonDeclaration.ValueType };
-                    declared.ApiResponseFormats.Add(new ApiResponseFormat { MediaType = jsonDeclaration.ContentType });
-                    responseTypes.Add(declared);
+                    responseTypes.Add(ResponseOf(jsonDeclaration.StatusCode, jsonDeclaration.ValueType, [jsonDeclaration.ContentType]));
                 }
             }
-            var declaresResponses = endpointMetadata.OfType<IProducesResponseTypeMetadata>().Any() || endpointMetadata.OfType<IApiResponseMetadataProvider>().Any();
-            // EndpointMetadataApiDescriptionProvider treats an IResult return type without response metadata as void and still lists a
-            // 200 response (aspnetcore v11.0.0): the result decides at run time what it writes, so that 200 describes nothing
-            var inferred = false;
-            if (responseTypes.Count == 0 || (!isMvc && handlerResult is not null && typeof(IResult).IsAssignableFrom(handlerResult) && !declaresResponses))
+
+            var declarations = ResponseDeclarations(description).ToList();
+            foreach (var type in declarations.Where(d => d.IsDefault && d.Type is not null && d.Type != typeof(void)).Select(d => d.Type!).Distinct())
             {
-                // the responses Tisilia's source generator read from the handler's return paths, which are what the typed declaration
-                // would have said; a path it could not read leaves the operation undescribed
-                var inference = handlerResult == typeof(IResult) || handlerResult == typeof(IActionResult) || handlerResult == typeof(ActionResult)
-                    ? ResponseInference.Read(opId, handler, description, services)
-                    : null;
-                if (inference?.Responses is not { } read)
+                bag.Warning(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' declares {FriendlyName(type)} as the default response ([ProducesDefaultResponseType]), which names no status code: the contract describes a response by its status code, so this one is not in it", [opId],
+                    $"declare each status code that is answered with it: [ProducesResponseType<{FriendlyName(type)}>(status)]");
+            }
+
+            responseTypes = [.. responseTypes.Select(r => AsWritten(r, apiController))];
+            // the value a handler returns (T, Task<T>, ActionResult<T>) and whether its nullable annotation lets it be null
+            var returnedValue = handlerResult is null ? null : ReturnedValueType(handlerResult);
+            var returnedValueMayBeNull = returnedValue is not null && ReturnValueMayBeNull(handler!);
+            var actionResultOfT = handlerResult is { IsGenericType: true } && handlerResult.GetGenericTypeDefinition() == typeof(ActionResult<>);
+            var inferred = false;
+            var withoutBody = new HashSet<int>();
+            if (handlerResult == typeof(IResult) || handlerResult == typeof(IActionResult) || handlerResult == typeof(ActionResult) || actionResultOfT)
+            {
+                // a T of object says as little as IActionResult
+                var value = actionResultOfT && returnedValue != typeof(object) ? returnedValue : null;
+                // EndpointMetadataApiDescriptionProvider treats an IResult return type without response metadata as void and still lists a
+                // 200 response (aspnetcore v11.0.0): the result decides at run time what it writes, so that 200 describes nothing
+                var declared = responseTypes.Where(r => r.StatusCode == jsonDeclaration?.StatusCode || declarations.Any(d => !d.IsDefault && d.Status == r.StatusCode)).ToList();
+                if (ReadFromSource(declared, value, method, apiController, handler!, handlerResult!) is not { } read)
                 {
-                    Undeclared(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' declares no response types{(handlerResult is null ? "" : $" (it returns {FriendlyName(handlerResult)})")}; IActionResult/IResult without produces metadata cannot be exported{(inference?.Failure is { } why ? $", and Tisilia could not read them from the source: {why}" : "")}",
-                        "return TypedResults (Ok<T>, Created<T>, Results<…>) or ActionResult<T>, or add [ProducesResponseType]/Produces<T>() metadata; Tisilia reads the responses itself from handlers whose every path returns a Results, TypedResults or ControllerBase helper");
                     return null;
                 }
 
-                responseTypes = read;
-                inferred = true;
+                (responseTypes, inferred, withoutBody) = read;
+            }
+            else if (responseTypes.Count == 0 || (!isMvc && typeof(IResult).IsAssignableFrom(handlerResult) && declarations.Count == 0)
+                || (jsonDeclaration is null && CanSucceed(handlerResult) && responseTypes.All(r => r.StatusCode >= 400)))
+            {
+                RefuseUndeclared(!isMvc && declarations.Count == 0 ? [] : responseTypes, handlerResult, null);
+                return null;
+            }
+            else if (handlerResult == typeof(void) && responseTypes.All(r => r.StatusCode >= 400))
+            {
+                // ApiExplorer lists the empty 200 of a handler that returns nothing only when no response is declared at all: a failure
+                // declared for a group or a controller dropped the success
+                responseTypes.Insert(0, ResponseOf(200, null, []));
             }
 
             // TypedResults.Json and MVC's JsonResult serialize with the JsonSerializerOptions handed to them at run time, which metadata cannot
@@ -888,9 +929,10 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
             // a handler that receives HttpContext/HttpResponse and returns nothing can write any body itself: the contract declares what the
             // metadata says (no body), which only holds if the handler writes nothing
-            if (!isMvc && handlerResult == typeof(void) && responseTypes.All(r => r.Type is null || r.Type == typeof(void)) && handler!.GetParameters().Any(p => p.ParameterType == typeof(HttpContext) || p.ParameterType == typeof(HttpResponse)))
+            var successes = responseTypes.Where(IsSuccess).ToList();
+            if (!isMvc && handlerResult == typeof(void) && !successes.Any(HasBody) && handler!.GetParameters().Any(p => p.ParameterType == typeof(HttpContext) || p.ParameterType == typeof(HttpResponse)))
             {
-                bag.Warning(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' returns no result but receives {(handler.GetParameters().Any(p => p.ParameterType == typeof(HttpResponse)) ? "HttpResponse" : "HttpContext")}: a body it writes itself is not described; the contract declares {string.Join(", ", responseTypes.Select(r => r.StatusCode == 0 ? 200 : r.StatusCode))} without a body", [opId],
+                bag.Warning(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' returns no result but receives {(handler.GetParameters().Any(p => p.ParameterType == typeof(HttpResponse)) ? "HttpResponse" : "HttpContext")}: a body it writes itself is not described; the contract declares {string.Join(", ", (successes.Count > 0 ? successes : responseTypes).Select(r => r.StatusCode == 0 ? 200 : r.StatusCode))} without a body", [opId],
                     "return a typed result (TypedResults.Ok<T>, Results<…>) instead of writing to the response");
             }
 
@@ -902,26 +944,129 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     "declare them with .Produces(status) / .ProducesProblem(status) or [ProducesResponseType]");
             }
 
-            // the value a handler returns (T, Task<T>, ActionResult<T>) and whether its nullable annotation lets it be null
-            var returnedValue = handlerResult is null ? null : ReturnedValueType(handlerResult);
-            var returnedValueMayBeNull = returnedValue is not null && ReturnValueMayBeNull(handler!);
-
             // MVC's ApiExplorer lists the 200 of an action's return type only when no status is declared at all (ApiResponseTypeProvider,
             // aspnetcore v11.0.0): declaring only an error ([ProducesResponseType<ValidationProblemDetails>(400)]) dropped the 200 the action
-            // still writes. It is restored unless a success status is declared, with the media type ApiExplorer would have given it. (Minimal
+            // still writes. It is restored unless a success status is declared, with the media types ApiExplorer would have given it. (Minimal
             // APIs keep it: RequestDelegateFactory adds 200 metadata for a value-returning handler.)
-            if (returnedValue is not null && !responseTypes.Any(r => r.StatusCode is 0 or (>= 200 and < 300)))
+            if (returnedValue is not null && !actionResultOfT && !responseTypes.Any(IsSuccess))
             {
-                var implicitOk = new ApiResponseType { StatusCode = 200, Type = returnedValue };
-                if (!(isMvc && returnedValue == typeof(string)))
-                {
-                    implicitOk.ApiResponseFormats.Add(new ApiResponseFormat { MediaType = returnedValue == typeof(string) ? "text/plain" : "application/json" });
-                }
-
-                responseTypes.Insert(0, implicitOk);
+                responseTypes.Insert(0, ReturnedResponse(returnedValue));
             }
 
-            return new ResolvedResponses(responseTypes, handler, handlerResult, jsonDeclaration, inferred, returnedValue, returnedValueMayBeNull);
+            OneCaseEach(responseTypes, mvcWrites, method == HttpMethodKind.HEAD, bag, opPath, opId);
+            return new ResolvedResponses(responseTypes, handler, handlerResult, jsonDeclaration, inferred, withoutBody, returnedValue, returnedValueMayBeNull);
+        }
+
+        /// <summary>
+        /// The responses of a handler whose result type does not name them all: IResult and IActionResult name none, and
+        /// ActionResult&lt;T&gt; only its value. Declarations with a success are the whole answer, and a response that only the source
+        /// shows is reported. Without one they are the failures that a group or a controller shares, and the return paths that Tisilia's
+        /// source generator read say the rest. Null once a diagnostic says why they are not known. <paramref name="value"/> is the T of
+        /// an ActionResult&lt;T&gt; action.
+        /// </summary>
+        private (List<ApiResponseType> Types, bool Inferred, HashSet<int> WithoutBody)? ReadFromSource(List<ApiResponseType> declared, Type? value, HttpMethodKind method, bool apiController, System.Reflection.MethodInfo handler, Type handlerResult)
+        {
+            var outcome = ResponseInference.Read(opId, handler, description, services);
+            var source = DistinctResponses((outcome.Responses ?? []).Select(r => AsWritten(r, apiController))).OrderBy(r => r.StatusCode).ToList();
+            bool NoBody(int status) => method == HttpMethodKind.HEAD || HttpRules.IsBodylessStatus(status);
+            // a declaration of the status code describes the body the source writes in the same representation, by whatever type
+            bool Describes(ApiResponseType declaration, ApiResponseType written) => declaration.StatusCode == written.StatusCode
+                && (NoBody(written.StatusCode) || !(IsFrameworkProblem(declaration.Type) && IsFrameworkProblem(written.Type) && declaration.Type != written.Type) && !ToldApart(declaration, written, mvcWrites));
+            // paths that write one status code with bodies the client cannot tell apart leave it unread
+            var ambiguous = new List<(ApiResponseType First, ApiResponseType Second)>();
+            List<ApiResponseType> ToldApartOnly(IEnumerable<ApiResponseType> responses) => [.. responses.GroupBy(r => r.StatusCode).Where(g =>
+            {
+                if (NoBody(g.Key) || Ambiguous([.. g], mvcWrites) is not { } pair) { return true; }
+                ambiguous.Add(pair);
+                return false;
+            }).SelectMany(g => g)];
+
+            if (declared.Any(IsSuccess))
+            {
+                // a status code declared without a type says nothing about the body, and the source does
+                var types = new List<ApiResponseType>();
+                foreach (var declaration in declared)
+                {
+                    var shown = IsSuccess(declaration) && !HasBody(declaration) && !NoBody(declaration.StatusCode) && DeclaredVoidContentTypes(description.ActionDescriptor.EndpointMetadata, declaration.StatusCode).Count == 0
+                        ? ToldApartOnly(source.Where(r => r.StatusCode == declaration.StatusCode)) : [];
+                    shown.ForEach(r => r.Description ??= declaration.Description);
+                    types.AddRange(shown.Count > 0 ? shown : [declaration]);
+                }
+
+                // an application that answers an empty failure itself (UseStatusCodePages) writes the problem details it declares
+                var missing = source.Where(r => !types.Any(t => Describes(t, r)
+                    || (problemDetails && !HasBody(r) && t.StatusCode == r.StatusCode && typeof(ProblemDetails).IsAssignableFrom(t.Type)))).ToList();
+                if (missing.Count > 0)
+                {
+                    bag.Warning(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' also writes {string.Join(", ", missing.Select(r => $"{r.StatusCode} ({BodyName(r)})"))}, which it does not declare: a declared success makes the declarations the whole answer, so the client reports {(missing.Count == 1 ? "it" : "them")} as unexpected-response", [opId],
+                        "declare every response, with .Produces(status) / .ProducesProblem(status) or [ProducesResponseType], or declare no success, and Tisilia reads the responses from the source");
+                }
+
+                return (types, types.Any(source.Contains), [.. source.Where(r => !HasBody(r)).Select(r => r.StatusCode)]);
+            }
+
+            var added = ToldApartOnly(source.Where(r => !declared.Any(d => Describes(d, r))));
+            var unread = outcome.Failure ?? (ambiguous.Count == 0 ? null
+                : $"status {ambiguous[0].First.StatusCode} is written with {BodyName(ambiguous[0].First)} on one path and {BodyName(ambiguous[0].Second)} on another");
+            if (value is null && unread is not null)
+            {
+                if (declared.Any(r => r.StatusCode < 400))
+                {
+                    return (declared, false, []);
+                }
+
+                RefuseUndeclared(declared, handlerResult, unread);
+                return null;
+            }
+
+            var all = declared.Concat(added).ToList();
+            if (value is not null && (unread is not null ? !all.Any(r => r.StatusCode == 200) : !all.Any(IsSuccess)))
+            {
+                all.Add(ReturnedResponse(value));
+            }
+
+            if (outcome.NotGenerated is not null)
+            {
+                // every action of the assembly has the same cause: one diagnostic for all of them
+                NotGenerated = outcome.NotGenerated;
+            }
+            else if (unread is not null)
+            {
+                bag.Warning(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' returns {FriendlyName(handlerResult)}, and Tisilia could not read every response it writes from the source: {unread}; the contract has {string.Join(", ", all.Select(r => r.StatusCode).Distinct().Order())}, and the client reports any other as unexpected-response", [opId],
+                    "declare every response, the success too, with [ProducesResponseType]; Tisilia reads the responses itself from actions whose every path returns the value or a ControllerBase helper");
+            }
+
+            return ([.. all.OrderBy(r => r.StatusCode)], added.Count > 0, [.. added.Where(r => !HasBody(r)).Select(r => r.StatusCode)]);
+        }
+
+        /// <summary>
+        /// Under [ApiController] ClientErrorResultFilter turns every status code result of 400 and above (NotFound(), StatusCode(500))
+        /// into a ProblemDetails (ProblemDetailsClientErrorFactory, aspnetcore v11.0.0); ApiExplorer types a bare
+        /// [ProducesResponseType(404)] that way already, but not an explicit typeof(void) or a 5xx status.
+        /// </summary>
+        private ApiResponseType AsWritten(ApiResponseType response, bool apiController) =>
+            mvcWrites && apiController && mapClientErrors && response.StatusCode >= 400 && !HasBody(response) && !HttpRules.IsBodylessStatus(response.StatusCode)
+                ? ResponseOf(response.StatusCode, typeof(ProblemDetails), [], response.Description) : response;
+
+        /// <summary>The 200 of the value a handler returns, in the media types ApiExplorer gives it.</summary>
+        private ApiResponseType ReturnedResponse(Type value) => description.ActionDescriptor is ControllerActionDescriptor action
+            ? ResponseInference.Formatted(200, value, action, services)
+            : ResponseOf(200, value, [value == typeof(string) ? "text/plain" : "application/json"]);
+
+        /// <summary>The handler's result type leaves a success open that nothing describes: the endpoint declares no response, or failures only.</summary>
+        private void RefuseUndeclared(IReadOnlyList<ApiResponseType> declared, Type? handlerResult, string? unread)
+        {
+            var returns = handlerResult is null ? "" : $" (it returns {FriendlyName(handlerResult)})";
+            var why = unread is null ? "" : $", and Tisilia could not read them from the source: {unread}";
+            if (declared.Count == 0)
+            {
+                Undeclared(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' declares no response types{returns}; IActionResult/IResult without produces metadata cannot be exported{why}",
+                    "return TypedResults (Ok<T>, Created<T>, Results<…>) or ActionResult<T>, or add [ProducesResponseType]/Produces<T>() metadata; Tisilia reads the responses itself from handlers whose every path returns a Results, TypedResults or ControllerBase helper");
+                return;
+            }
+
+            Undeclared(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", $"operation '{opId}' declares only {string.Join(", ", declared.Select(r => r.StatusCode).Distinct().Order())}{returns}: the contract would have none of the responses it succeeds with{why}",
+                "declare the success too, with .Produces<T>(status) or [ProducesResponseType<T>(status)], or return TypedResults (Ok<T>, Created<T>, Results<…>) or ActionResult<T>; Tisilia reads the responses itself from handlers whose every path returns a Results, TypedResults or ControllerBase helper");
         }
 
         /// <summary>The form fields the parameters gave, as the request body.</summary>
@@ -967,9 +1112,9 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         }
 
         /// <summary>The response cases: one or more for each response type, by the body the server writes for it.</summary>
-        private void ReadResponses(HttpMethodKind method, bool apiController, IList<object> endpointMetadata, ResolvedResponses resolved)
+        private void ReadResponses(HttpMethodKind method, IList<object> endpointMetadata, ResolvedResponses resolved)
         {
-            var (responseTypes, handler, handlerResult, jsonDeclaration, inferred, returnedValue, returnedValueMayBeNull) = resolved;
+            var (responseTypes, handler, handlerResult, jsonDeclaration, inferred, withoutBody, returnedValue, returnedValueMayBeNull) = resolved;
             IReadOnlyList<ResponseInference.HelperWrite>? helperWrites = null;
             var rIndex = 0;
             foreach (var r in responseTypes)
@@ -978,18 +1123,10 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 var status = r.StatusCode == 0 ? 200 : r.StatusCode;
                 var caseId = opId + "." + CaseSuffix(status);
                 var bodyType = r.Type;
-                if (isMvc && apiController && mapClientErrors && status >= 400 && (bodyType is null || bodyType == typeof(void)) && !HttpRules.IsBodylessStatus(status))
-                {
-                    // under [ApiController] ClientErrorResultFilter turns every status code result of 400 and above (NotFound(), StatusCode(500))
-                    // into a ProblemDetails (ProblemDetailsClientErrorFactory, aspnetcore v11.0.0); ApiExplorer types a bare
-                    // [ProducesResponseType(404)] that way already, but not an explicit typeof(void) or a 5xx status
-                    bodyType = typeof(ProblemDetails);
-                }
-
-                var isVoid = bodyType is null || bodyType == typeof(void);
-                // an inferred response without a body was read from a helper that writes none (Ok(), NoContent(), StatusCode(202))
-                if (isVoid && !inferred && status is >= 200 and < 300 && !HttpRules.IsBodylessStatus(status) && method != HttpMethodKind.HEAD
-                    && (handlerResult == typeof(IResult) || handlerResult == typeof(IActionResult)))
+                var isVoid = !HasBody(r);
+                // the source shows a response without a body where a helper writes none (Ok(), NoContent(), StatusCode(202))
+                if (isVoid && !withoutBody.Contains(status) && status is >= 200 and < 300 && !HttpRules.IsBodylessStatus(status) && method != HttpMethodKind.HEAD
+                    && (handlerResult == typeof(IResult) || handlerResult == typeof(IActionResult) || handlerResult == typeof(ActionResult)))
                 {
                     Undeclared(TisiliaCodes.PipelineOrResultClosure, "SV34", rPath, $"operation '{opId}': status {status} has no body type on an opaque result; a bare Produces(status) cannot establish an empty or file body",
                         "declare the actual body using Produces<T> / ProducesResponseType; a finite file uses FileContentResult/FileStreamResult plus concrete media; known bodyless results may use TypedResults.NoContent");
@@ -1041,7 +1178,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                         Hydration = Hydration.ServerOnly,
                         ExposedHeaders = [],
                     });
-                    _documentedResponses.Add((caseId, status, r.Description, false));
+                    _documentedResponses.Add((_responses.Count - 1, r.Description, false));
                     continue;
                 }
 
@@ -1067,7 +1204,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                             Hydration = Hydration.ServerOnly,
                             ExposedHeaders = status == 206 ? ["content-disposition", "content-range"] : ["content-disposition"]
                         });
-                        _documentedResponses.Add((binaryId, status, r.Description, false));
+                        _documentedResponses.Add((_responses.Count - 1, r.Description, false));
                     }
                     continue;
                 }
@@ -1100,14 +1237,14 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                         Hydration = Hydration.BrowserSafe,
                         ExposedHeaders = [],
                     });
-                    _documentedResponses.Add((caseId, status, r.Description, false));
+                    _documentedResponses.Add((_responses.Count - 1, r.Description, false));
                     continue;
                 }
 
                 var jsonFormats = parsedFormats.Where(m => HttpRules.JsonMediaEssences.Contains(m.Essence)).ToList();
                 // MVC's StringOutputFormatter writes text/plain only: text/xml goes to the XML formatter, which writes a string as <string>…</string>
-                var textFormats = parsedFormats.Where(m => m.Type == "text" && !HttpRules.JsonMediaEssences.Contains(m.Essence) && !(isMvc && HttpRules.IsXmlMediaType(m.Essence))).ToList();
-                if (bodyType == typeof(string) && ((isMvc && (formats.Count == 0 || textFormats.Count > 0)) || (!isMvc && textFormats.Count > 0 && jsonFormats.Count == 0)))
+                var textFormats = parsedFormats.Where(m => m.Type == "text" && !HttpRules.JsonMediaEssences.Contains(m.Essence) && !(mvcWrites && HttpRules.IsXmlMediaType(m.Essence))).ToList();
+                if (bodyType == typeof(string) && ((mvcWrites && (formats.Count == 0 || textFormats.Count > 0)) || (!mvcWrites && textFormats.Count > 0 && jsonFormats.Count == 0)))
                 {
                     // MVC StringOutputFormatter: string return types are text/plain (observed); a Minimal API handler returning
                     // string is written directly as text/plain too (learn.microsoft.com "Responses in Minimal API apps": string → text/plain),
@@ -1122,22 +1259,22 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                         Hydration = Hydration.ServerOnly,
                         ExposedHeaders = [],
                     });
-                    _documentedResponses.Add((caseId, status, r.Description, status == 200 && returnedValue == typeof(string)));
+                    _documentedResponses.Add((_responses.Count - 1, r.Description, status == 200 && returnedValue == typeof(string)));
                     continue;
                 }
 
                 // MVC writes every ProblemDetails value as application/problem+json, whatever the Accept header or the declared formats say
                 // (ObjectResultExecutor.InferContentTypes puts application/problem+json and application/problem+xml first, aspnetcore v11.0.0)
-                var mvcProblem = isMvc && jsonDeclaration?.StatusCode != status && typeof(ProblemDetails).IsAssignableFrom(bodyType);
+                var mvcProblem = mvcWrites && jsonDeclaration?.StatusCode != status && typeof(ProblemDetails).IsAssignableFrom(bodyType);
                 // a null return value: minimal APIs write the JSON null (RequestDelegateFactory → WriteAsJsonAsync), MVC writes 204 while
                 // HttpNoContentOutputFormatter (TreatNullValueAsNoContent) comes before the JSON formatter, else the JSON null (aspnetcore v11.0.0)
                 var returnsValue = status == 200 && returnedValue is not null && (Nullable.GetUnderlyingType(returnedValue) ?? returnedValue) == (Nullable.GetUnderlyingType(bodyType!) ?? bodyType);
-                var nullIsNoContent = isMvc && jsonDeclaration?.StatusCode != status && nullAsNoContent && !responseTypes.Any(x => x.StatusCode == 204) && (returnsValue ? returnedValueMayBeNull : status == 200 && !bodyType!.IsValueType);
+                var nullIsNoContent = mvcWrites && jsonDeclaration?.StatusCode != status && nullAsNoContent && !responseTypes.Any(x => x.StatusCode == 204) && (returnsValue ? returnedValueMayBeNull : status == 200 && !bodyType!.IsValueType);
                 // An MVC output formatter writes the body in a declared media type that is not JSON (XmlSerializerOutputFormatter, a custom
                 // formatter), and a minimal API string goes out as the declared media type it was given (TypedResults.Content): the client
                 // receives the bytes, whose shape the contract does not describe. A minimal API writes any other body as JSON, whatever the
                 // metadata declares.
-                if (formats.Count > 0 && jsonFormats.Count == 0 && !mvcProblem && (isMvc || bodyType == typeof(string))
+                if (formats.Count > 0 && jsonFormats.Count == 0 && !mvcProblem && (mvcWrites || bodyType == typeof(string))
                     && parsedFormats.Count == formats.Count && parsedFormats.All(m => !m.Type.Contains('*') && !m.Subtype.Contains('*') && m.Essence != "text/event-stream"))
                 {
                     // MVC's XmlSerializerOutputFormatter writes the body with XmlSerializer: the contract describes such a case with XmlSerializer's
@@ -1148,7 +1285,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     foreach (var format in parsedFormats.DistinctBy(m => m.Essence))
                     {
                         XmlBody? xmlBody = null;
-                        var reason = isMvc ? XmlOutput(r, format.Essence, bodyType!, xml, out xmlBody) : null;
+                        var reason = mvcWrites ? XmlOutput(r, format.Essence, bodyType!, xml, out xmlBody) : null;
                         if (xmlBody is not null)
                         {
                             xmlCases.Add((format, xmlBody));
@@ -1174,7 +1311,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                             Hydration = Hydration.ServerOnly,
                             ExposedHeaders = [],
                         });
-                        _documentedResponses.Add((xmlId, status, r.Description, returnsValue));
+                        _documentedResponses.Add((_responses.Count - 1, r.Description, returnsValue));
                     }
 
                     if (xmlCases.Count > 0 && nullIsNoContent)
@@ -1210,7 +1347,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                             Hydration = Hydration.ServerOnly,
                             ExposedHeaders = [],
                         });
-                        _documentedResponses.Add((opaqueId, status, r.Description, false));
+                        _documentedResponses.Add((_responses.Count - 1, r.Description, false));
                     }
                     continue;
                 }
@@ -1228,7 +1365,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 // action declares (ObjectResult has no DeclaredType: ObjectResultExecutor, aspnetcore v11.0.0): a derived value of a polymorphic
                 // type goes out without the discriminator its union requires, where returning the value itself from ActionResult<T> keeps it.
                 // The source shows which statuses such helpers write.
-                if (isMvc && PolymorphicJson(responseProfile(status).Options, bodyType!)
+                if (mvcWrites && PolymorphicJson(responseProfile(status).Options, bodyType!)
                     && (helperWrites ??= ResponseInference.HelperWrites(opId, handler) ?? []).FirstOrDefault(w => w.Status is null || w.Status == status) is { } write)
                 {
                     bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", rPath, $"operation '{opId}': status {status} is written by {write.Helper}(value), which MVC writes with the value's own type, so a value of a type derived from {FriendlyName(bodyType!)} has no discriminator", [opId],
@@ -1250,11 +1387,11 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 // RequestDelegateFactory writes like any other value although its metadata names application/problem+json
                 // (ProducesResponseTypeMetadata.CreateUnvalidated). Both observed on ASP.NET Core 11. For every other body only the declared
                 // formats are trusted.
-                var minimalProblem = !isMvc && typeof(ProblemDetails).IsAssignableFrom(bodyType);
+                var minimalProblem = !mvcWrites && typeof(ProblemDetails).IsAssignableFrom(bodyType);
                 var media = mvcProblem || (minimalProblem && !returnsValue) ? "application/problem+json"
                     : minimalProblem ? "application/json"
                     : jsonFormats.FirstOrDefault()?.Essence ?? "application/json";
-                var adapterKind = isMvc ? ResultAdapterKind.MvcObject : (inferred || description.ActionDescriptor.EndpointMetadata.OfType<IProducesResponseTypeMetadata>().Any() ? ResultAdapterKind.MinimalResult : ResultAdapterKind.MinimalJson);
+                var adapterKind = mvcWrites ? ResultAdapterKind.MvcObject : (inferred || description.ActionDescriptor.EndpointMetadata.OfType<IProducesResponseTypeMetadata>().Any() ? ResultAdapterKind.MinimalResult : ResultAdapterKind.MinimalJson);
                 _responses.Add(new Response
                 {
                     Id = caseId,
@@ -1264,7 +1401,11 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     Hydration = status < 400 ? Hydration.BrowserSafe : Hydration.ServerOnly,
                     ExposedHeaders = [],
                 });
-                _documentedResponses.Add((caseId, status, r.Description, returnsValue));
+                _documentedResponses.Add((_responses.Count - 1, r.Description, returnsValue));
+                if (status == 400 && (typeof(ProblemDetails).IsAssignableFrom(bodyType) || JsonMember(responseProfile(status).Options, bodyType!, "errors")))
+                {
+                    ProblemMedia.Add(media);
+                }
 
                 // MVC HttpNoContentOutputFormatter: a null result becomes 204 (observed) — a returned value only when its annotation
                 // lets it be null, an untyped one (IActionResult with [ProducesResponseType(typeof(T), 200)]) whenever it is a reference
@@ -1281,6 +1422,42 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     });
                 }
             }
+        }
+
+        /// <summary>
+        /// A case is named after its status code. Where a status code has more than one (Item or nothing, the application's own 400 beside
+        /// the validation problem), the JSON value keeps that name, else the first by the order below, and the others say what they carry.
+        /// </summary>
+        private void NameCases()
+        {
+            foreach (var cases in _responses.Select((response, index) => (response, index)).GroupBy(c => c.response.Id, StringComparer.Ordinal).Where(g => g.Count() > 1).ToList())
+            {
+                foreach (var (response, index) in cases.OrderBy(c => Order(c.response.Body)).Skip(1).ToList())
+                {
+                    var suffix = response.Body switch
+                    {
+                        NoResponseBody => "empty",
+                        JsonResponseBody { MediaType: "application/problem+json" } => "problem",
+                        JsonResponseBody json => Name(json.MediaType),
+                        TextResponseBody text => Name(text.MediaType),
+                        SseResponseBody => "events",
+                        XmlResponseBody xml => Name(xml.MediaType),
+                        _ => "body",
+                    };
+                    _responses[index] = response with { Id = response.Id + "." + suffix };
+                }
+            }
+
+            static int Order(ResponseBody body) => body switch
+            {
+                JsonResponseBody { MediaType: not "application/problem+json" } => 0,
+                TextResponseBody or SseResponseBody => 1,
+                XmlResponseBody => 2,
+                JsonResponseBody => 3,
+                _ => 4,
+            };
+
+            static string Name(string media) => string.Concat(media.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-'));
         }
 
         /// <summary>The response headers the endpoint declares, added to the cases they are declared for.</summary>
@@ -1350,14 +1527,14 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 documentation.Parameter(id, parameter, valueType);
             }
 
-            foreach (var (id, status, text, returned) in _documentedResponses)
+            foreach (var (index, text, returned) in _documentedResponses)
             {
-                documentation.Response(id, status, text, handler, returned);
+                documentation.Response(_responses[index].Id, _responses[index].Status, text, handler, returned);
             }
         }
 
         /// <summary>The response types of an operation and what its handler returns.</summary>
-        private sealed record ResolvedResponses(List<ApiResponseType> Types, System.Reflection.MethodInfo? Handler, Type? HandlerResult, TisiliaJsonOptionsMetadata? JsonDeclaration, bool Inferred, Type? ReturnedValue, bool ReturnedValueMayBeNull);
+        private sealed record ResolvedResponses(List<ApiResponseType> Types, System.Reflection.MethodInfo? Handler, Type? HandlerResult, TisiliaJsonOptionsMetadata? JsonDeclaration, bool Inferred, HashSet<int> WithoutBody, Type? ReturnedValue, bool ReturnedValueMayBeNull);
     }
 
     private static string ParameterId(string operationId, string name) => name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.' or ':' or '@')
@@ -1465,7 +1642,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
     /// Members of a <c>Results&lt;…&gt;</c> return type that describe no response: a result type that implements no
     /// IEndpointMetadataProvider, and ProblemHttpResult, whose own only adds DisableCookieRedirectMetadata (aspnetcore v11.0.0). ApiExplorer
     /// cannot know what they write. They are reported unless the endpoint declares a status that none of the describing members
-    /// produces (then the application has declared them, e.g. with ProducesProblem).
+    /// produces (then the application has declared them, e.g. with ProducesProblem), or, for one that can succeed, unless the
+    /// contract has a success: a failure the group declares does not describe a file.
     /// </summary>
     private static List<Type> UndescribedResults(ApiDescription description, HashSet<int> declaredStatuses)
     {
@@ -1505,8 +1683,22 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             described.UnionWith(statuses);
         }
 
-        return declaredStatuses.All(described.Contains) ? undescribed : [];
+        return declaredStatuses.All(described.Contains) ? undescribed
+            : declaredStatuses.All(s => s >= 400) ? undescribed.FindAll(CanSucceed)
+            : [];
     }
+
+    /// <summary>
+    /// Whether a result type can write a success that its own metadata does not describe. The results that describe themselves
+    /// (Ok&lt;T&gt;, ProblemHttpResult), those of a fixed failure ([DefaultStatusCode(404)]) and those of an authentication scheme
+    /// that refuses the caller cannot.
+    /// </summary>
+    private static bool CanSucceed(Type? result) => result is not null && !IsResultsUnion(result)
+        && (typeof(IResult).IsAssignableFrom(result) || typeof(IActionResult).IsAssignableFrom(result))
+        && !typeof(IEndpointMetadataProvider).IsAssignableFrom(result)
+        && result.GetCustomAttributes(typeof(Microsoft.AspNetCore.Mvc.Infrastructure.DefaultStatusCodeAttribute), inherit: true) is not [Microsoft.AspNetCore.Mvc.Infrastructure.DefaultStatusCodeAttribute { StatusCode: >= 400 }]
+        && result != typeof(ChallengeResult) && result != typeof(ForbidResult) && result != typeof(Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult)
+        && result != typeof(Microsoft.AspNetCore.Http.HttpResults.ChallengeHttpResult) && result != typeof(Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult);
 
     /// <summary>
     /// Content types the metadata declares for <paramref name="status"/> on a response without a type: <c>.Produces(200, contentType: …)</c>
@@ -1685,7 +1877,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         description.ActionDescriptor is ControllerActionDescriptor controller ? controller.MethodInfo : description.ActionDescriptor.EndpointMetadata.OfType<System.Reflection.MethodInfo>().FirstOrDefault();
 
     /// <summary>The result type a handler produces: <c>void</c> for void, Task and ValueTask; T for Task&lt;T&gt; and ValueTask&lt;T&gt;.</summary>
-    private static Type UnwrapAwaitable(Type type)
+    internal static Type UnwrapAwaitable(Type type)
     {
         if (type == typeof(Task) || type == typeof(ValueTask))
         {
@@ -1707,6 +1899,19 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         catch (Exception e) when (e is NotSupportedException or InvalidOperationException or ArgumentException)
         {
             // a type System.Text.Json cannot describe: the mapper reports it
+            return false;
+        }
+    }
+
+    /// <summary>Whether the JSON of the type has a member of that name.</summary>
+    private static bool JsonMember(JsonSerializerOptions options, Type type, string name)
+    {
+        try
+        {
+            return options.GetTypeInfo(type).Properties.Any(p => p.Name == name);
+        }
+        catch (Exception e) when (e is NotSupportedException or InvalidOperationException or ArgumentException)
+        {
             return false;
         }
     }

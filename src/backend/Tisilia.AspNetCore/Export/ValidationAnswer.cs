@@ -12,7 +12,6 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Validation;
-using Tisilia.Contract;
 
 namespace Tisilia.AspNetCore.Export;
 
@@ -24,10 +23,12 @@ internal static class ValidationAnswer
 {
     private const string Problem = "application/problem+json";
 
-    /// <summary>Whether a call of the operation can get the answer, and none of its responses is that.</summary>
-    public static bool IsUndeclared(Operation operation, ApiDescription description, RouteEndpoint endpoint, MethodInfo? handler, IServiceProvider services)
-        => MediaType(description, endpoint, handler, services) is { } answer
-            && !operation.Responses.Any(r => r is { Status: 400, Body: JsonResponseBody body } && body.MediaType == answer);
+    /// <summary>
+    /// Whether a call of the operation can get the answer, and none of its responses is that. <paramref name="declared"/> has the media
+    /// types of its 400 cases that read problem details: a 400 of the application's own does not.
+    /// </summary>
+    public static bool IsUndeclared(IReadOnlySet<string> declared, ApiDescription description, RouteEndpoint endpoint, MethodInfo? handler, IServiceProvider services)
+        => MediaType(description, endpoint, handler, services) is { } answer && !declared.Contains(answer);
 
     /// <summary>The media type of the answer, or null when nothing that the client can send makes ASP.NET Core write it.</summary>
     private static string? MediaType(ApiDescription description, RouteEndpoint endpoint, MethodInfo? handler, IServiceProvider services)
