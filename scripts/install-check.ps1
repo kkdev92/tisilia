@@ -196,9 +196,10 @@ public sealed record Undocumented(int Value);
   # ---------------------------------------------------------------- npm packages → tarballs → a fresh consumer
   $npm = Join-Path $work "npm"
   New-Item -ItemType Directory -Path $npm | Out-Null
+  # npm runs with --loglevel error here and below, not with --silent: that one hides the reason when npm fails.
   foreach ($pkg in @("src/frontend/runtime", "src/frontend/nuxt", "src/frontend/explorer")) {
     if ($PackagesFrom) { continue }
-    Step "npm pack $pkg" { npm pack --workspace $pkg --pack-destination $npm --silent }
+    Step "npm pack $pkg" { npm pack --workspace $pkg --pack-destination $npm --loglevel error }
   }
   if ($PackagesFrom) { Copy-Item -Path (Join-Path $PackagesFrom "*.tgz") -Destination $npm }
   $runtimeTgz = Get-ChildItem $npm -Filter "kkdev92-tisilia-runtime-*.tgz" | Select-Object -First 1
@@ -336,7 +337,7 @@ console.log("packed P0 optional/default/catch-all/file passed");
   Push-Location $consumer
   try {
     $nuxtTgz = Join-Path $npm "kkdev92-tisilia-nuxt-$Version.tgz"
-    Step "npm install (runtime and Nuxt tarballs + pinned compiler/framework)" { npm install --no-audit --no-fund --silent $runtimeTgz.FullName $nuxtTgz "typescript@6.0.3" "@types/node@24" "nuxt@4.5.2" }
+    Step "npm install (runtime and Nuxt tarballs + pinned compiler/framework)" { npm install --no-audit --no-fund --loglevel error $runtimeTgz.FullName $nuxtTgz "typescript@6.0.3" "@types/node@24" "nuxt@4.5.2" }
     Step "tsc: the generated client and the checks, against the packaged types" { npx tsc -p tsconfig.json }
     Step "node against the packaged runtime" { node dist/check.js }
   } finally {
