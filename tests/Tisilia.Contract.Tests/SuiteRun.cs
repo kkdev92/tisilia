@@ -50,6 +50,10 @@ internal static class SuiteRun
 
     /// <summary>The failing cases of the operations' suite (all operations without a name). <paramref name="application"/> is where the paired registrations and behaviors come from.</summary>
     public static async Task<IReadOnlyList<string>> FailuresAsync(string directory, ExportResult export, TisiliaOptions? application = null, params string[] operations)
+        => [.. (await RunAsync(directory, export, application, operations)).Results.Where(r => r.Status != CaseStatus.Passed).Select(r => r.Id + ": " + r.Message)];
+
+    /// <summary>The cases of the operations' suite that the run asked, with what it left out, and their results.</summary>
+    public static async Task<(ConformanceSuite Suite, IReadOnlyList<CaseResult> Results)> RunAsync(string directory, ExportResult export, TisiliaOptions? application = null, params string[] operations)
     {
         var index = export.Index!;
         var core = new DotnetRunnerCore(index, export.Adapters!, application?.Codecs.Paired ?? [], application?.Behaviors.All);
@@ -80,6 +84,7 @@ internal static class SuiteRun
         var serving = ServeAsync();
         var log = new StringWriter();
         var none = new Dictionary<string, string>();
+        ConformanceSuite suite;
         IReadOnlyList<CaseResult> results;
         await using (var dotnet = RunnerClient.Start(new RunnerLaunch("dotnet", "node", [Write("relay.mjs", Relay), ((IPEndPoint)listener.LocalEndpoint).Port.ToString(System.Globalization.CultureInfo.InvariantCulture)], directory, none),
             session, RunnerProtocol.DefaultMaxRecordBytes, log))
@@ -88,14 +93,15 @@ internal static class SuiteRun
             session, RunnerProtocol.DefaultMaxRecordBytes, log))
         {
             var closure = ContractClosure.Compute(index, operations.Length == 0 ? index.Operations.Keys : operations);
-            var suite = SuiteBuilder.Build(index, closure, new SuiteOptions { Seed = 11, CasesPerCodec = 14, TimeZoneId = TimeZoneInfo.Local.Id });
+            var executor = new ConformanceExecutor(dotnet, node, index, TimeSpan.FromSeconds(60), log);
+            suite = await executor.FilterAsync(SuiteBuilder.Build(index, closure, new SuiteOptions { Seed = 11, CasesPerCodec = 14, TimeZoneId = TimeZoneInfo.Local.Id }), CancellationToken.None);
             Assert.NotEmpty(suite.Cases);
-            results = await new ConformanceExecutor(dotnet, node, index, TimeSpan.FromSeconds(60), log).ExecuteAllAsync(suite, CancellationToken.None);
+            results = await executor.ExecuteAllAsync(suite, CancellationToken.None);
         }
 
         listener.Stop();
         await serving;
-        return [.. results.Where(r => r.Status != CaseStatus.Passed).Select(r => r.Id + ": " + r.Message)];
+        return (suite, results);
 
         async Task ServeAsync()
         {

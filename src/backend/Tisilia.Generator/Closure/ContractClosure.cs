@@ -19,8 +19,9 @@ public sealed class ContractClosure
     private readonly SortedSet<string> _moduleIds = new(StringComparer.Ordinal);
     private readonly SortedSet<ClosureCapability> _capabilities = [];
     private readonly SortedSet<string> _jsonCodecIds = new(StringComparer.Ordinal);
+    private readonly HashSet<(string CodecId, WireDirection Direction)> _jsonCodecs = [];
     private readonly SortedDictionary<string, SortedSet<string>> _jsonKeyProfileIds = new(StringComparer.Ordinal);
-    private readonly HashSet<(string TypeId, string? ProfileId)> _jsonTypes = [];
+    private readonly HashSet<(string TypeId, string? ProfileId, WireDirection Direction)> _jsonTypes = [];
 
     private ContractClosure(ContractIndex index) => _index = index;
 
@@ -49,6 +50,9 @@ public sealed class ContractClosure
     /// as plain text, never through the server's JSON converters. This set is not part of the closure record.
     /// </summary>
     public IReadOnlySet<string> JsonCodecIds => _jsonCodecIds;
+
+    /// <summary>Whether a JSON body of the closure has the codec in this direction; a codec can have a capability that no body asks for.</summary>
+    internal bool HasJson(string codecId, WireDirection direction) => _jsonCodecs.Contains((codecId, direction));
 
     /// <summary>
     /// The profiles whose JSON carries the codec as a dictionary key, in ordinal order. A codec that is never a map key never meets
@@ -119,7 +123,7 @@ public sealed class ContractClosure
             _capabilities.Add(ClosureCapability.Request);
             VisitProfile(body.ProfileId);
             VisitUse(body.Use, WireDirection.ServerRead);
-            CollectJson(body.Use, body.ProfileId);
+            CollectJson(body.Use, body.ProfileId, WireDirection.ServerRead);
         }
 
         // an XML body reaches its XML codecs and wires; the conformance runner does not observe XML, so they are not JSON codecs
@@ -152,13 +156,13 @@ public sealed class ContractClosure
                     _capabilities.Add(ClosureCapability.Response);
                     if (sse.ProfileId is not null) { VisitProfile(sse.ProfileId); }
                     VisitUse(sse.Use, sse.DataFormat == "json" ? WireDirection.ServerWrite : null);
-                    if (sse.DataFormat == "json") { CollectJson(sse.Use, sse.ProfileId); }
+                    if (sse.DataFormat == "json") { CollectJson(sse.Use, sse.ProfileId, WireDirection.ServerWrite); }
                     break;
                 case JsonResponseBody json:
                     _capabilities.Add(ClosureCapability.Response);
                     VisitProfile(json.ProfileId);
                     VisitUse(json.Use, WireDirection.ServerWrite);
-                    CollectJson(json.Use, json.ProfileId);
+                    CollectJson(json.Use, json.ProfileId, WireDirection.ServerWrite);
                     break;
                 case TextResponseBody text:
                     _capabilities.Add(ClosureCapability.Response);
@@ -195,10 +199,10 @@ public sealed class ContractClosure
     /// Adds a JSON root's codec, the codecs it depends on and the codecs of everything its type contains to <see cref="JsonCodecIds"/>,
     /// and the codecs of its dictionary keys to <see cref="JsonKeyProfileIds"/> under the profile that writes them.
     /// </summary>
-    private void CollectJson(TypeUse use, string? profileId)
+    private void CollectJson(TypeUse use, string? profileId, WireDirection direction)
     {
-        CollectJsonCodec(use.CodecId);
-        if (!_index.Types.TryGetValue(use.TypeId, out var model) || !_jsonTypes.Add((use.TypeId, profileId)))
+        CollectJsonCodec(use.CodecId, direction);
+        if (!_index.Types.TryGetValue(use.TypeId, out var model) || !_jsonTypes.Add((use.TypeId, profileId, direction)))
         {
             return;
         }
@@ -219,17 +223,18 @@ public sealed class ContractClosure
         };
         foreach (var child in children)
         {
-            CollectJson(child, profileId);
+            CollectJson(child, profileId, direction);
         }
     }
 
-    private void CollectJsonCodec(string id)
+    private void CollectJsonCodec(string id, WireDirection direction)
     {
-        if (_jsonCodecIds.Add(id) && _index.Codecs.TryGetValue(id, out var codec))
+        _jsonCodecIds.Add(id);
+        if (_jsonCodecs.Add((id, direction)) && _index.Codecs.TryGetValue(id, out var codec))
         {
             foreach (var dep in codec.Dependencies)
             {
-                CollectJsonCodec(dep);
+                CollectJsonCodec(dep, direction);
             }
         }
     }

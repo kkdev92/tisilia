@@ -257,10 +257,12 @@ public static partial class Commands
         // holds that port) and its variables would make the export depend on launchSettings.json rather than on this command line
         if (!doctor) { Console.Error.WriteLine($"tisilia export: dotnet run --project {project} (export host, {timeout.TotalSeconds:0} s at most) {(check ? "compared with" : "→")} {output}"); }
         var exit = await RunForwardingAsync(["run", "--project", project, "--configuration", configuration, "--no-build", "--no-launch-profile", "--"], environment, timeout, forwardOutput: !doctor);
-        if (doctor && File.Exists(staging) && exit is 0 or 3 or 6)
+        // What the run wrote says how it ended, and the files are this run's. The exit code does not: a Main that returns a value of its own, such as 0 after
+        // Run(), replaces the one the export host sets
+        if (doctor && ReadWritten(staging) is System.Text.Json.Nodes.JsonObject report)
         {
-            var report = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(staging))!.AsObject();
-            if (report["format"]?.GetValue<string>() != "tisilia.doctor-report" || report["version"]?.GetValue<string>() != TisiliaJson.DraftVersion)
+            if (report["format"]?.GetValue<string>() != "tisilia.doctor-report" || report["version"]?.GetValue<string>() != TisiliaJson.DraftVersion
+                || report["exitCode"] is not System.Text.Json.Nodes.JsonValue reported || !reported.TryGetValue(out int exitCode))
             {
                 DeleteIfPresent(staging);
                 Console.Error.WriteLine("doctor host produced an incompatible report; use matching Tisilia packages");
@@ -268,41 +270,42 @@ public static partial class Commands
             }
             File.Move(staging, output, overwrite: true);
             WriteDoctorReport(report, output, json, summaryOnly: json && cli.Option("output") is not null, Console.Out);
-            return exit.Value;
+            return exitCode;
         }
         if (doctor)
         {
             return WriteIncompleteDoctor(output, staging, json, json && cli.Option("output") is not null, exit is null ? "application startup exceeded its deadline" : "application did not produce a doctor report; startup or metadata failed");
         }
-        if (exit is null)
+
+        var diagnostics = ReadExportDiagnostics(diagnosticsPath);
+        var errors = diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
+        if (errors > 0 || ReadWritten(staging) is null)
         {
             DeleteIfPresent(staging);
-            Console.Error.WriteLine($"the application did not finish the export within {timeout.TotalSeconds:0} s and was stopped. Does it call AddTisilia (Tisilia.AspNetCore)? "
-                + "Export mode writes the contract once the application has started and then stops it; slow startup work counts as well (raise the limit with --timeout <seconds>).");
-            return ExitCodes.ExternalProcessFailed;
+            Console.Error.WriteLine(errors > 0 ? $"the application was not exported: {errors} error(s), " + (check ? "in its output above" : $"see {diagnosticsPath}")
+                : exit is null ? $"the application did not finish the export within {timeout.TotalSeconds:0} s and was stopped. Does it call AddTisilia (Tisilia.AspNetCore)? "
+                    + "Export mode writes the contract once the application has started and then stops it; slow startup work counts as well (raise the limit with --timeout <seconds>)."
+                : File.Exists(diagnosticsPath) ? $"export host exited with {exit} and did not write the contract, in which it found no error; the application's output above says why"
+                : $"export host exited with {exit} before it wrote diagnostics; the application's output above says why"
+                    + (exit == 0 ? ". It ended before it had started, or it does not call AddTisilia (Tisilia.AspNetCore)" : ""));
+            return errors > 0 ? ExitCodes.SemanticOrUnsupported : ExitCodes.ExternalProcessFailed;
         }
 
-        if (exit != 0 || !File.Exists(staging))
+        if (exit != 0)
         {
-            DeleteIfPresent(staging);
-            Console.Error.WriteLine(exit == 0
-                ? "the application exited without writing the contract: does it call AddTisilia (Tisilia.AspNetCore)?"
-                : check && File.Exists(diagnosticsPath) ? $"export host exited with {exit}; its diagnostics are in the application's output above"
-                : File.Exists(diagnosticsPath) ? $"export host exited with {exit}; see {diagnosticsPath}"
-                : $"export host exited with {exit} before it wrote diagnostics; the application's output above says why");
-            return exit == 3 ? ExitCodes.SemanticOrUnsupported : ExitCodes.ExternalProcessFailed;
+            Console.Error.WriteLine("tisilia export: the contract is complete; after that the application " + (exit is null ? "did not stop, and was stopped" : $"exited with {exit}"));
         }
 
         if (check)
         {
-            return ReportCheck(output, await File.ReadAllTextAsync(staging), ReadExportDiagnostics(diagnosticsPath), json);
+            return ReportCheck(output, await File.ReadAllTextAsync(staging), diagnostics, json);
         }
 
         File.Move(staging, output, overwrite: true);
         // the warnings of a successful export (SV44 artifact stability, the application's unsupported shapes…) are in the diagnostics
         // file the export host wrote; reported like every other command's, so that they are seen and not only filed
         var bag = new DiagnosticBag { File = output };
-        bag.AddRange(ReadExportDiagnostics(diagnosticsPath));
+        bag.AddRange(diagnostics);
         Output.Report(bag, json, new { output, diagnostics = diagnosticsPath },
             summary: $"wrote {output}" + (bag.Items.Count > 0 ? $" ({bag.Items.Count} diagnostic(s) above, also in {diagnosticsPath})" : ""));
         return ExitCodes.Success;
@@ -515,25 +518,28 @@ public static partial class Commands
         return ExitCodes.ExternalProcessFailed;
     }
 
-    private static IEnumerable<Diagnostic> ReadExportDiagnostics(string path)
-    {
-        if (!File.Exists(path) || System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path)) is not System.Text.Json.Nodes.JsonArray items)
+    private static List<Diagnostic> ReadExportDiagnostics(string path)
+        => [.. (ReadWritten(path) as System.Text.Json.Nodes.JsonArray ?? []).OfType<System.Text.Json.Nodes.JsonObject>().Select(item => new Diagnostic
         {
-            yield break;
-        }
+            Code = item["code"]?.GetValue<string>() ?? "",
+            Severity = Enum.TryParse<DiagnosticSeverity>(item["severity"]?.GetValue<string>(), ignoreCase: true, out var severity) ? severity : DiagnosticSeverity.Warning,
+            Rule = item["rule"]?.GetValue<string>(),
+            Message = item["message"]?.GetValue<string>() ?? "",
+            Path = item["path"]?.GetValue<string>() ?? "",
+            RelatedIds = (item["relatedIds"] as System.Text.Json.Nodes.JsonArray)?.Select(id => id?.GetValue<string>() ?? "").ToList() ?? [],
+            Fix = item["fix"]?.GetValue<string>(),
+        })];
 
-        foreach (var item in items.OfType<System.Text.Json.Nodes.JsonObject>())
+    /// <summary>The JSON that a run of the application wrote to a file, or null when it wrote none or was stopped before the end of it.</summary>
+    private static System.Text.Json.Nodes.JsonNode? ReadWritten(string path)
+    {
+        try
         {
-            yield return new Diagnostic
-            {
-                Code = item["code"]?.GetValue<string>() ?? "",
-                Severity = Enum.TryParse<DiagnosticSeverity>(item["severity"]?.GetValue<string>(), ignoreCase: true, out var severity) ? severity : DiagnosticSeverity.Warning,
-                Rule = item["rule"]?.GetValue<string>(),
-                Message = item["message"]?.GetValue<string>() ?? "",
-                Path = item["path"]?.GetValue<string>() ?? "",
-                RelatedIds = (item["relatedIds"] as System.Text.Json.Nodes.JsonArray)?.Select(id => id?.GetValue<string>() ?? "").ToList() ?? [],
-                Fix = item["fix"]?.GetValue<string>(),
-            };
+            return File.Exists(path) ? System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path)) : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
         }
     }
 

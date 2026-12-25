@@ -65,6 +65,7 @@ dotnet tisilia export --project src/Api --allow-execute-project
 effective System.Text.Json options, writes `src/Api/tisilia.contract.json` and stops the application. It never listens on a
 port, so a running development server does not get in the way, and it starts without the launch profile: pass what the
 application needs at startup in the environment (`--environment` sets `ASPNETCORE_ENVIRONMENT`, Development by default).
+It builds the Debug configuration, or the one `--configuration` names.
 The application gets 120 seconds after the build (`--timeout <seconds>`) and is stopped after them; the contract file is
 replaced only when the export succeeds. Problems are reported per operation with a code, a JSON pointer and a fix, and kept
 in `src/Api/tisilia.contract.json.diagnostics.json`.
@@ -1373,15 +1374,18 @@ header of [the contract guard](#the-contract-guard).
 | message | what to do |
 |---|---|
 | `config apiId 'a' does not match the contract's apiId 'b'` | the config points at another API's contract; fix `contract` or `apiId` |
-| `module '…': artifact '…' is not installed at …` | copy the module there; for `tisilia-additional`: `dotnet tisilia codec install-additional --project <app dir>` |
+| `module '…': artifact '…' is not installed at …` | copy the module there; for `tisilia-additional`: `dotnet tisilia codec install-additional --project <app dir>`. An assembly of the application: build the configuration its path names, and give `export` and `conformance` the same `--configuration` |
+| `module '…': the application runs … where the contract declares …` (`conformance`) | the application was built in another configuration than for `export`, or changed since: give both commands the same `--configuration`, and export again after a change |
 | `artifact '…' digest … does not match the contract; it differs only in line endings` | git converted the script on checkout: put a `.gitattributes` with `* -text` in its folder, delete the files there and restore them with `git checkout -- .` (for `tisilia-additional`, `codec install-additional` does both) |
 | `DateTime parameter … declared Local` | use the default mixed wire, Utc, Unspecified, or DateTimeOffset (section 6) |
 | `… declares no response types`, `… declares only 404 …` (SV34) | nothing says what the operation answers when it succeeds. The message names the return path the source generator could not read; declare every response, the success too, with `.Produces<T>()` / `[ProducesResponseType]`, or return a typed result |
-| `export host exited with <code>` | the application failed to start or the export failed; the application's log is above the message. Startup work that cannot run on this machine can be left out of the run (section 3) |
+| `the application was not exported: <n> error(s), see …` | each error in that file names the operation, the cause and what to change |
+| `export host exited with <code>` | the application failed to start; its log is above the message. With code 0 its `Main` caught the exception, or it does not call `AddTisilia`. Startup work that cannot run on this machine can be left out of the run (section 3) |
 | `doctor: analysis-incomplete; … application did not produce a doctor report; startup or metadata failed` | the application did not start, and doctor withholds its exception text: run `export` with the same settings to see the application's log. Export and doctor run startup only and serve no request, so the configuration startup reads — connection strings, an identity provider's authority — can be placeholders passed as environment variables (`ConnectionStrings__Default=…`) as long as startup does not connect; startup work that does can be left out of these runs (section 3) |
 | `the application did not finish the export within 120 s` | the application does not call `AddTisilia`, or its startup takes longer: `--timeout <seconds>` |
 | `1 difference(s) … run generate` (`check`, exit 4) | regenerate and commit the output |
 | `… check with that evidence before you generate` (`check`, exit 4, after a TIS1604 warning) | the output was generated with conformance evidence: pass `check` the same `--evidence` and `--trusted-issuer` |
+| `… threw … as the server read this body, which the contract lets a client send` (`conformance`) | a constructor or a setter refuses a value the contract allows, so the server fails a request that has it. Declare a member that takes no null as not nullable; a [paired codec](paired-codecs.md) brings any other rule to the client, which then refuses the value before it sends |
 | `compiled files next to the generated ones` (`conformance`, TIS1507) | a bundler loads them in place of the generated TypeScript: delete them, or compile the whole output there ([details](conformance.md#a-client-the-bundler-compiles)) |
 | `… were compiled from the previous output, and generation changed or removed the .ts next to them` (`generate`, TIS1507) | compile the output again, run `conformance` again when evidence qualifies it, and delete the `.js` of a file generation removed |
 | a browser call returns `transport-failure`, `reason: "network"`, "Failed to fetch (the cause is not exposed to scripts …)", although the API is up | browsers do not tell scripts why a fetch failed; their developer console does. Usually CORS (section 5) or a redirect, which the client never follows: cookie authentication still sends unauthenticated calls of minimal API handlers returning `IResult` (`Results.Ok(…)`), `string` or `void` to its login page (302) — call `.DisableCookieRedirect()` on them or their group to get 401/403. Node's fetch names it: `reason: "redirect"` |

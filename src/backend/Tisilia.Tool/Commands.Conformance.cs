@@ -15,7 +15,7 @@ namespace Tisilia.Tool;
 public static partial class Commands
 {
     /// <summary>
-    /// <c>conformance --config file --project dir [--client dir] --allow-execute-adapters [--output evidence.json]</c>:
+    /// <c>conformance --config file --project dir [--configuration c] [--client dir] --allow-execute-adapters [--output evidence.json]</c>:
     /// builds and starts the application in runner mode and the generated client in the Node runner, executes the
     /// standard suite and writes a <c>tisilia.conformance-evidence</c> record. Generated TypeScript that is not compiled is compiled
     /// for the run, and the output gets no JavaScript.
@@ -24,7 +24,7 @@ public static partial class Commands
     /// </summary>
     public static async Task<int> ConformanceAsync(CommandLine cli, bool json)
     {
-        cli.Accept("conformance", "config", "project", "allow-execute-adapters", "client", "output", "report", "suite-output", "issuer", "seed", "cases", "operation", "environment", "no-build");
+        cli.Accept("conformance", "config", "project", "allow-execute-adapters", "client", "output", "report", "suite-output", "issuer", "seed", "cases", "operation", "configuration", "environment", "no-build");
         var configPath = cli.Require("config");
         // the folder of the application or its project file, as export takes it
         var project = Path.GetFullPath(cli.Require("project"));
@@ -34,6 +34,8 @@ public static partial class Commands
         }
 
         var projectDirectory = Directory.Exists(project) ? project : Path.GetDirectoryName(project)!;
+        // as export has it: the evidence names the assemblies the contract names, which are those of the configuration it was exported from
+        var configuration = cli.Option("configuration") ?? "Debug";
         var seed = cli.WholeNumber("seed", 1UL);
         var cases = Math.Max(2, cli.WholeNumber("cases", 12));
         if (!cli.Flag("allow-execute-adapters"))
@@ -72,10 +74,14 @@ public static partial class Commands
         var moduleArtifacts = closure.DeclaredModuleArtifacts();
         foreach (var artifact in moduleArtifacts)
         {
+            // the path of an assembly names one build of the application, such as bin/Release
+            const string SameConfiguration = "the --configuration this path belongs to (Debug by default)";
+            var assembly = artifact.Artifact.Target == ArtifactTarget.Dotnet;
             var full = Path.GetFullPath(Path.Combine(contractDir, artifact.Artifact.Path.Replace('/', Path.DirectorySeparatorChar)));
             if (!File.Exists(full))
             {
-                bag.Error(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"module '{artifact.ModuleId}': artifact '{artifact.Artifact.Path}' is not installed at {full}", [artifact.ModuleId]);
+                bag.Error(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"module '{artifact.ModuleId}': artifact '{artifact.Artifact.Path}' is not installed at {full}", [artifact.ModuleId],
+                    assembly ? "build the application, and give export and conformance " + SameConfiguration : null);
                 continue;
             }
 
@@ -83,7 +89,7 @@ public static partial class Commands
             var actual = TisiliaHash.Sha256OfBytes(bytes);
             if (actual != artifact.Artifact.Digest)
             {
-                bag.Error(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"module '{artifact.ModuleId}': artifact '{artifact.Artifact.Path}' digest {actual} does not match the contract ({artifact.Artifact.Digest}); " + (LineEndings.ArtifactHint(bytes, artifact.Artifact.Digest, full) ?? "re-run export after rebuilding"), [artifact.ModuleId]);
+                bag.Error(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"module '{artifact.ModuleId}': artifact '{artifact.Artifact.Path}' digest {actual} does not match the contract ({artifact.Artifact.Digest}); " + (LineEndings.ArtifactHint(bytes, artifact.Artifact.Digest, full) ?? "re-run export after rebuilding" + (assembly ? ", with " + SameConfiguration : "")), [artifact.ModuleId]);
             }
         }
 
@@ -115,10 +121,9 @@ public static partial class Commands
             }
         }
 
-        string targetPath;
         if (!cli.Flag("no-build"))
         {
-            var build = await RunProcessAsync("dotnet", ["build", project, "-nologo", "-v", "q"], projectDirectory, log).ConfigureAwait(false);
+            var build = await RunProcessAsync("dotnet", ["build", project, "--configuration", configuration, "-nologo", "-v", "q"], projectDirectory, log).ConfigureAwait(false);
             if (build != 0)
             {
                 log.WriteLine($"dotnet build failed with exit code {build}");
@@ -126,11 +131,10 @@ public static partial class Commands
             }
         }
 
-        var (targetExit, targetOutput, targetError) = await CaptureProcessAsync("dotnet", ["msbuild", project, "-getProperty:TargetPath", "-nologo"], projectDirectory).ConfigureAwait(false);
-        targetPath = targetOutput.Trim();
-        if (targetExit != 0 || !File.Exists(targetPath))
+        var (targetPath, unresolved) = await FindApplicationAsync(project, configuration, projectDirectory).ConfigureAwait(false);
+        if (targetPath is null)
         {
-            log.WriteLine($"could not resolve the application's TargetPath (exit {targetExit}): {targetOutput}{targetError}");
+            log.WriteLine(unresolved);
             return ExitCodes.ExternalProcessFailed;
         }
 
@@ -230,26 +234,29 @@ public static partial class Commands
                 ["node"] = nodeEnv["runnerDigest"]?.GetValue<string>() ?? "",
             }));
 
-            // 3. the suite: candidates from the closure, filtered by the registered domain rules of module codecs
+            // 3. the suite: candidates from the closure, without those the domain rules of the module codecs or the types of the server do not have
+            var executor = new ConformanceExecutor(dotnet, node, index, timeout, log);
             var candidate = SuiteBuilder.Build(index, closure, suiteOptions);
-            var nodeRunner = node;
-            var suite = await SuiteBuilder.FilterAsync(index, candidate, async (codecId, profileId, domain) =>
-            {
-                var message = await nodeRunner.SendAsync(RunnerAction.ValidateDomain, codecId, profileId, [], [domain], timeout, CancellationToken.None).ConfigureAwait(false);
-                return message is RunnerSuccess { Outputs: [JsonBooleanValue { Value: true }] };
-            }).ConfigureAwait(false);
-            log.WriteLine($"tisilia conformance: {suite.Cases.Count} cases ({candidate.Cases.Count - suite.Cases.Count} candidates outside the module domain rules), {suite.RequiredTests.Count} required categories, {suite.NotApplicable.Count} round trip(s) not claimed (G1)");
+            var suite = await executor.FilterAsync(candidate, CancellationToken.None).ConfigureAwait(false);
+            var leftOut = suite.LeftOut ?? [];
+            var refused = leftOut.Sum(entry => entry.Cases);
+            log.WriteLine($"tisilia conformance: {suite.Cases.Count} cases ({candidate.Cases.Count - suite.Cases.Count - refused} candidates outside the module domain rules, {refused} that the server's types leave out), {suite.RequiredTests.Count} required categories, {suite.NotApplicable.Count} round trip(s) not claimed (G1)");
             foreach (var entry in suite.NotApplicable)
             {
                 log.WriteLine($"  not applicable: {entry.CodecId} / {entry.EquivalenceId} ({entry.Reason})");
             }
+
+            foreach (var entry in leftOut)
+            {
+                log.WriteLine($"  left out: {entry.CodecId}, {entry.Cases} case(s) ({entry.Reason})");
+            }
+
             if (cli.Option("suite-output") is { } suiteOutput)
             {
                 File.WriteAllText(suiteOutput, JsonSerializer.Serialize(suite, TisiliaJson.IndentedOptions) + "\n");
             }
 
             // 4. execute
-            var executor = new ConformanceExecutor(dotnet, node, index, timeout, log);
             var results = await executor.ExecuteAllAsync(suite, CancellationToken.None).ConfigureAwait(false);
 
             // 5. evidence
@@ -279,7 +286,7 @@ public static partial class Commands
                     evidenceId = built.Evidence.Id,
                     verdict = built.Evidence.Verdict.ToString().ToLowerInvariant(),
                     counts = built.Evidence.Counts,
-                    suite = new { suite.Id, suite.Version, Digest = built.Evidence.Suite.Digest, suite.Seed, cases = suite.Cases.Count, notApplicable = suite.NotApplicable },
+                    suite = new { suite.Id, suite.Version, Digest = built.Evidence.Suite.Digest, suite.Seed, cases = suite.Cases.Count, notApplicable = suite.NotApplicable, leftOut },
                     results = results.Select(r => new { r.Id, r.Category, status = r.Status.ToString().ToLowerInvariant(), r.Message }),
                 };
                 File.WriteAllText(reportPath, JsonSerializer.Serialize(report, TisiliaJson.IndentedOptions) + "\n");
@@ -417,7 +424,7 @@ public static partial class Commands
             var declared = Files(declaredFiles, moduleId);
             var running = Files(runningFiles, moduleId);
             bag.Error(TisiliaCodes.ModuleArtifact, "SV44", "/modules", $"module '{moduleId}': the application runs {Named(running.Except(declared))} where the contract declares {Named(declared.Except(running))}", [moduleId],
-                "re-run export after rebuilding, so that the evidence names the code the suite runs");
+                "give conformance the --configuration the contract was exported from (Debug by default), or re-run export after rebuilding, so that the evidence names the code the suite runs");
         }
 
         // a module's files, each told by its target and digest, the way ModulesWithOtherFiles compares them
@@ -446,6 +453,39 @@ public static partial class Commands
         return target is not null && path is not null && digest is not null && Enum.TryParse<ArtifactTarget>(target, ignoreCase: true, out var t)
             ? new Artifact { Target = t, Path = path, Digest = digest }
             : null;
+    }
+
+    /// <summary>
+    /// The assembly of the application in a configuration, or why there is none. A project that names its framework in TargetFrameworks has a TargetPath for that framework
+    /// only: with one there, the framework is chosen as <c>dotnet run</c> does, and with it export; which of several to run, neither says.
+    /// </summary>
+    private static async Task<(string? Path, string Problem)> FindApplicationAsync(string project, string configuration, string workingDirectory)
+    {
+        string? framework = null;
+        while (true)
+        {
+            var (exit, output, error) = await CaptureProcessAsync("dotnet",
+                ["msbuild", project, "-getProperty:TargetPath,TargetFrameworks", "-property:Configuration=" + configuration, .. framework is null ? [] : new[] { "-property:TargetFramework=" + framework }, "-nologo"], workingDirectory).ConfigureAwait(false);
+            if (exit != 0)
+            {
+                return (null, $"could not resolve the application's TargetPath (exit {exit}): {output}{error}");
+            }
+
+            // of several properties msbuild answers with JSON
+            var properties = JsonNode.Parse(output)!["Properties"]!;
+            var path = properties["TargetPath"]!.GetValue<string>();
+            var frameworks = properties["TargetFrameworks"]!.GetValue<string>().Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (path.Length == 0 && framework is null && frameworks.Length == 1)
+            {
+                framework = frameworks[0];
+                continue;
+            }
+
+            return File.Exists(path) ? (path, "")
+                : (null, path.Length > 0 ? $"the application is not built in configuration '{configuration}': there is no {path}"
+                    : frameworks.Length > 1 ? $"the project has several target frameworks ({string.Join(", ", frameworks)}): conformance starts one application, as export does, and takes a project with one"
+                    : "could not resolve the application's TargetPath: the project has none");
+        }
     }
 
     private static async Task<int> RunProcessAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory, TextWriter log)

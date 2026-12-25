@@ -25,6 +25,73 @@ public sealed class ConformanceExecutor(RunnerClient dotnet, RunnerClient node, 
 {
     private RunnerProtocolException? _broken;
 
+    // the codecs whose every value a type of the server refuses
+    private readonly HashSet<string> _withoutValue = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The cases of a suite that say something about this server and this client. Generated values cannot anticipate the rules of a codec module or of
+    /// the application's own types, and some wires are invalid to the contract alone, so these are left out before the run:
+    /// the values the TypeScript domain rule of a module refuses (<see cref="SuiteBuilder.FilterAsync"/>); the response values a type of the server refuses, which
+    /// the server therefore never writes — a codec keeps one case when each of its values is refused, and fails with it; and the bodies without a known
+    /// discriminator that System.Text.Json reads as a base type which can be created. <see cref="ConformanceSuite.LeftOut"/> lists the last two.
+    /// </summary>
+    public async Task<ConformanceSuite> FilterAsync(ConformanceSuite suite, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(suite);
+        try
+        {
+            var filtered = await SuiteBuilder.FilterAsync(index, suite, async (codecId, profileId, domain) =>
+                (await StepAsync(node, RunnerAction.ValidateDomain, codecId, profileId, ContextFor(codecId), [domain], cancellationToken).ConfigureAwait(false)).Output is JsonBooleanValue { Value: true }).ConfigureAwait(false);
+            return await FilterByServerAsync(filtered, cancellationToken).ConfigureAwait(false);
+        }
+        catch (RunnerProtocolException e)
+        {
+            // the run fails every case with this
+            _broken = e;
+            return suite;
+        }
+    }
+
+    private async Task<ConformanceSuite> FilterByServerAsync(ConformanceSuite suite, CancellationToken ct)
+    {
+        // a base type is read through its own codec, and so is each of its variants
+        var polymorphic = index.Types.Values.Where(t => t.Shape is UnionShape).SelectMany(t => ((UnionShape)t.Shape).Variants.Select(v => v.Use.TypeId).Append(t.Id)).ToHashSet(StringComparer.Ordinal);
+        var refused = new Dictionary<ConformanceCase, string>(ReferenceEqualityComparer.Instance);
+        foreach (var c in suite.Cases)
+        {
+            var (action, codecId, input, reason) = c switch
+            {
+                ResponseRoundTripCase r when index.Types[index.Codecs[r.CodecId].TypeId].Shape is not (PrimitiveShape or EnumShape) => (RunnerAction.ValidateDomain, r.CodecId, r.Domain, RunnerProtocol.RefusedValue),
+                NegativeWireCase { Target: RunnerTarget.Dotnet } n when polymorphic.Contains(index.Codecs[n.CodecId].TypeId) => (RunnerAction.DotnetRead, n.CodecId, n.Wire, RunnerProtocol.ReadAsBaseType),
+                _ => default,
+            };
+            if (codecId is not null
+                && (await StepAsync(dotnet, action, codecId, c.ProfileId, ContextFor(codecId), [input], ct).ConfigureAwait(false)).Failure is { } failure
+                && failure.SafeMessageId.StartsWith(reason, StringComparison.Ordinal))
+            {
+                refused.Add(c, failure.SafeMessageId);
+            }
+        }
+
+        if (refused.Count == 0)
+        {
+            return suite;
+        }
+
+        foreach (var values in suite.Cases.OfType<ResponseRoundTripCase>().GroupBy(r => r.CodecId, StringComparer.Ordinal).Where(values => values.All(refused.ContainsKey)))
+        {
+            // a codec without a value is not one that conforms; the last case is the one with the plain value
+            _withoutValue.Add(values.Key);
+            refused.Remove(values.Last());
+        }
+
+        return suite with
+        {
+            Cases = [.. suite.Cases.Where(c => !refused.ContainsKey(c))],
+            LeftOut = [.. refused.GroupBy(r => (CodecId: r.Key is ResponseRoundTripCase value ? value.CodecId : ((NegativeWireCase)r.Key).CodecId, Reason: r.Value)).Select(g => new LeftOutEntry(g.Key.CodecId, g.Key.Reason, g.Count()))],
+        };
+    }
+
     public async Task<IReadOnlyList<CaseResult>> ExecuteAllAsync(ConformanceSuite suite, CancellationToken cancellationToken)
     {
         var results = new List<CaseResult>(suite.Cases.Count);
@@ -97,7 +164,20 @@ public sealed class ConformanceExecutor(RunnerClient dotnet, RunnerClient node, 
         };
     }
 
-    private static string Fail(RunnerFailure f) => $"{f.Code.ToString().ToLowerInvariant()} ({f.SafeMessageId}) at '{f.Path}'";
+    private static string Fail(RunnerFailure f) => $"{f.Code.ToString().ToLowerInvariant()} ({f.SafeMessageId}) at '{f.Path}'" + Explain(f.SafeMessageId);
+
+    /// <summary>What a type of the application did, where that is why a case fails.</summary>
+    private static string Explain(string id)
+    {
+        var at = id.IndexOf('@', StringComparison.Ordinal);
+        var type = at < 0 ? "a type of the application" : $"'{id[(at + 1)..]}'";
+        string Thrown(string prefix) => id[prefix.Length..(at < 0 ? id.Length : at)];
+        return id.StartsWith(RunnerProtocol.RefusedValue, StringComparison.Ordinal) ? $": {type} threw {Thrown(RunnerProtocol.RefusedValue)} for this value"
+            : id.StartsWith(RunnerProtocol.RefusedBody, StringComparison.Ordinal) ? $": {type} threw {Thrown(RunnerProtocol.RefusedBody)} as the server read this body, which the contract lets a client send"
+            : id.StartsWith(RunnerProtocol.UnsupportedType, StringComparison.Ordinal) ? $": System.Text.Json writes {type} and does not read it, and the runner found no other way to make one"
+            : id == RunnerProtocol.ReadAsBaseType ? ": the server found no derived type in this body and read it as the base type"
+            : "";
+    }
 
     private async Task<(bool? Equal, string Detail)> CompareAsync(RunnerClient runner, string equivalenceId, string profileId, JsonValue a, JsonValue b, CancellationToken ct)
     {
@@ -140,7 +220,8 @@ public sealed class ConformanceExecutor(RunnerClient dotnet, RunnerClient node, 
         var (wire, wf) = await StepAsync(dotnet, RunnerAction.DotnetWrite, c.CodecId, c.ProfileId, context, [c.Domain], ct).ConfigureAwait(false);
         if (wf is not null)
         {
-            return new CaseResult(c.Id, c.Category, CaseStatus.Failed, $"dotnet-write rejected {DomainAst.Describe(c.Domain)}: {Fail(wf)}");
+            return new CaseResult(c.Id, c.Category, CaseStatus.Failed, $"dotnet-write rejected {DomainAst.Describe(c.Domain)}: {Fail(wf)}"
+                + (_withoutValue.Contains(c.CodecId) ? ", and refuses every other value the suite has for this codec" : ""));
         }
 
         var (decoded, df) = await StepAsync(node, RunnerAction.TsDecodeResponse, c.CodecId, c.ProfileId, context, [wire!], ct).ConfigureAwait(false);
