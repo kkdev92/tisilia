@@ -575,7 +575,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
         catch (Exception e) when (e is InvalidOperationException or NotSupportedException)
         {
-            bag.Error(TisiliaCodes.UnresolvedReference, "SV03", path, $"System.Text.Json cannot resolve metadata for '{type}': {e.Message}");
+            bag.Error(TisiliaCodes.UnresolvedReference, "SV03", path, $"System.Text.Json cannot resolve metadata for '{type}': {e.Message}", [type.FullName ?? type.Name],
+                "correct what the message names; the server fails the same way when it reads or writes the type");
             return null;
         }
 
@@ -637,10 +638,16 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return null;
         }
 
-        if (info.Kind == JsonTypeInfoKind.Object && info.PolymorphismOptions is null && FrameworkObjectProblem(type, info) is { } frameworkProblem)
+        if (UndescribedForm(type, info) is var (form, instead))
         {
             _cache[key] = null;
-            return Unsupported(type, path, frameworkProblem);
+            return Unsupported(type, path, $"type '{type}' is {form}, which the contract does not describe", instead);
+        }
+
+        if (info.Kind == JsonTypeInfoKind.Object && info.PolymorphismOptions is null && FrameworkObjectProblem(type, info) is var (frameworkProblem, frameworkFix))
+        {
+            _cache[key] = null;
+            return Unsupported(type, path, frameworkProblem, frameworkFix);
         }
 
         // a request type must be one System.Text.Json can create: an interface, an abstract class, a type without a usable constructor or a
@@ -662,7 +669,9 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 JsonTypeInfoKind.Dictionary => MapDictionary(type, annotated, info, direction, path, position, variant),
                 JsonTypeInfoKind.Object => MapObject(type, annotated, info, direction, path),
                 _ when type.IsEnum => MapEnum(type),
-                _ => Unsupported(type, path, $"type '{type}' (JsonTypeInfoKind.None with converter {info.Converter.GetType().Name}) is not a standard Tisilia type; it needs a qualified additional codec — Int128, UInt128, Half, Uri and Version have one: TisiliaOptions.Codecs.AddAdditionalCodecs(contentRoot)"),
+                _ => Unsupported(type, path, $"type '{type}' ({TisiliaContractExporter.FriendlyName(info.Converter.GetType())}) is not a standard Tisilia type",
+                    type == typeof(Int128) || type == typeof(UInt128) || type == typeof(Half) || type == typeof(Uri) || type == typeof(Version)
+                        ? "register the additional codecs, which have one for it: TisiliaOptions.Codecs.AddAdditionalCodecs(contentRoot)" : OtherType),
             };
             _cache[key] = result;
             if (result is not null)
@@ -678,10 +687,36 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    private TypeUse? Unsupported(Type type, string path, string message)
+    private TypeUse? Unsupported(Type type, string path, string message, string? fix = null)
     {
-        bag.Error(TisiliaCodes.UnresolvedReference, "SV03", path, message, [type.FullName ?? type.Name]);
+        bag.Error(TisiliaCodes.UnresolvedReference, "SV03", path, message, [type.FullName ?? type.Name], fix);
         return null;
+    }
+
+    private const string OtherType = "use a builtin scalar (decimal, double, string ...) or a type of your own with the members the client needs, or give the type a converter of your own with a paired codec (TisiliaOptions.Codecs.AddPaired)";
+
+    /// <summary>
+    /// What System.Text.Json writes for a type through a converter of its own, in a form that the metadata of the type does not show, and
+    /// what to use in its place: a C# union, and the unions and options of F# (FSharpCoreReflectionProxy.DetectFSharpKind, dotnet/runtime
+    /// v11.0.0), whose metadata has their .NET properties.
+    /// </summary>
+    private static (string Form, string Fix)? UndescribedForm(Type type, JsonTypeInfo info)
+    {
+        if (info.Kind == JsonTypeInfoKind.Union)
+        {
+            return ("a union, whose JSON is that of the case it holds", "make the cases derived types of one base, with [JsonDerivedType] and a discriminator for each, or answer them in operations of their own");
+        }
+
+        if (type.IsGenericType && type.GetGenericTypeDefinition().FullName is "Microsoft.FSharp.Core.FSharpOption`1" or "Microsoft.FSharp.Core.FSharpValueOption`1")
+        {
+            return ("an F# option, whose JSON is its value or null", "use a type with null, whose JSON is the same: Nullable<T>, or a reference type");
+        }
+
+        const int kindMask = 31, sumType = 1; // SourceConstructFlags of FSharp.Core
+        return info.Kind == JsonTypeInfoKind.Object && type.GetCustomAttributes(inherit: true).FirstOrDefault(a => a.GetType().FullName == "Microsoft.FSharp.Core.CompilationMappingAttribute") is { } mapping
+            && mapping.GetType().GetProperty("SourceConstructFlags")?.GetValue(mapping) is { } flags && (Convert.ToInt32(flags, System.Globalization.CultureInfo.InvariantCulture) & kindMask) == sumType
+            ? ("an F# union, whose JSON is the name of the case, with its fields where it has any", "make the cases derived types of one base, with [<JsonDerivedType>] and a discriminator for each, or give the union a converter of your own with a paired codec (TisiliaOptions.Codecs.AddPaired)")
+            : null;
     }
 
     /// <summary>
@@ -690,7 +725,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     /// additional codec. KeyValuePair, DictionaryEntry and the tuples are documented object contracts; a value tuple
     /// has members only when fields are included.
     /// </summary>
-    private string? FrameworkObjectProblem(Type type, JsonTypeInfo info)
+    private (string Problem, string Fix)? FrameworkObjectProblem(Type type, JsonTypeInfo info)
     {
         var assembly = type.Assembly.GetName().Name ?? "";
         if (!(assembly == "System.Private.CoreLib" || assembly.StartsWith("System.", StringComparison.Ordinal)) || !(type.Namespace ?? "").StartsWith("System", StringComparison.Ordinal))
@@ -706,14 +741,14 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         if ((definition.FullName ?? "").StartsWith("System.ValueTuple`", StringComparison.Ordinal))
         {
-            return info.Properties.Count > 0 ? null : "a value tuple has no serializable members unless JsonSerializerOptions.IncludeFields is set; System.Text.Json writes it as {}";
+            return info.Properties.Count > 0 ? null : ("a value tuple has no serializable members unless JsonSerializerOptions.IncludeFields is set; System.Text.Json writes it as {}", "use a record with the members the client needs, or set IncludeFields");
         }
 
         return type == typeof(System.Numerics.BigInteger) || type == typeof(System.Net.IPAddress) || type == typeof(System.Text.Rune)
             || type == typeof(System.Net.IPNetwork) || type == typeof(Index) || type == typeof(Range) || type == typeof(System.Numerics.Complex)
             || type == typeof(TimeZoneInfo) || type == typeof(System.Globalization.CultureInfo)
-            ? $"'{type}' has no System.Text.Json converter: it would be written as its public properties. Tisilia ships one with an additional codec: add it to the JSON options (options.AddTisiliaAdditionalConverters()) and register the codecs (TisiliaOptions.Codecs.AddAdditionalCodecs(contentRoot))"
-            : $"'{type}' is a .NET framework type without a System.Text.Json converter: it would be written as its public properties and is not a data contract (it needs a certified additional codec)";
+            ? ($"'{type}' has no System.Text.Json converter: it would be written as its public properties", "add the converter Tisilia ships to the JSON options (options.AddTisiliaAdditionalConverters()) and register its codec (TisiliaOptions.Codecs.AddAdditionalCodecs(contentRoot))")
+            : ($"'{type}' is a .NET framework type without a System.Text.Json converter: it would be written as its public properties and is not a data contract", OtherType);
     }
 
     /// <summary>Why System.Text.Json cannot deserialize the type, or null when it can (abstract/interface types, no usable constructor, read-only or abstract collections).</summary>
@@ -1001,7 +1036,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
         else if (keyScalar is null || keyScalar is "bytes" or "json-value")
         {
-            return Unsupported(type, path, $"dictionary key type '{keyType}' has no key codec; register a key-capable codec");
+            return Unsupported(type, path, $"dictionary key type '{keyType}' has no key codec", "use string, an integer, a Guid, a date or an enum as the key, or register a codec with a key form (TisiliaOptions.Codecs.AddPaired)");
         }
         else
         {
@@ -1055,7 +1090,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         catch (InvalidOperationException e)
         {
             only = null;
-            bag.Error(TisiliaCodes.EnumInvalid, "SV49", path, $"System.Text.Json cannot write the keys of enum '{keyType}' with DictionaryKeyPolicy: {e.Message}", [keyType.FullName ?? keyType.Name]);
+            bag.Error(TisiliaCodes.EnumInvalid, "SV49", path, $"System.Text.Json cannot write the keys of enum '{keyType}' with DictionaryKeyPolicy: {e.Message}", [keyType.FullName ?? keyType.Name],
+                "correct what the message names in the policy; the server fails the same way when it writes such a key");
             return null;
         }
 
@@ -1295,9 +1331,12 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return MapPolymorphic(type, annotated, poly, direction, path);
         }
 
-        // Populate (type-level attribute or options preference) applies to every member that can be populated; each such member
-        // needs a registered behavior, resolved below per member
-        var typePopulate = info.PreferredPropertyObjectCreationHandling == JsonObjectCreationHandling.Populate || profile.Options.PreferredObjectCreationHandling == JsonObjectCreationHandling.Populate;
+        // Populate, set for the type or for all types, applies to every member that can be populated (JsonPropertyInfo
+        // .DetermineEffectiveObjectCreationHandlingForProperty, dotnet/runtime v11.0.0); each such member needs a registered behavior,
+        // resolved below per member. The setting for all types leaves out a type that is built through constructor parameters
+        var builtThroughParameters = info.CreateObject is null && info.Properties.Any(p => p.AssociatedParameter is not null);
+        var typePopulate = (info.PreferredPropertyObjectCreationHandling ?? (builtThroughParameters ? JsonObjectCreationHandling.Replace : profile.Options.PreferredObjectCreationHandling)) == JsonObjectCreationHandling.Populate
+            && info.PolymorphismOptions?.DerivedTypes.Any(d => d.TypeDiscriminator is not null) != true;
 
         // The effect of constructors, initializers and serialization callbacks is registered per type; callbacks
         // (IJsonOnDeserializing etc.) are detected and need a registration, other kinds are declared by the application
@@ -1306,7 +1345,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var typeRegistration = options.Behaviors.FindType(type);
         if (hasCallbacks && typeRegistration?.Kind != BehaviorKind.Callback)
         {
-            bag.Error(TisiliaCodes.BehaviorEffect, "SV19", path, $"type '{type}' has serialization callbacks (IJsonOnDeserializing etc.) whose effect is not described; register a BehaviorRegistration of kind 'callback' for the type (identity, normalized with a projection, or opaque)", [NeutralModelId(type)]);
+            bag.Error(TisiliaCodes.BehaviorEffect, "SV19", path, $"type '{type}' has serialization callbacks (IJsonOnDeserializing etc.) whose effect is not described", [NeutralModelId(type)],
+                "register a BehaviorRegistration of kind 'callback' for the type: identity, normalized with a projection, or opaque");
             return null;
         }
 
@@ -1372,7 +1412,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
             // Populate reuses the initialized instance through the getter, so a get-only collection/object member is readable on the
             // server (learn.microsoft.com "Populate initialized properties": read-only properties can be populated)
-            var populate = (prop.ObjectCreationHandling ?? (typePopulate ? JsonObjectCreationHandling.Populate : JsonObjectCreationHandling.Replace)) == JsonObjectCreationHandling.Populate && CanPopulate(prop.PropertyType);
+            var populate = prop.ObjectCreationHandling == JsonObjectCreationHandling.Populate || (prop.ObjectCreationHandling is null && typePopulate && CanPopulate(prop));
             var canRead = prop.Set is not null || prop.AssociatedParameter is not null || (populate && prop.Get is not null);
             var canWrite = prop.Get is not null;
             // System.Text.Json (JsonPropertyInfo.DetermineSerializationCapabilities, v11.0.0): without a [JsonIgnore] of its own or of
@@ -1417,7 +1457,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             // delegate that needs a registration (the predicate of a [JsonIgnore] condition is System.Text.Json's, which the condition describes)
             if (direction == WireDirection.ServerWrite && ownPredicate && memberRegistration?.Kind != BehaviorKind.ShouldSerialize && wrapper is null)
             {
-                bag.Error(TisiliaCodes.BehaviorEffect, "SV19", pPath, $"property '{type.Name}.{prop.Name}' has a ShouldSerialize delegate whose condition is not described{(replaced is null ? "" : $" (it decides instead of {replaced})")}; register a BehaviorRegistration of kind 'should-serialize' for the member", [id]);
+                bag.Error(TisiliaCodes.BehaviorEffect, "SV19", pPath, $"property '{type.Name}.{prop.Name}' has a ShouldSerialize delegate whose condition is not described{(replaced is null ? "" : $" (it decides instead of {replaced})")}", [id],
+                    "register a BehaviorRegistration of kind 'should-serialize' for the member");
                 failed = true;
                 continue;
             }
@@ -1660,7 +1701,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     {
         if (poly.UnknownDerivedTypeHandling != JsonUnknownDerivedTypeHandling.FailSerialization)
         {
-            bag.Error(TisiliaCodes.UnresolvedReference, "SV03", path, $"polymorphic type '{type}' uses UnknownDerivedTypeHandling.{poly.UnknownDerivedTypeHandling}; falling back to the base type loses information and needs an explicit projection", [NeutralModelId(type)]);
+            bag.Error(TisiliaCodes.UnresolvedReference, "SV03", path, $"polymorphic type '{type}' uses UnknownDerivedTypeHandling.{poly.UnknownDerivedTypeHandling}; falling back to the base type loses information", [NeutralModelId(type)],
+                "leave UnknownDerivedTypeHandling at FailSerialization and name every derived type with [JsonDerivedType(typeof(...), \"name\")]");
             return null;
         }
 
@@ -1683,7 +1725,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         {
             if (derived.TypeDiscriminator is null)
             {
-                bag.Error(TisiliaCodes.TaggedUnionInvalid, "SV13", path, $"derived type '{derived.DerivedType}' of '{type}' has no discriminator; untagged derived types cannot be dispatched", [NeutralModelId(type)]);
+                bag.Error(TisiliaCodes.TaggedUnionInvalid, "SV13", path, $"derived type '{derived.DerivedType}' of '{type}' has no discriminator; untagged derived types cannot be dispatched", [NeutralModelId(type)],
+                    "give the derived type a discriminator: [JsonDerivedType(typeof(...), \"name\")]");
                 return null;
             }
 
@@ -1739,7 +1782,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         if (variants.Count == 0)
         {
-            return Unsupported(type, path, $"polymorphic type '{type}' declares no derived types");
+            return Unsupported(type, path, $"polymorphic type '{type}' declares no derived types", "name every derived type with [JsonDerivedType(typeof(...), \"name\")], or leave out [JsonPolymorphic]");
         }
 
         builder.AddType(new Model { Id = id, TsName = Names.Object(id, type, annotated, direction), ClrIdentity = CleanName(type, annotated), Shape = new UnionShape { Variants = variants } });
@@ -2291,16 +2334,33 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     }
 
     /// <summary>Whether System.Text.Json can populate a member of this type (collections and objects are reused; scalars never are).</summary>
-    private bool CanPopulate(Type propertyType)
+    private bool CanPopulate(JsonPropertyInfo prop)
     {
+        var type = prop.PropertyType;
+        if (prop.Get is null || prop.CustomConverter is not null
+            || (prop.Set is null && (type.IsValueType || (prop.AttributeProvider is FieldInfo ? profile.Options.IgnoreReadOnlyFields : profile.Options.IgnoreReadOnlyProperties))))
+        {
+            return false;
+        }
+
         try
         {
-            return profile.Options.GetTypeInfo(propertyType).Kind != JsonTypeInfoKind.None;
+            return profile.Options.GetTypeInfo(type).Kind is var kind && (kind == JsonTypeInfoKind.Object || (kind != JsonTypeInfoKind.None && !IsBuiltAnew(type)));
         }
         catch (Exception e) when (e is InvalidOperationException or NotSupportedException)
         {
             return false;
         }
+    }
+
+    /// <summary>The collections that System.Text.Json always builds anew; the converter of every other has CanPopulate (dotnet/runtime v11.0.0).</summary>
+    private static bool IsBuiltAnew(Type type)
+    {
+        var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+        return type.IsArray || definition.Namespace is "System.Collections.Immutable" or "Microsoft.FSharp.Collections"
+            || definition == typeof(System.Collections.IEnumerable) || definition == typeof(System.Collections.ICollection) || definition == typeof(IEnumerable<>)
+            || definition == typeof(IReadOnlyCollection<>) || definition == typeof(IReadOnlyList<>) || definition == typeof(IReadOnlySet<>) || definition == typeof(IReadOnlyDictionary<,>)
+            || definition == typeof(IAsyncEnumerable<>) || definition == typeof(Memory<>) || definition == typeof(ReadOnlyMemory<>);
     }
 
     /// <summary>Behavior kinds whose effect shows when the server writes (the projection then maps the response model); every other kind acts on the read side.</summary>
@@ -2324,13 +2384,15 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var normalized = reg.Effect == BehaviorEffect.Normalized;
         if (normalized && (reg.ProjectionDotnetExport is null || reg.ProjectionTypescriptExport is null))
         {
-            bag.Error(TisiliaCodes.BehaviorEffect, "SV19", pPath, $"behavior for '{clrPath}': effect 'normalized' requires projection exports for both .NET and TypeScript", [modelId]);
+            bag.Error(TisiliaCodes.BehaviorEffect, "SV19", pPath, $"behavior for '{clrPath}': effect 'normalized' requires projection exports for both .NET and TypeScript", [modelId],
+                "set ProjectionDotnetExport and ProjectionTypescriptExport of the registration, or declare the effect opaque");
             return null;
         }
 
         if (reg.Effect != BehaviorEffect.Identity && (reg.ModuleId is null || reg.DotnetBehaviorExport is null))
         {
-            bag.Error(TisiliaCodes.BehaviorEffect, "SV19", pPath, $"behavior for '{clrPath}': a {reg.Effect.ToString().ToLowerInvariant()} effect must name the module and .NET export that implements it; only an identity effect may use the builtin implementation", [modelId]);
+            bag.Error(TisiliaCodes.BehaviorEffect, "SV19", pPath, $"behavior for '{clrPath}': a {reg.Effect.ToString().ToLowerInvariant()} effect must name the module and .NET export that implements it; only an identity effect may use the builtin implementation", [modelId],
+                "set ModuleId and DotnetBehaviorExport of the registration");
             return null;
         }
 
@@ -2346,7 +2408,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 var codec = options.Codecs.Paired.FirstOrDefault(c => c.ModuleId == reg.ModuleId);
                 if (codec is null && reg.Artifacts.Count == 0)
                 {
-                    bag.Error(TisiliaCodes.ModuleArtifact, "SV44", pPath, $"behavior for '{clrPath}': module '{reg.ModuleId}' is not registered by a paired codec and the registration declares no artifacts", [reg.ModuleId]);
+                    bag.Error(TisiliaCodes.ModuleArtifact, "SV44", pPath, $"behavior for '{clrPath}': module '{reg.ModuleId}' is not registered by a paired codec and the registration declares no artifacts", [reg.ModuleId],
+                        "list the files of the module in the Artifacts of the registration");
                     return null;
                 }
 

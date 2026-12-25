@@ -26,7 +26,7 @@ internal static class ResolvedRoutes
         RouteParameter Parameter(RoutePatternParameterPart part)
         {
             var parameter = parameters.SingleOrDefault(p => p.Location == ParameterLocation.Path && p.Name.Equals(part.Name, StringComparison.OrdinalIgnoreCase))
-                ?? throw new NotSupportedException($"Route parameter '{part.Name}' has no uniquely resolved binder");
+                ?? throw new NotSupportedException($"route value '{part.Name}' has no parameter");
             foreach (var policy in part.ParameterPolicies)
             {
                 // Resolve policies, but do not call TransformOutbound: the client supplies the incoming route value.
@@ -36,7 +36,7 @@ internal static class ResolvedRoutes
             var hasDefault = pattern.Defaults.TryGetValue(part.Name, out var value);
             if (value is not null && value is not (string or bool or char or byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal or Guid))
             {
-                throw new NotSupportedException($"Route parameter '{part.Name}' has a non-scalar runtime default");
+                throw new NotSupportedException($"the default of route value '{part.Name}' is a {value.GetType().Name}, not text, a number, a boolean or a Guid");
             }
             return new RouteParameter
             {

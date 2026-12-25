@@ -52,10 +52,12 @@ public sealed partial class TisiliaContractExporter
             if (endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is not { } action) { continue; }
             foreach (var parameter in action.Parameters.OfType<ControllerParameterDescriptor>())
             {
-                if (parameter.BindingInfo?.BinderType is not { } binderType || declarations.ForModelBinder(binderType) is not { } reads) { continue; }
-                var modelName = parameter.BindingInfo.BinderModelName ?? parameter.Name;
+                // [ModelBinder] names the binder, or a provider of the application supplies it
+                var supplied = parameter.BindingInfo?.BinderType is null ? MvcParts.SuppliedBinder(services, MvcModels.Metadata(parameter, services.GetRequiredService<IModelMetadataProvider>()), parameter) : null;
+                if ((parameter.BindingInfo?.BinderType ?? supplied?.GetType()) is not { } binderType || declarations.ForModelBinder(binderType) is not { } reads) { continue; }
+                var modelName = parameter.BindingInfo?.BinderModelName ?? parameter.Name;
                 probes.Add(await ProbeAsync(operationId, parameter.Name, $"model binder {FriendlyName(binderType)}", reads, modelName, endpoint,
-                    context => InvokeModelBinderAsync(binderType, parameter, modelName, context), cancellationToken));
+                    context => InvokeModelBinderAsync(supplied ?? (IModelBinder)ActivatorUtilities.CreateInstance(context.Services, binderType), parameter, modelName, context), cancellationToken));
             }
         }
         return probes;
@@ -99,9 +101,8 @@ public sealed partial class TisiliaContractExporter
         await (Task)result.GetType().GetMethod("AsTask")!.Invoke(result, null)!;
     }
 
-    private async Task InvokeModelBinderAsync(Type binderType, ControllerParameterDescriptor parameter, string modelName, RecordingContext recording)
+    private async Task InvokeModelBinderAsync(IModelBinder binder, ControllerParameterDescriptor parameter, string modelName, RecordingContext recording)
     {
-        var binder = (IModelBinder)ActivatorUtilities.CreateInstance(recording.Services, binderType);
         var metadata = services.GetRequiredService<IModelMetadataProvider>().GetMetadataForType(parameter.ParameterType);
         var actionContext = new ActionContext(recording.Context, new RouteData(recording.Context.Request.RouteValues), new ActionDescriptor());
         var bindingContext = DefaultModelBindingContext.CreateBindingContext(actionContext, new RecordingValueProvider(recording), metadata, parameter.BindingInfo, modelName);

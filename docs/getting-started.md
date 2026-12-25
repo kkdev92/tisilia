@@ -497,6 +497,17 @@ serve is a model on each side, and the TypeScript name of MVC's has a number (`O
 other settings on each side (two `JsonStringEnumConverter`s with different naming policies) is reported (SV16): give both
 sides the same converter settings.
 
+MVC reads and writes a body with the first of its formatters that takes the type and the media type, and the contract follows
+it. A `SystemTextJsonInputFormatter` or `SystemTextJsonOutputFormatter` that the application adds with options of its own
+gives the bodies the form of those options. The contract cannot tell what another formatter makes of a type, such as the ones
+that `AddNewtonsoftJson()` puts in the place of System.Text.Json's, or your own: the client sends and receives such JSON as
+bytes, and export names the formatter (SV29). Leave `application/json` to System.Text.Json to have the values. A formatter for
+a media type such as `application/vnd.example+json` alone, placed before MVC's, writes that one for a client that asks for
+`application/json` too: override its `CanWriteType` so that it takes only the types it is for. Export warns as well where the
+application replaces another part of MVC that decides over a value, and says what to declare: a model binder provider or a value
+provider factory (SV30), and an `IClientErrorFactory` (SV34), whose type `[ProducesErrorResponseType(typeof(T))]` names. It does
+not see what a result filter makes of a response.
+
 **Names.** A model is named after its C# type and the direction it travels in: `OrderRequest` is what the server reads,
 `OrderResponse` what it writes. An enum has one name for both. Types that would share a name are all named with the part of
 their declaring type or namespace that tells them apart: `Orders.Item` and `Billing.Item` are `OrdersItemResponse` and
@@ -581,9 +592,9 @@ offsets than the declared one, and `tisilia doctor` reports both zones.
 
 Finite raw/file uploads, scalar/complex form binding, buffered/incremental downloads, typed SSE and the XML bodies of MVC's
 XmlSerializer formatters are supported (examples below). A body that another MVC input or output formatter reads or writes
-in a format other than JSON (DataContractSerializer, a custom formatter), or an XmlSerializer body whose type has a form the
-client does not write or read ([XML bodies](#xml-bodies)), is exported as binary content of that media type with a warning
-that names the reason: the client sends the bytes it is given and receives the bytes the server writes, and the contract
+(DataContractSerializer, a custom formatter, the JSON ones of `AddNewtonsoftJson()`), or an XmlSerializer body whose type has a
+form the client does not write or read ([XML bodies](#xml-bodies)), is exported as binary content of that media type with a
+warning that names the reason: the client sends the bytes it is given and receives the bytes the server writes, and the contract
 does not describe their shape. A minimal API reads and writes models as JSON only, so a model body declared with another
 format there is diagnosed, as is a body no formatter reads.
 
@@ -869,6 +880,9 @@ the condition, and the member is always written. The program in `tests/oracle/Sh
 
 The source-generated contexts ASP.NET Core inserts itself (problem details, OpenAPI, the Identity endpoints) need no
 registration, nor does an application's own source-generated `JsonSerializerContext`, which the contract records as it is.
+Neither does a `JsonNamingPolicy` of your own: the contract has the names it gives, and its type. An encoder made with
+`JavaScriptEncoder.Create(…)` decides only what is escaped, which a client reads as the same text; export refuses a class
+derived from `JavaScriptEncoder` (SV16).
 
 ### Custom binding declarations
 
@@ -888,7 +902,9 @@ builder.Services.AddTisilia(o =>
 Each declared value is a route, query or header parameter of a builtin scalar type (or an array or list of one). The client
 writes the scalar's canonical text; the application's code parses it, so its binder carries the server acceptance
 `server-parsed`. `RequestReads.ModelName` (namespace `Tisilia.AspNetCore.Bindings`) stands for the name a model binder binds
-under (the parameter name, or `[ModelBinder(Name)]`). A declared route value must be a single parameter of the route.
+under (the parameter name, or `[ModelBinder(Name)]`). Where the route has a parameter of that name, a binder is given its
+value and not the one of the query string, and so is the declared one. A declared route value must be a single parameter of the
+route. The binders that `MvcOptions.ModelBinderProviders` supplies for a type are declared in the same way.
 
 `tisilia doctor` (below) with `--allow-execute-binders` calls every declared binding with a request that records
 the query values, headers, cookies, body and form it reads (and, for a model binder, the names it asks its value provider for),
@@ -905,10 +921,13 @@ var orders = app.MapGroup("/orders")
 ```
 
 Each read is a typed parameter of every operation under it (`client.ordersCreate({ "Idempotency-Key": guid("…") })`), with
-the server acceptance `server-parsed`. `WithTisiliaRequestHeaders` allows headers a caller passes through without a type:
+the server acceptance `server-parsed`. A route value that no handler takes, such as the tenant of `/{tenant}/orders`, is
+declared the same way (`reads.Route<string>("tenant")`); export refuses a route with one that nothing declares. A value that a
+parameter of the handler binds as well is one parameter in the client, and a required one where either of the two needs it:
+declare the read with the type of that parameter, or as a `string`. `WithTisiliaRequestHeaders` allows headers a caller passes through without a type:
 the client's `headers` option (`client.ordersList(args, { headers: [["accept-language", "ja"]] })`) and the headers the Nuxt
-module forwards during SSR. A header a browser cannot set, a credential header (the credential provider supplies those) or
-a header that is also a parameter of the operation is refused (SV32). Both also apply to the builder `MapControllers` returns.
+module forwards during SSR. A header a browser cannot set or a credential header (the credential provider supplies those) is
+refused (SV32), and one that is a parameter of an operation comes from its arguments there. Both also apply to the builder `MapControllers` returns.
 
 ### Models of a controller action
 

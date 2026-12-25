@@ -194,9 +194,9 @@ public sealed class EnumFormTests : IDisposable
         await using var app = await StartAsync(app => app.MapPost("/levels", (Levels value) => TypedResults.Ok(value)).WithTisiliaOperation("levels"),
             json: o => o.DictionaryKeyPolicy = new PaddedNames());
         var errors = Export(app).Diagnostics.Items.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-        // a policy of the application's own is refused as such; what it makes of this enum is said too, for each direction
-        Assert.Equal(["SV16", "SV49", "SV49"], errors.Select(d => d.Rule).Order(StringComparer.Ordinal));
-        Assert.All(errors.Where(d => d.Rule == "SV49"), d => Assert.Contains("cannot write the keys of enum", d.Message, StringComparison.Ordinal));
+        // said for each direction
+        Assert.Equal(["SV49", "SV49"], errors.Select(d => d.Rule));
+        Assert.All(errors, d => Assert.Contains("cannot write the keys of enum", d.Message, StringComparison.Ordinal));
 
         // System.Text.Json refuses a name with white space around it when it writes one
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };

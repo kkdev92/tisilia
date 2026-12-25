@@ -119,14 +119,24 @@ public sealed class ProfileContext
             new() { Name = "generation-options", Value = GenerationOptions(context.Options), Confidential = false },
             new() { Name = "fast-path", Value = string.Join(",", fastPath), Confidential = false },
         ];
-        var name = string.Concat((type.FullName ?? type.Name).Select(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' ? c : '-'));
-        var id = profileId + ".resolver." + name;
+        return AddBinding(builder, profileId + ".resolver.", type, BindingKind.Resolver, Builtins.ResolverStjSourceGenerated, entries);
+    }
+
+    /// <summary>The name of a type as C# writes it, without the assemblies of its type arguments, whose versions are no part of a contract.</summary>
+    private static string TypeName(Type t) => t.IsGenericType
+        ? (t.GetGenericTypeDefinition().FullName ?? t.Name).Split('`')[0] + "<" + string.Join(",", t.GetGenericArguments().Select(TypeName)) + ">"
+        : t.FullName ?? t.Name;
+
+    /// <summary>The id of the binding of a part of the application's options, which records what the contract depends on.</summary>
+    private static string AddBinding(ContractBuilder builder, string prefix, Type type, BindingKind kind, string implementation, BindingContextEntry[] entries)
+    {
+        var id = prefix + string.Concat(TypeName(type).Select(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' ? c : '-'));
         var binding = new Binding
         {
             Id = id.Length <= 160 ? id : id[..160],
-            Kind = BindingKind.Resolver,
+            Kind = kind,
             Version = TisiliaJson.DraftVersion + ".0",
-            Implementation = new BuiltinImpl { Id = Builtins.ResolverStjSourceGenerated },
+            Implementation = new BuiltinImpl { Id = implementation },
             SettingsDigest = TisiliaHash.Sha256OfBytes(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", entries.Select(e => e.Name + "=" + e.Value)))),
             DependencyIds = [],
             Context = entries,
@@ -134,10 +144,6 @@ public sealed class ProfileContext
         binding = builder.FindEquivalentBinding(binding) ?? binding;
         builder.AddBinding(binding);
         return binding.Id;
-
-        static string TypeName(Type t) => t.IsGenericType
-            ? (t.GetGenericTypeDefinition().FullName ?? t.Name).Split('`')[0] + "<" + string.Join(",", t.GetGenericArguments().Select(TypeName)) + ">"
-            : t.FullName ?? t.Name;
     }
 
     /// <summary>The settings of the options a context was generated with that decide whether its fast path can run (and what it writes).</summary>
@@ -217,11 +223,17 @@ public sealed class ProfileContext
         // a second profile with the same name-matching settings shares the binding: one claim per scope (SV24)
         nameMatching = builder.FindEquivalentBinding(nameMatching) ?? nameMatching;
         builder.AddBinding(nameMatching);
-        var naming = NamingPolicyId(copy.PropertyNamingPolicy, id, "propertyNamingPolicyId", bag, path);
-        var keyNaming = NamingPolicyId(copy.DictionaryKeyPolicy, id, "dictionaryKeyPolicyId", bag, path);
-        var encoder = copy.Encoder is null || copy.Encoder == JavaScriptEncoder.Default ? Builtins.EncoderDefault
-            : copy.Encoder == JavaScriptEncoder.UnsafeRelaxedJsonEscaping ? Builtins.EncoderUnsafeRelaxed
-            : Unsupported(bag, path + "/options/encoderId", $"profile '{id}': custom JavaScriptEncoder '{copy.Encoder.GetType().Name}' requires an encoder binding", Builtins.EncoderDefault);
+        var naming = NamingPolicyId(builder, copy.PropertyNamingPolicy, id);
+        var keyNaming = NamingPolicyId(builder, copy.DictionaryKeyPolicy, id);
+        // the default and what JavaScriptEncoder.Create returns, for any characters it leaves as they are, write an escape for the rest: a
+        // reader of JSON gets one text from both
+        var encoder = copy.Encoder == JavaScriptEncoder.UnsafeRelaxedJsonEscaping ? Builtins.EncoderUnsafeRelaxed : Builtins.EncoderDefault;
+        if (copy.Encoder is { } own && own.GetType().Assembly != typeof(JavaScriptEncoder).Assembly)
+        {
+            bag.Error(TisiliaCodes.ProfileResolution, "SV16", path + "/options/encoderId", $"profile '{id}': the strings of the JSON are what '{own.GetType().Name}' makes of them, a JavaScriptEncoder of the application, whose text the contract cannot describe", [id],
+                "use JavaScriptEncoder.Create(...) with the characters to leave as they are, JavaScriptEncoder.UnsafeRelaxedJsonEscaping or no encoder");
+        }
+
         var resolvers = new List<string>();
         foreach (var resolver in copy.TypeInfoResolverChain)
         {
@@ -252,7 +264,8 @@ public sealed class ProfileContext
             }
             else
             {
-                bag.Error(TisiliaCodes.ProfileResolution, "SV16", path + "/options/resolverIds", $"profile '{id}': custom IJsonTypeInfoResolver '{resolver.GetType().Name}' (or contract modifiers) requires a resolver binding", [id]);
+                bag.Error(TisiliaCodes.ProfileResolution, "SV16", path + "/options/resolverIds", $"profile '{id}': custom IJsonTypeInfoResolver '{resolver.GetType().Name}' (or contract modifiers) requires a resolver binding", [id],
+                    "register what it changes with TisiliaOptions.Resolvers.Add(new ResolverRegistration { ... }), or use attributes on the types ([JsonPropertyName], [JsonIgnore], [JsonDerivedType]), which the contract reads itself");
             }
         }
 
@@ -331,13 +344,7 @@ public sealed class ProfileContext
         return ctx;
     }
 
-    private static string Unsupported(DiagnosticBag bag, string path, string message, string fallback)
-    {
-        bag.Error(TisiliaCodes.ProfileResolution, "SV16", path, message);
-        return fallback;
-    }
-
-    private static string NamingPolicyId(JsonNamingPolicy? policy, string profileId, string field, DiagnosticBag bag, string path)
+    private static string NamingPolicyId(ContractBuilder builder, JsonNamingPolicy? policy, string profileId)
     {
         if (policy is null)
         {
@@ -369,8 +376,9 @@ public sealed class ProfileContext
             return "tisilia.naming.kebab-case-upper@0.1";
         }
 
-        bag.Error(TisiliaCodes.ProfileResolution, "SV16", path + "/options/" + field, $"profile '{profileId}': custom JsonNamingPolicy '{policy.GetType().Name}' requires a naming-policy binding", [profileId]);
-        return Builtins.NamingNone;
+        // the metadata of a type has the names that a policy of the application gives its members, and so has the contract
+        var type = policy.GetType();
+        return AddBinding(builder, profileId + ".naming.", type, BindingKind.NamingPolicy, Builtins.NamingApplication, [new() { Name = "policy", Value = TypeName(type), Confidential = false }]);
     }
 
     /// <summary>Records a scope for a reached CLR type or member.</summary>

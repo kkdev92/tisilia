@@ -102,6 +102,8 @@ public static class Builtins
     public const string EditorText = "tisilia.editor.text@0.1";
     public const string EditorJson = "tisilia.editor.json@0.1";
     public const string NamingNone = "tisilia.naming.none@0.1";
+    /// <summary>A <c>JsonNamingPolicy</c> of the application: the contract has the names it gives, and the binding records which policy it is.</summary>
+    public const string NamingApplication = "tisilia.naming.application@0.1";
     public const string EncoderDefault = "tisilia.encoder.default@0.1";
     public const string EncoderUnsafeRelaxed = "tisilia.encoder.unsafe-relaxed@0.1";
     public const string ResolverReflection = "tisilia.resolver.reflection@0.1";
@@ -237,6 +239,7 @@ public static class Builtins
             Add($"tisilia.naming.{name}@0.1", BuiltinKind.NamingPolicy, name);
         }
 
+        Add(NamingApplication, BuiltinKind.NamingPolicy, "application");
         Add(EncoderDefault, BuiltinKind.Encoder, "default");
         Add(EncoderUnsafeRelaxed, BuiltinKind.Encoder, "unsafe-relaxed");
         Add(ResolverReflection, BuiltinKind.Resolver, "reflection");

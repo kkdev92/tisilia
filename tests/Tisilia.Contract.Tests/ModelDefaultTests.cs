@@ -181,11 +181,22 @@ public sealed class ModelDefaultTests : IDisposable
         await using var undeclared = await StartAsync(typeof(UnreadRouteController));
         var error = Assert.Single(undeclared.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh().Diagnostics.Items);
         Assert.Equal((DiagnosticSeverity.Error, "SV30"), (error.Severity, error.Rule));
-        Assert.Contains("Route parameter 'id' has no uniquely resolved binder", error.Message, StringComparison.Ordinal);
+        Assert.Contains("no parameter reads the route value 'id'", error.Message, StringComparison.Ordinal);
+        Assert.Contains("WithTisiliaRequestReads(reads => reads.Route<string>(\"id\"))", error.Fix, StringComparison.Ordinal);
 
         await using var app = await StartAsync(typeof(UnreadRouteController), controllers => controllers.WithTisiliaRequestReads(reads => reads.Route<int>("id")));
         var sent = await InterpreterRequests.SendAsync(_dir, Export(app).Text!, app.Urls.Single(), [("route.unread", new { id = 7 })]);
         Assert.Equal(["200 \"7\""], sent);
+    }
+
+    [Fact]
+    public async Task An_optional_route_value_is_a_path_parameter_without_ApiController_too()
+    {
+        await using var app = await StartAsync(typeof(OptionalRouteController));
+        var export = Export(app);
+        var year = Assert.Single(export.Index!.Operations["route.optional"].Parameters);
+        Assert.Equal((ParameterLocation.Path, Presence.Optional), (year.Location, year.Presence));
+        Assert.Equal(["200 2026", "200 0"], await InterpreterRequests.SendAsync(_dir, export.Text!, app.Urls.Single(), [("route.optional", new { year = 2026 }), ("route.optional", new { })]));
     }
 
     [Fact]
@@ -493,6 +504,16 @@ public sealed class UnreadRouteController : ControllerBase
     [HttpGet("/route/unread/{id}")]
     [TisiliaOperation("route.unread")]
     public ActionResult<string> Get() => new JsonResult(RouteData.Values["id"]);
+}
+
+// no [ApiController], which would infer [FromRoute]
+[NonController]
+[ApiExplorerSettings(IgnoreApi = false)]
+public sealed class OptionalRouteController : ControllerBase
+{
+    [HttpGet("/route/years/{year?}")]
+    [TisiliaOperation("route.optional")]
+    public int Get(int? year) => year ?? 0;
 }
 
 [ApiController]

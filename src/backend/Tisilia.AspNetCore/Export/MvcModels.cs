@@ -169,12 +169,12 @@ internal sealed class MvcModelParameters
     /// </summary>
     public List<(string Model, string[] Names)> Fallbacks { get; } = [];
 
-    public MvcModelParameters(ApiDescription description, IModelMetadataProvider provider, bool validated)
+    public MvcModelParameters(IReadOnlyList<ApiParameterDescription> parameters, IModelMetadataProvider provider, bool validated)
     {
         _validated = validated;
         // each model, with the prefix its binding names (an empty one is the root)
         var models = new Dictionary<ParameterDescriptor, string?>();
-        foreach (var p in description.ParameterDescriptions)
+        foreach (var p in parameters)
         {
             if (p.ParameterDescriptor is not { } model || models.ContainsKey(model) || p.ModelMetadata?.MetadataKind != ModelMetadataKind.Property
                 || p.Source == BindingSource.Form || p.Source == BindingSource.FormFile)
@@ -195,7 +195,7 @@ internal sealed class MvcModelParameters
         // name or starts with it, and at the root when none does. The client writes the parameter's name wherever a key of the operation can
         // have that effect, and where the model has a name in common with another parameter
         var keys = new List<(ParameterDescriptor? Owner, string Name, BindingSource Source)>();
-        foreach (var p in description.ParameterDescriptions.Where(p => p.Source == BindingSource.Query || p.Source == BindingSource.ModelBinding || p.Source == BindingSource.Path))
+        foreach (var p in parameters.Where(p => p.Source == BindingSource.Query || p.Source == BindingSource.ModelBinding || p.Source == BindingSource.Path))
         {
             if (Find(p) is not { } value) { keys.Add((p.ParameterDescriptor, p.Name, p.Source)); }
             else if (value.Bound && value.Source != BindingSource.Header) { keys.Add((p.ParameterDescriptor, ModelNames.CreatePropertyModelName(models[p.ParameterDescriptor], value.Name), p.Source)); }
@@ -224,7 +224,7 @@ internal sealed class MvcModelParameters
     public Value? Find(ApiParameterDescription p) => p.ParameterDescriptor is { } model ? _values.GetValueOrDefault((model, p.Name)) : null;
 
     /// <summary>DefaultApiDescriptionProvider describes these as one parameter, and the members of every other type one by one.</summary>
-    private static bool IsValue(ModelMetadata metadata) => metadata.IsEnumerableType || !metadata.IsComplexType || metadata.Properties.Count == 0;
+    public static bool IsValue(ModelMetadata metadata) => metadata.IsEnumerableType || !metadata.IsComplexType || metadata.Properties.Count == 0;
 
     /// <summary>PrefixContainer.ContainsPrefix.</summary>
     private static bool IsPrefix(string prefix, string key) => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && (key.Length == prefix.Length || key[prefix.Length] is '.' or '[');
