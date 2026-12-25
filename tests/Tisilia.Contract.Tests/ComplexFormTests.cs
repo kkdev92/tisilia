@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Tisilia.AspNetCore;
 using Tisilia.AspNetCore.Export;
+using Tisilia.Contract;
 using Xunit;
 
 namespace Tisilia.Contract.Tests;
@@ -90,6 +91,114 @@ public sealed class ComplexFormTests
         Assert.Contains(exported.Diagnostics.Items, d => d.Rule == "SV30" && d.RelatedIds.Contains("collection"));
         Assert.DoesNotContain(exported.Diagnostics.Items, d => d.RelatedIds.Contains("single"));
     }
+
+    [Fact]
+    public async Task A_form_model_may_be_a_struct()
+    {
+        var folder = Directory.CreateTempSubdirectory("tisilia-form-structs-");
+        try
+        {
+            await using var app = await StartAsync(a =>
+            {
+                a.MapPost("/point", ([FromForm] Point value) => value).DisableAntiforgery().WithTisiliaOperation("point");
+                a.MapPost("/range", ([FromForm] Extent value) => value).DisableAntiforgery().WithTisiliaOperation("range");
+                a.MapPost("/tag", ([FromForm] Tag value) => value).DisableAntiforgery().WithTisiliaOperation("tag");
+                a.MapPost("/size", ([FromForm] Size value) => value).DisableAntiforgery().WithTisiliaOperation("size");
+                a.MapPost("/drawing", ([FromForm] Drawing value) => value).DisableAntiforgery().WithTisiliaOperation("drawing");
+                a.MapPost("/placed", ([FromForm] Placed value) => value).DisableAntiforgery().WithTisiliaOperation("placed");
+                a.MapPost("/list", ([FromForm] List<Extent> value) => value).DisableAntiforgery().WithTisiliaOperation("list");
+                a.MapPost("/array", ([FromForm] Point[] value) => value).DisableAntiforgery().WithTisiliaOperation("array");
+            });
+            var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+            Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+
+            // a parameter of the constructor and a required member have to be sent; the other members may be left out
+            Assert.Equal(["point Label?,X?", "range From,To", "tag Id,Note?", "size width,height", "drawing Origin.Label?,Origin.X?,Scale?,Spans?", "placed At,Name", "list value", "array value"],
+                export.Index!.Operations.Values.Select(o => o.Id + " " + string.Join(",", ((FormRequestBody)o.RequestBody).Fields.Select(f => f.Name + (f.Presence == Presence.Optional ? "?" : "")))));
+
+            var sent = await InterpreterRequests.SendAsync(folder.FullName, export.Text!, app.Urls.Single(),
+            [
+                ("point", new { body = new { X = 1, Label = "a" } }), ("point", new { body = new { } }), ("range", new { body = new { From = 1, To = 2 } }), ("range", new { body = new { From = 1 } }),
+                ("tag", new { body = new { Id = 3 } }), ("size", new { body = new { width = 4, height = 5 } }),
+                ("drawing", new { body = new Dictionary<string, object> { ["Origin.X"] = 1, ["Spans"] = new[] { new { From = 1, To = 2 }, new { From = 3, To = 4 } }, ["Scale"] = 6 } }),
+                ("placed", new { body = new { At = new { X = 7 }, Name = "n" } }), ("list", new { body = new { value = new[] { new { From = 1, To = 2 } } } }), ("array", new { body = new { value = new[] { new { X = 8 } } } }),
+            ]);
+            Assert.Equal(
+            [
+                """200 {"x":1,"label":"a"}""", """200 {"x":0,"label":null}""", """200 {"from":1,"to":2}""", "missing-required: form field is required",
+                """200 {"id":3,"note":null}""", """200 {"width":4,"height":5}""",
+                """200 {"origin":{"x":1,"label":null},"spans":[{"from":1,"to":2},{"from":3,"to":4}],"scale":6}""",
+                """200 {"at":{"x":7,"label":null},"name":"n"}""", """200 [{"from":1,"to":2}]""", """200 [{"x":8,"label":null}]""",
+            ], sent);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task A_nullable_struct_that_the_form_mapper_never_fills_is_diagnosed()
+    {
+        await using var app = await StartAsync(a =>
+        {
+            a.MapPost("/value", ([FromForm] Point? value) => value is null ? "none" : "read").DisableAntiforgery().WithTisiliaOperation("value");
+            a.MapPost("/member", ([FromForm] Marker marker) => marker.At is null ? "none" : "read").DisableAntiforgery().WithTisiliaOperation("member");
+        });
+        var errors = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh().Diagnostics.Items.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        Assert.Equal(["value", "member"], errors.Select(d => Assert.Single(d.RelatedIds)));
+        Assert.All(errors, d => Assert.True(d.Rule == "SV30" && d.Message.Contains("reads a nullable struct from one value", StringComparison.Ordinal), d.ToString()));
+
+        // Kestrel: every member is in the form, and the struct is null all the same (NullableConverter, aspnetcore v11.0.0)
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var value = await client.PostAsync("/value", Content([new("X", "1"), new("Label", "a")], multipart: false));
+        using var member = await client.PostAsync("/member", Content([new("Name", "n"), new("At.X", "1"), new("At.Label", "a")], multipart: false));
+        Assert.Equal(("none", "none"), (await value.Content.ReadAsStringAsync(), await member.Content.ReadAsStringAsync()));
+    }
+
+    [Fact]
+    public async Task A_form_model_that_export_cannot_describe_is_diagnosed_with_its_reason()
+    {
+        await using var app = await StartAsync(a =>
+        {
+            a.MapPost("/interface", ([FromForm] IShape value) => 0).DisableAntiforgery().WithTisiliaOperation("interface");
+            a.MapPost("/abstract", ([FromForm] Shape value) => 0).DisableAntiforgery().WithTisiliaOperation("abstract");
+            a.MapPost("/constructors", ([FromForm] TwoWays value) => 0).DisableAntiforgery().WithTisiliaOperation("constructors");
+            a.MapPost("/factory", ([FromForm] Made value) => 0).DisableAntiforgery().WithTisiliaOperation("factory");
+            a.MapPost("/table", ([FromForm] Table value) => 0).DisableAntiforgery().WithTisiliaOperation("table");
+            a.MapPost("/node", ([FromForm] Node value) => 0).DisableAntiforgery().WithTisiliaOperation("node");
+        });
+        var errors = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh().Diagnostics.Items.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        Assert.All(errors, d => Assert.Equal("SV30", d.Rule));
+        (string Operation, string Reason)[] expected =
+        [
+            ("interface", "IShape is an interface"), ("abstract", "Shape is an abstract class"), ("constructors", "TwoWays has 2 public constructors"), ("factory", "Made has no public constructor"),
+            ("table", "List<Int32> is a collection inside another"), ("node", "Node contains itself"),
+        ];
+        Assert.Equal(expected.Select(e => e.Operation), errors.Select(d => Assert.Single(d.RelatedIds)));
+        Assert.All(expected.Zip(errors), e => Assert.Contains(e.First.Reason, e.Second.Message, StringComparison.Ordinal));
+    }
+
+    private static async Task<WebApplication> StartAsync(Action<WebApplication> map)
+    {
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
+        builder.Services.AddTisilia(o => o.ApiId = "form-models");
+        var app = builder.Build();
+        map(app);
+        await app.StartAsync();
+        return app;
+    }
+
+    public struct Point { public int X { get; set; } public string? Label { get; set; } }
+    public readonly record struct Extent(int From, int? To);
+    public struct Tag { public required int Id { get; init; } public string? Note { get; set; } }
+    public readonly struct Size(int width, int height) { public int Width { get; } = width; public int Height { get; } = height; }
+    public sealed class Drawing { public Point Origin { get; set; } public List<Extent>? Spans { get; set; } public int Scale { get; set; } }
+    public sealed record Placed(Point At, string Name);
+    public sealed class Marker { public string? Name { get; set; } public Point? At { get; set; } }
+    public interface IShape { string? Name { get; set; } }
+    public abstract class Shape { public string? Name { get; set; } }
+    public sealed class TwoWays { public TwoWays() { } public TwoWays(string name) { Name = name; } public string? Name { get; set; } }
+    public sealed class Made { private Made() { } public string? Name { get; set; } }
+    public sealed class Table { public List<List<int>>? Rows { get; set; } }
+    public sealed class Node { public string? Name { get; set; } public Node? Next { get; set; } }
 
     public sealed class NamedFiles { public IReadOnlyList<IFormFile>? Files { get; set; } }
     public sealed class FileLists { public List<NamedFiles>? Items { get; set; } }

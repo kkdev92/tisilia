@@ -476,14 +476,16 @@ public class PortableTests : IDisposable
             const { createContractRegistry, execute } = await import(pathToFileURL(runtime).href);
             const { operations } = createContractRegistry(JSON.parse(readFileSync(contract, 'utf8')), { modules: new Map([['demo.portable', await import(pathToFileURL(module).href)]]) });
             const body = { amount: { kind: 'decimal', sign: 1, coefficient: 15n, scale: 1 }, currency: 'JPY' };
-            const answer = async (amount) => {
+            const answer = async (amount, timeoutMs = 1000) => {
               const fetch = async () => new Response(JSON.stringify({ amount, currency: 'JPY' }), { status: 200, headers: { 'content-type': 'application/json' } });
               const start = performance.now();
-              const result = await execute(operations.get('portable.money'), { body }, { baseUrl: 'http://api.test/', limits: { timeoutMs: 1000 }, transport: { fetch } });
+              const result = await execute(operations.get('portable.money'), { body }, { baseUrl: 'http://api.test/', limits: { timeoutMs }, transport: { fetch } });
               return { result, elapsed: performance.now() - start };
             };
             const show = (value) => JSON.stringify(value, (_, v) => (typeof v === 'bigint' ? String(v) : v));
             const one = '1.' + '0'.repeat(4094);
+            // the first call also loads and compiles what every call uses, which takes a busy machine longer than the limit that the others are measured by
+            await answer('1', 60000);
             const read = await answer(one);
             assert.equal(read.result.kind, 'response', show(read.result));
             assert.equal(show(read.result.data), '{"amount":{"kind":"decimal","sign":1,"coefficient":"10000000000000000000000000000","scale":28},"currency":"JPY"}');

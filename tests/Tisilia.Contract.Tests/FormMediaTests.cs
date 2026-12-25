@@ -84,6 +84,34 @@ public sealed class FormMediaTests : IDisposable
         Assert.Equal(HttpStatusCode.UnsupportedMediaType, response.StatusCode);
     }
 
+    [Fact]
+    public async Task A_text_whose_first_character_the_server_would_drop_is_refused()
+    {
+        await using var app = await StartAsync(a =>
+        {
+            a.MapPost("/urlencoded", ([FromForm] string text) => Codes(text)).DisableAntiforgery().Accepts<OptionalForm>(Urlencoded).WithTisiliaOperation("urlencoded");
+            a.MapPost("/multipart", ([FromForm] string text) => Codes(text)).DisableAntiforgery().Accepts<OptionalForm>(Multipart).WithTisiliaOperation("multipart");
+            a.MapPost("/labels", ([FromForm] Dictionary<string, string> labels) => Codes(labels["a"])).DisableAntiforgery().Accepts<OptionalForm>(Multipart).WithTisiliaOperation("labels");
+            a.MapPost("/file", (IFormFile file) => file.Length).DisableAntiforgery().WithTisiliaOperation("file");
+        });
+        const string refused = "grammar: a multipart form value cannot begin with U+FEFF, which the server reads as a byte order mark and drops";
+        Assert.Equal(["200 feff 0061", refused, "200 0061 feff", refused, "200 0061 feff", "200 4"], await SendAsync(app,
+        [
+            ("urlencoded", new { body = new { text = "﻿a" } }), ("multipart", new { body = new { text = "﻿a" } }), ("multipart", new { body = new { text = "a﻿" } }),
+            ("labels", new { body = new Dictionary<string, object> { ["labels"] = Map("a", "﻿a") } }), ("labels", new { body = new Dictionary<string, object> { ["labels"] = Map("a", "a﻿") } }),
+            ("file", new { body = new Dictionary<string, object> { ["file"] = new Dictionary<string, object> { ["$file"] = new { name = "a.txt", text = "﻿a" } } } }),
+        ]));
+
+        // Kestrel: a field is read with a StreamReader that looks for a byte order mark (MultipartSectionStreamExtensions, aspnetcore v11.0.0)
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var form = new MultipartFormDataContent { { new ByteArrayContent([0xef, 0xbb, 0xbf, 0x61]), "text" } };
+        using var response = await client.PostAsync("/multipart", form);
+        Assert.Equal("0061", await response.Content.ReadAsStringAsync());
+
+        static string Codes(string text) => string.Join(' ', text.Select(c => ((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture)));
+        static object Map(string key, string value) => new Dictionary<string, object> { ["$map"] = new[] { new[] { key, value } } };
+    }
+
     private static IEnumerable<string> Media(WebApplication app) =>
         Export(app).Index!.Operations.Values.Select(o => o.Id + " " + ((FormRequestBody)o.RequestBody).MediaType);
 

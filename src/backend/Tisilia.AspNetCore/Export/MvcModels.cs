@@ -1,3 +1,4 @@
+using System.Collections;
 using System.ComponentModel.DataAnnotations;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Mvc.ModelBinding.Metadata;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 
 namespace Tisilia.AspNetCore.Export;
 
@@ -111,7 +113,7 @@ internal static class MvcModels
     /// </summary>
     public static Omission OfMember(ModelMetadata model, ModelMetadata member, object? value, object? start, bool needed, bool validated)
     {
-        if (member.IsBindingRequired || (validated && !IsValid(member, value, start)))
+        if (member.IsBindingRequired || (validated && !StartsValid(model, member, value, start, new HashSet<object>(ReferenceEqualityComparer.Instance))))
         {
             return Omission.Refused;
         }
@@ -119,6 +121,52 @@ internal static class MvcModels
         // nothing tells a property that the model sets to 0 from one that it does not set; the default of a record's constructor is written down
         var unnamed = !member.IsReferenceOrNullableType && (value is null || value.Equals(RuntimeHelpers.GetUninitializedObject(value.GetType()))) && DeclaredDefault(model, member) is null;
         return validated && (unnamed || (needed && member.IsRequired && !member.IsEnumerableType)) ? Omission.Unnamed : Omission.Allowed;
+    }
+
+    /// <summary>
+    /// Whether the value a member starts with passes the validation of the whole model (ValidationVisitor, aspnetcore v11.0.0), which takes in
+    /// the members and items of that value too, except where <c>[ValidateNever]</c> stands. A <c>[BindRequired]</c> inside the value asks for
+    /// nothing: MVC does not bind a member that is a model until the request names one of its members.
+    /// </summary>
+    private static bool StartsValid(ModelMetadata model, ModelMetadata member, object? value, object? start, HashSet<object> path) =>
+        member.PropertyValidationFilter?.ShouldValidateEntry(new ValidationEntry(member, member.Name!, value), new ValidationEntry(model, "", start)) == false
+        || IsValidWithin(member, value, start, path);
+
+    // path: the values from the model down to this one; a value that holds itself is visited once
+    private static bool IsValidWithin(ModelMetadata metadata, object? value, object? container, HashSet<object> path)
+    {
+        if (metadata.HasValidators == false)
+        {
+            return true;
+        }
+
+        if (!IsValid(metadata, value, container))
+        {
+            return false;
+        }
+
+        if (value is null || !metadata.ValidateChildren || path.Count == 32 || !path.Add(value))
+        {
+            return true;
+        }
+
+        var valid = metadata.IsEnumerableType
+            ? metadata.ElementMetadata is not { } item || Items(value).All(i => IsValidWithin(item, i, null, path))
+            : metadata.Properties.Select(p => BoundThrough(metadata, p)).All(m => StartsValid(metadata, m, StartValue(metadata, m, value), value, path));
+        path.Remove(value);
+        return valid;
+
+        static List<object?> Items(object collection)
+        {
+            try
+            {
+                return [.. ((IEnumerable)collection).Cast<object?>().Take(256)];
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                return [];
+            }
+        }
     }
 
     /// <summary>What the validation attributes of a value say about it (DataAnnotationsModelValidator, aspnetcore v11.0.0).</summary>

@@ -964,6 +964,7 @@ attributes. A non-nullable reference type has a `[Required]` of its own.
 |---|---|
 | `string Sort = "name"`, `[Range(1, 100)] int Size = 20` | may be left out: the model starts with a valid value |
 | `int? Page`, `List<int> Ids = []` | may be left out: null and an empty list are valid |
+| `[ValidateNever] string Code = null!` | may be left out: MVC does not validate it |
 | `string Sort = null!`, `[Required] int? Shop`, `[MinLength(1)] List<int> Ids = []` | required: the value it starts with is not valid |
 | `int Size` | required: the server takes 0, but nothing says that the application means it. Declare `int?`, or a record's parameter with a default |
 
@@ -1000,7 +1001,8 @@ The client sends a form as a media type that the endpoint accepts. Where the end
 Export refuses an endpoint that takes no form, or only URL-encoded ones where the form has a file, because the server would answer
 every request with 415 (SV29). A minimal API answers a request without a body with 400, and a URL-encoded form without a field
 has none, so its form is multipart when every field may be left out. If such an endpoint accepts URL-encoded forms alone, send
-at least one field.
+at least one field. Send one as well for a parameter whose type is a class and not nullable, when all of its members may be left
+out: the handler would get null without one, and the generated type cannot say that any of them is enough.
 
 ASP.NET Core protects a minimal API's form endpoint by where a request comes from. A request from the application's own
 origin, and one without `Sec-Fetch-Site` and `Origin` headers (a client outside a browser), reach the handler; a request from
@@ -1012,6 +1014,8 @@ Use `IFormFileCollection` for multiple files. In a minimal API it receives every
 name — as a parameter and as a model member alike — so it must be the operation's only file field (including files inside
 nested models); in a controller action it receives the files of its own name, ignoring case. Files require a non-empty filename without quotes, control characters or path separators. Optional fields use
 omission, not null; repeated scalar fields use arrays. MVC's blank-to-null string binding rejects blank strings before sending.
+A text of a multipart form cannot begin with U+FEFF: the server takes that character for a byte order mark and drops it, so the
+client refuses the text before sending.
 The complete encoded request, including multipart headers/boundaries, is bounded by `maxBodyBytes`; file bytes are copied before
 credentials are awaited. Forms use deterministic encoding so previews and Nuxt identities describe the actual request.
 
@@ -1029,7 +1033,9 @@ await client.formsCreate({ body: {
 
 Here `[DataMember(Name = "title_text")]` renames the form member. A form name may contain `.`, `[` or `]`; it is sent as
 exactly that key. `[IgnoreDataMember]` excludes ordinary properties;
-JSON naming policies and JSON ignore attributes do not change form names. Nested models must have one public constructor.
+JSON naming policies and JSON ignore attributes do not change form names. A model is a class or a struct with one public
+constructor; a struct may also have none. A nullable struct is diagnosed: the server reads it from one value, so it would be null
+whatever members the form has.
 Writable properties and constructor parameters can nest finite models and collections of models.
 Constructor parameters are required by the framework even when a C# default exists. Nested required leaves are required by the
 client even when their containing property is nullable. Recursion, two members that produce the same key
@@ -1085,7 +1091,10 @@ model metadata:
 a record's constructor parameters, the bindable properties under their `[FromForm(Name)]` or `[ModelBinder(Name)]` names,
 without `[BindNever]` members or those outside `[Bind("…")]`. Its members are required as those of
 [a query model](#models-of-a-controller-action) are, except that a value type which starts as 0 is required only with
-`[Required]`. Collections of models use indexed names; collections of values repeat the name. A
+`[Required]`. MVC makes the model for every request and validates it, so `order` is required where one of its members is. For a
+model inside it that holds only where `order` starts with one: when `Address` has a required `Street`, the member
+`Address Address = new()` is required, and `Address? Address` may be left out. Collections of models use indexed names;
+collections of values repeat the name. A
 member with another request binding source, such as `[FromQuery]`, is diagnosed: MVC reads it under the model's prefix
 (`order.Page` in the query), which is not the name its API description gives. So is a member with its own `[ModelBinder]`.
 

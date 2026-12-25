@@ -88,6 +88,26 @@ describe("encoded forms", () => {
     for (const value of ["", "\u0085", "\t\n ", "\u3000"]) { expect(() => prepareRequest(op, { value }, base)).toThrow("blank"); }
     expect(prepareRequest(op, { value: "\ufeff" }, base).bodyText).toBe("value=%EF%BB%BF");
   });
+  it("refuses a multipart value whose first character the server would drop", () => {
+    const op = (mediaType: "multipart/form-data" | "application/x-www-form-urlencoded"): OperationDescriptor => ({ ...operation, requestBody: { kind: "form", encode: encodeFormRequest, mediaType, presence: "required", get: a => a, fields: [
+      { name: "text", kind: "value", scalar: "string", repeated: false, presence: "optional" },
+      { name: "initial", kind: "value", scalar: "char", repeated: false, presence: "optional" },
+      { name: "tags", kind: "value", scalar: "string", repeated: true, presence: "optional" },
+      { name: "labels", kind: "map", key: "string", scalar: "string", repeated: false, presence: "optional" },
+      { name: "rows", kind: "object", repeated: true, indexed: true, presence: "optional", fields: [{ name: "name", kind: "value", scalar: "string", repeated: false, presence: "optional" }] },
+    ] } });
+    const refused: [args: object, path: string][] = [
+      [{ text: "\ufeffa" }, "/body/text"], [{ initial: "\ufeff" }, "/body/initial"], [{ tags: ["a", "\ufeff\ufeffb"] }, "/body/tags/1"],
+      [{ labels: new Map([["k", "\ufeffa"]]) }, "/body/labels/k"], [{ rows: [{ name: "a" }, { name: "\ufeffa" }] }, "/body/rows/1/name"],
+    ];
+    for (const [args, path] of refused) {
+      expect(() => prepareRequest(op("multipart/form-data"), args, base)).toThrow(expect.objectContaining({ code: "grammar", path, message: expect.stringContaining("U+FEFF") }));
+      expect(() => prepareRequest(op("application/x-www-form-urlencoded"), args, base)).not.toThrow();
+    }
+    // anywhere else the server keeps it, as it does in a key and in the bytes of a file
+    expect(() => prepareRequest(op("multipart/form-data"), { text: "a\ufeff", labels: new Map([["\ufeffk", "a"]]) }, base)).not.toThrow();
+    expect(() => prepareRequest(operation, { body: { id: 1n, files: [{ bytes: new Uint8Array([0xef, 0xbb, 0xbf]), fileName: "a.txt" }] } }, base)).not.toThrow();
+  });
   it("prepares deterministic multipart bytes that native FormData reads without precision loss", async () => {
     const args = { body: { id: 9007199254740993n, tags: ["日本😀\r\n+&=", ""], files: [{ bytes: new Uint8Array([99, 0, 255, 195, 40, 88]).subarray(1, 5), fileName: "日本.bin" }, { bytes: new Uint8Array(), fileName: "empty.bin" }] } };
     const a = prepareRequest(operation, args, base), b = prepareRequest(operation, args, base);

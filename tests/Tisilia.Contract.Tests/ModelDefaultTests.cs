@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.Mvc.ModelBinding.Validation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Tisilia.AspNetCore;
@@ -412,6 +413,9 @@ public sealed class PresenceQuery
 
     [Required]
     public int[] Items { get; set; } = [];
+
+    [ValidateNever]
+    public string Unchecked { get; set; } = null!;
 }
 
 public sealed record PresenceRecord([Required] int? Needed, [Range(1, 9)] int Low, [Range(1, 9)] int High = 30, [Range(1, 9)] int Started = 3, [Required] string? Text = "t", [Required] string Blank = "", string[]? List = null, Guid Id = default);

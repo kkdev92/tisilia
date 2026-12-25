@@ -36,6 +36,11 @@ differences with `tisilia diff`, and generate the clients again.
   and the client no longer sends a value without one.
 - The JSON options disallow unknown members, and a type allows them with `[JsonUnmappedMemberHandling]`: the contract has the
   word of the type.
+- A controller action takes a model from a form, and one of its members is required: the body has to have the model too, as
+  `[ApiController]` answers a form without it with 400. So does a model with a member such as `Address Address = new()`, when
+  the address has a required member.
+- A member of a model that a controller action takes from the query string, headers, the route or a form has
+  `[ValidateNever]`: it may be left out.
 
 Export refuses an operation that declares only failures when neither the source nor the type of the handler says how it
 succeeds (SV34). Declare the success as well. It also asks for a behavior (SV19) of a nullable member that has a value when a
@@ -60,6 +65,10 @@ earlier version, export says so (SV34).
   one parameter, and a header that is a parameter may be among the ones of `WithTisiliaRequestHeaders`. Export refused both.
 - Export takes a `JsonNamingPolicy` of the application, and any encoder that `JavaScriptEncoder.Create` makes (SV16).
 - A refusal of the export says what to do instead.
+- Export takes structs as form models of a minimal API: `struct`, `readonly struct` and `record struct`, also as members and
+  items. For a form model that it cannot describe it says why.
+- The client refuses a text of a multipart form that begins with U+FEFF, which the server takes for a byte order mark and
+  drops. The rest of the text used to arrive without it.
 - Types that would share a TypeScript name are all named with the part of their declaring type or namespace that tells them
   apart, and the order of the operations has no part in it. The number used to go to the type that export met second, so a
   new operation could make `ItemResponse` stand for another type.
@@ -80,6 +89,8 @@ earlier version, export says so (SV34).
   one. Export refuses it (SV03).
 - With `PreferredObjectCreationHandling` set to `Populate`, export asked for a behavior of members that System.Text.Json builds
   anew, such as arrays and the members of a record.
+- Export refused a portable project in which a member of one direction holds a model of its own, such as an object that only
+  the response has (SV05).
 - Export failed for two types named `Response`, or `Request`, such as the records nested in the classes of two features. The
   second had the name `2Response`, which is no identifier.
 - The client read the null that a lambda returned as a `codec-failure`.

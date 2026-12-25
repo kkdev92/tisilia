@@ -290,6 +290,18 @@ public sealed partial class SemanticValidator
         }
     }
 
+    /// <summary>The properties of an object's wire, also of one that stands beside a null; null for any other wire.</summary>
+    private IReadOnlyList<WireProperty>? PropertiesOf(WireRef reference)
+    {
+        var shape = _index.Wires.GetValueOrDefault(reference.WireId)?.Shape;
+        if (shape is TokenUnionWire union && union.Branches.FirstOrDefault(b => b.Token == JsonToken.Object) is { } branch)
+        {
+            shape = _index.Wires.GetValueOrDefault(branch.Wire.WireId)?.Shape;
+        }
+
+        return (shape as ObjectWire)?.Properties;
+    }
+
     /// <summary>Recursively checks capabilities and nullability at every reachable usage position (SV05/SV06/SV07/SV08).</summary>
     private void Walk(TypeUse use, Usage usage, string path, HashSet<(string, string, Usage)> visited, string context)
     {
@@ -341,7 +353,9 @@ public sealed partial class SemanticValidator
         switch (model.Shape)
         {
             case ObjectShape obj:
-                foreach (var prop in obj.Properties)
+                // a portable model has the members of both directions: one that the program of this direction does not name has no value here
+                var carried = codec.Origin == CodecOrigin.Portable && cap is not null ? PropertiesOf(cap.Wire) : null;
+                foreach (var prop in obj.Properties.Where(p => carried?.Any(w => string.Equals(w.Name, p.Name, StringComparison.Ordinal)) != false))
                 {
                     Walk(prop.Use, childUsage, path, visited, $"{context} → {model.Id}.{prop.Name}");
                 }
