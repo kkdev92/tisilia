@@ -153,9 +153,11 @@ header arguments still distinguish keys. The server includes the forwarded non-c
 request identity, and the browser can reuse the envelope without knowing their values.
 
 The key does not say which server is called, because the server and the browser may reach the configured API at different
-addresses. A call to another API, with `client: { baseUrl }`, has the origin of that address in its key, so a page can
-call one operation on two servers. If the server and the browser reach that API at different addresses, give the call a
-`key`; without one, the browser does not find the server's answer and requests it again.
+addresses. The addresses can differ in the path too: where a proxy takes `/api` off, `NUXT_PUBLIC_TISILIA_BASE_URL` may be
+`https://example.com/api` and `NUXT_TISILIA_SERVER_BASE_URL` `http://orders:8080`. A call to another API, with
+`client: { baseUrl }`, has that address in its key, so a page can call one operation on two servers, or on two APIs below one
+origin. If the server and the browser reach that API at different addresses, give the call a `key`; without one, the browser does
+not find the server's answer and requests it again.
 
 The scope nonce is generated per SSR request, travels in the Nuxt state payload and gates every cache reuse:
 `getCachedData` only returns an envelope whose nonce, contract hash and operation match. `useTisiliaScope().reset()`

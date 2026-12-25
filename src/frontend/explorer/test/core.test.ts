@@ -444,6 +444,15 @@ if (result.kind === "response") {
 });
 
 describe("snippets", () => {
+  it("has curl send a header without a value, which curl takes for one to leave out when it ends in a colon", () => {
+    const prepared = { method: "GET", url: new URL("http://api.test/items"), headers: [["x-tenant", ""], ["accept", ""], ["x-note", "a;"]] } as unknown as PreparedRequest;
+    const options = { apiId: "x", operationId: "x", baseUrl: "http://api.test", credentials: [] } as const;
+    const line = (reveal: boolean): string => curlSnippet(prepared, { ...options, reveal }).replaceAll(" \\\n ", "");
+    expect(line(true)).toBe("curl -X GET 'http://api.test/items' -H 'x-tenant;' -H 'accept;' -H 'x-note: a;'");
+    // a value that is hidden does not say that it is empty
+    expect(line(false)).toBe("curl -X GET 'http://api.test/items' -H 'x-tenant: •••' -H 'accept;' -H 'x-note: •••'");
+  });
+
   it("asks curl for the headers of a HEAD request", () => {
     const line = (method: string): string => curlSnippet({ method, url: new URL("http://api.test/items/1"), headers: [] } as unknown as PreparedRequest, { apiId: "x", operationId: "x", baseUrl: "http://api.test", credentials: [], reveal: true });
     expect(line("HEAD")).toBe("curl --head 'http://api.test/items/1'");

@@ -46,6 +46,8 @@ Export refuses an operation that declares only failures when neither the source 
 succeeds (SV34). Declare the success as well. It also asks for a behavior (SV19) of a nullable member that has a value when a
 request leaves it out, in a type with `required` members too, where it did not see that value.
 
+`TransportFailure.reason` has one value more, `handler`. A `switch` that names every reason needs it too.
+
 An assembly that holds handlers has to be compiled with the source generator of this version. For one that was compiled with an
 earlier version, export says so (SV34).
 
@@ -69,6 +71,14 @@ earlier version, export says so (SV34).
   items. For a form model that it cannot describe it says why.
 - The client refuses a text of a multipart form that begins with U+FEFF, which the server takes for a byte order mark and
   drops. The rest of the text used to arrive without it.
+- An event handler or a download sink that throws ends the call with a `transport-failure` whose `reason` is `handler` and whose
+  `cause` is what it threw. It looked like a connection that broke.
+- The Explorer sends null for a parameter only where its *send null* is on. The text `null` in a field is a text: it could not be
+  sent before.
+- The Explorer names every field and button for a screen reader, ties the message of a wrong field to it, and reads out that a
+  call waits and what came back. The tabs take the arrow keys. While *Authorize* is open, the page behind it is out of reach, and
+  closing it gives the focus back. At a width of 320 CSS pixels nothing goes beyond the page.
+- The package `Kkdev92.Tisilia.Explorer` holds its XML documentation, as the other packages do.
 - Types that would share a TypeScript name are all named with the part of their declaring type or namespace that tells them
   apart, and the order of the operations has no part in it. The number used to go to the type that export met second, so a
   new operation could make `ItemResponse` stand for another type.
@@ -91,6 +101,11 @@ earlier version, export says so (SV34).
   anew, such as arrays and the members of a record.
 - Export refused a portable project in which a member of one direction holds a model of its own, such as an object that only
   the response has (SV05).
+- With Nuxt, the browser sent the calls of a rendered page again where it reaches the API below another path than the server does,
+  for example because a proxy takes `/api` off: the path was in the key of the server's answer.
+- The client read the JSON `null` of a `JsonElement` body as a `codec-failure`, and that of a type whose converter writes null for
+  one of its values.
+- The curl command of the Explorer left out a header whose value is empty.
 - Export failed for two types named `Response`, or `Request`, such as the records nested in the classes of two features. The
   second had the name `2Response`, which is no identifier.
 - The client read the null that a lambda returned as a `codec-failure`.

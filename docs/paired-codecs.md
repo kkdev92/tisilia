@@ -24,6 +24,11 @@ binds that property only, with a registration of its own.
 An identifier that wraps a Guid, written as the Guid's text:
 
 ```csharp
+using System.Globalization;
+using Tisilia.Contract;              // BrandShape, ArtifactTarget, WireDirection, JsonStringValue
+using Tisilia.Generator.Conformance; // DomainAst
+using Tisilia.Generator.Validation;  // Builtins
+
 builder.Services.AddTisilia(o =>
 {
     o.Codecs.AddPaired(new PairedCodecRegistration

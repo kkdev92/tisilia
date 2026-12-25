@@ -106,6 +106,18 @@ describe("streaming finite downloads", () => {
     if (mode !== "throw") { expect(sinkSignal?.aborted).toBe(true); }
   });
 
+  it("gives back what the sink threw, and tells it from a connection that broke", async () => {
+    const full = new Error("the disk is full");
+    const answer = { ...options, transport: { fetch: async () => new Response(new Uint8Array([1, 2]), { headers }) } };
+    const result = await download(operation, {}, answer, () => { throw full; });
+    expect(result).toMatchObject({ kind: "transport-failure", operationId: "file", reason: "handler", message: "the event handler or the download sink threw", metadata: { status: 200, bodyBytes: 2 } });
+    expect(result.kind === "transport-failure" ? result.cause : undefined).toBe(full);
+    const broken = { ...options, transport: { fetch: async () => new Response(new ReadableStream<Uint8Array>({ pull(c) { c.error(full); } }), { headers }) } };
+    const read = await download(operation, {}, broken, () => {});
+    expect(read).toMatchObject({ kind: "transport-failure", reason: "read" });
+    expect("cause" in read).toBe(false);
+  });
+
   it("cancels the body of a response that arrives as the deadline passes", async () => {
     // the adapter answers just as the clock passes the deadline: the call times out before it reads the response, which nothing
     // else would close (an adapter need not follow the abort signal)

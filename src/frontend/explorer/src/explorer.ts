@@ -203,8 +203,10 @@ export interface TypedInputs {
   readonly formValues?: Readonly<Record<string, string>>;
   readonly formFiles?: Readonly<Record<string, readonly import("@kkdev92/tisilia-runtime").UploadFile[]>>;
   readonly bodyBytes?: Uint8Array;
-  /** Raw editor text per parameter; empty string means "not provided"; "null" literal means null for nullable parameters. */
+  /** Raw editor text per parameter; empty string means "not provided". The text `null` is a text like any other. */
   readonly parameters: Readonly<Record<string, string>>;
+  /** Parameters to send as null, whatever their text is; one that does not allow null is sent as its text. */
+  readonly nulls?: Readonly<Record<string, boolean>>;
   /** JSON text of the body editor (typed mode) or raw body text (raw mode). */
   readonly body: string;
   /** The body as the form editor holds it (a JSON AST); used instead of `body` when present, so errors keep their field paths. */
@@ -248,15 +250,15 @@ export function buildArgs(model: ExplorerModel, op: ContractOperation, inputs: T
   const errors: InputError[] = [];
   const context = createCodecContext();
   for (const p of parameterInputs(model, op)) {
+    if (p.nullable && supplied(inputs.nulls, p.name) === true) {
+      args[p.name] = null;
+      continue;
+    }
     const text = supplied(inputs.parameters, p.name) ?? "";
     if (text.length === 0) {
       if (p.presence === "required") {
         errors.push({ path: "/" + p.name, message: "required", code: "required" });
       }
-      continue;
-    }
-    if (text === "null" && p.nullable) {
-      args[p.name] = null;
       continue;
     }
     try {

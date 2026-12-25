@@ -204,8 +204,8 @@ a second one, `reportsGetDownload` or `eventsReadSubscribe`, that hands them ove
 an HTTP or decoding problem: the result is either a declared response case (`kind: "response"`, with `caseId`, `status` and — unless the case has no
 body — `data`) or one of these failures: `unexpected-response` (a status or media type the contract does
 not declare), `codec-failure` (a declared case whose body does not decode), `transport-failure` (network, CORS, a redirect —
-the client never follows one —, or arguments that cannot be encoded: `reason: "request-encoding"`), `cancelled`, `timeout`,
-`limit-failure` and `contract-mismatch`.
+the client never follows one —, arguments that cannot be encoded: `reason: "request-encoding"`, or an error that your own event
+handler or download sink threw: `reason: "handler"`), `cancelled`, `timeout`, `limit-failure` and `contract-mismatch`.
 When an operation declares several cases, narrow on `caseId` or `status` before reading `data`. The id of a case is the
 operation's with a word for the status: `orders.get.ok`, `orders.get.not-found`. When one status has several cases, the JSON
 value has that id, and the ids of the others end in what they carry: `orders.create.bad-request.problem` for a ProblemDetails
@@ -424,7 +424,8 @@ compiler writes it nowhere in the assembly. It runs in a project that references
 such a value counts as not null, so name the return type when it can be null. A result of a minimal API writes no body for a
 null value (`TypedResults.Ok<Item?>(null)`, and `Created`, `NotFound` and `Json` in the same way): the contract has no response
 without a body for it, and the client reads one as `unexpected-response` with the reason `undeclared-media`. Return the value
-itself, or a result that has none, such as `TypedResults.NotFound()`.
+itself, or a result that has none, such as `TypedResults.NotFound()`. The JSON `null` that a `JsonElement` holds is a value,
+`{ kind: "null" }`, also where the contract allows no null.
 
 **null in collections.** The items of a collection and the values of a dictionary may be null whatever their annotation says,
 because System.Text.Json has no option that refuses a null there: `List<string>` is `readonly (string | null)[]`. An
@@ -721,9 +722,10 @@ if (result.kind === "download") {
 The sink receives only declared binary responses, after status, media type and the configured contract guard pass. Writes
 are awaited in order; their time is included in the same deadline. Chunks are not retained by the runtime. The decompressed
 byte limit still applies, including to 206 responses. A failure can leave partial data in the destination; commit it only
-after `kind: "download"`. Sink errors become a fixed `transport-failure` without exposing the thrown message. The caller
-owns closing, aborting and cleaning up its sink, and should observe the supplied signal during long writes. The runtime's
-`download` does the same for [an operation](#operations-as-values) without a client.
+after `kind: "download"`. A sink that throws ends the download with `kind: "transport-failure"`, `reason: "handler"` and what it
+threw as `cause`; a connection that broke has the reason `network` or `read`. The caller owns closing, aborting and cleaning up
+its sink, and should observe the supplied signal during long writes. The runtime's `download` does the same for
+[an operation](#operations-as-values) without a client.
 
 For raw uploads, declare a minimal API's body with exactly one concrete media type (no parameters or wildcards):
 
@@ -992,7 +994,9 @@ app.MapPost("/files", (IFormFile file) => SaveFileAsync(file))
 ```
 
 ```ts
-await client.formsCreate({ body: { title: "日本語", id: 9007199254740993n } });
+import { int64 } from "@kkdev92/tisilia-runtime";
+
+await client.formsCreate({ body: { title: "日本語", id: int64("9007199254740993") } });
 await client.filesCreate({ body: { file: { fileName: "report.bin", bytes: new Uint8Array([0, 255]) } } });
 ```
 
@@ -1026,7 +1030,7 @@ Nested Minimal API form models use their actual form names as keys in the genera
 
 ```ts
 await client.formsCreate({ body: {
-  "title_text": "日本語", "Details.Id": 9007199254740993n,
+  "title_text": "日本語", "Details.Id": int64("9007199254740993"),
   "Details.Tags": ["one", "two"], Mode: 9007199254740993n,
 } });
 ```
@@ -1040,7 +1044,9 @@ Writable properties and constructor parameters can nest finite models and collec
 Constructor parameters are required by the framework even when a C# default exists. Nested required leaves are required by the
 client even when their containing property is nullable. Recursion, two members that produce the same key
 (a member named `A.B` next to member `A`'s `B`) and custom parsers are diagnosed.
-Generation does not execute constructors or setters.
+`generate` runs none of your code: it reads the contract. `export` runs in the application, and for a model of a controller it
+does what MVC does before the first field arrives: it creates the model with its public constructor without parameters, if it has
+one, and reads its properties, to see which members may be left out. It calls no setter.
 
 A `Dictionary<TKey, TValue>`, `IDictionary<TKey, TValue>` or `IReadOnlyDictionary<TKey, TValue>` with a string, integer or
 Guid key and a scalar, enum or additional-codec value is a `ReadonlyMap` in the generated body, written as `Labels[key]`
@@ -1244,7 +1250,12 @@ data as the text it is (CR and CRLF become LF; data that is not UTF-8 fails the 
 `byte[]`, such as `IEnumerable<byte>`, are diagnosed.
 A controller action that returns `TypedResults.ServerSentEvents` is exported the same way. Its JSON data uses the minimal API
 `JsonOptions` (`ConfigureHttpJsonOptions`), not the MVC ones, because `ServerSentEventsResult<T>` serializes with them.
-An empty JSON data field represents ASP.NET's null event data and is accepted only by a nullable data contract.
+An empty JSON data field represents ASP.NET's null event data and is accepted only by a nullable data contract. The JSON
+`null` is a value where the type has one, `{ kind: "null" }` for a `JsonElement`.
+
+A handler that throws ends its subscription: the result is `kind: "transport-failure"` with `reason: "handler"` and, as `cause`,
+what the handler threw. A stream that broke has the reason `network` or `read`, so an error of the page's own code does not look
+like one of the network.
 
 Subscriptions await each handler and retain no event history. `timeoutMs` applies to the whole subscription, including handler
 time, and `maxBodyBytes` to each connection; JSON depth/token/number limits apply to each event. Events already handled stay

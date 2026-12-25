@@ -8,7 +8,7 @@ import { resolveLimits, type Limits } from "../json/limits.js";
 import { isBlank, type Binder } from "./binders.js";
 import { isUtf8OrUnspecified, parseMediaType } from "./mediaType.js";
 import type { BodylessCaseResult, ContractMismatch, DownloadCaseResult, ResponseCaseResult, ResponseMetadata, RuntimeFailure, SubscriptionCaseResult, UnexpectedResponse } from "./result.js";
-import { sendChecked, sendsHeaderBytes, supportsRequestStreams, type TransportOptions } from "./transport.js";
+import { HandlerFailure, sendChecked, sendsHeaderBytes, supportsRequestStreams, type TransportOptions } from "./transport.js";
 import { buildUrl, encodePathSegment, encodeQueryComponent, headerListItem, isCredentialHeader, validateHeaderName, validateHeaderToken, validateHeaderValue, type QueryEntry } from "./url.js";
 import { buildPlannedUrl, type RoutePlan } from "./routes.js";
 import { suggestedFileName, type decodeFileResponse } from "./filename.js";
@@ -585,7 +585,7 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
     case "limit-failure":
       return { kind: "limit-failure", operationId: operation.id, limit: outcome.limit, metadata: outcome.metadata };
     case "transport-failure":
-      return { kind: "transport-failure", operationId: operation.id, reason: outcome.reason, message: outcome.message, ...(outcome.metadata !== undefined ? { metadata: outcome.metadata } : {}), ...(outcome.reason === "adapter" ? { cause: outcome.cause } : {}) };
+      return { kind: "transport-failure", operationId: operation.id, reason: outcome.reason, message: outcome.message, ...(outcome.metadata !== undefined ? { metadata: outcome.metadata } : {}), ...("cause" in outcome ? { cause: outcome.cause } : {}) };
     case "ok":
       break;
   }
@@ -629,6 +629,10 @@ export function matchesResponseBody(body: ResponseBodyDescriptor, kind: RawRespo
   const media = mediaType === undefined ? undefined : parseMediaType(mediaType);
   return media !== undefined && media.essence === parseMediaType(body.mediaType)?.essence &&
     (body.kind === "binary" || isUtf8OrUnspecified(media));
+}
+
+function nullNotAllowed(operation: OperationDescriptor, selected: ResponseCaseDescriptor, metadata: ResponseMetadata): RuntimeFailure {
+  return { kind: "codec-failure", operationId: operation.id, caseId: selected.caseId, metadata, code: "null-not-allowed", path: "", message: "declared case does not allow a null body" };
 }
 
 /** Decodes a selected case with the case codec. Failures pass through unchanged. */
@@ -681,13 +685,13 @@ export function decodeResponse(operation: OperationDescriptor, raw: RawOutcome, 
     }
     const wire = parseJsonBytes(raw.body, { limits, checkpoint: context.checkpoint });
     let data: unknown;
-    if (wire.kind === "null") {
-      if (!selected.body.nullable) {
-        return { kind: "codec-failure", operationId: operation.id, caseId: selected.caseId, metadata: raw.metadata, code: "null-not-allowed", path: "", message: "declared case does not allow a null body", ...retained };
-      }
+    if (wire.kind === "null" && selected.body.nullable) {
       data = null;
     } else {
       const codec = resolveCodec(selected.body.codec);
+      if (wire.kind === "null" && codec.ownsNullToken !== true) {
+        return { ...nullNotAllowed(operation, selected, raw.metadata), ...retained };
+      }
       if (codec.decodeResponse === undefined) {
         throw new CodecError("unsupported", "", `codec '${codec.id}' has no response capability`, codec.id);
       }
@@ -744,7 +748,10 @@ export async function execute<TArgs = unknown, TResult extends OperationResult =
 export async function download<TArgs = unknown>(operation: TypedOperation<TArgs>, args: NoInfer<TArgs>, options: ClientOptions, sink: DownloadSink): Promise<DownloadResult> {
   const budget = new ExecutionBudget(resolveLimits(options.limits).timeoutMs, options.signal, options.transport?.now);
   try {
-    const raw = await fetchWithinBudget(operation, args, options, budget, undefined, selected => selected.body.kind === "binary" ? sink : undefined);
+    const write: DownloadSink = async (chunk, signal) => {
+      try { await sink(chunk, signal); } catch (error) { throw new HandlerFailure(error); }
+    };
+    const raw = await fetchWithinBudget(operation, args, options, budget, undefined, selected => selected.body.kind === "binary" ? write : undefined);
     if (raw.kind === "raw" && raw.bodyKind === "binary" && raw.streamed === true) {
       budget.check();
       const filename = suggestedFileName(raw.headers.find(([name]) => name.toLowerCase() === "content-disposition")?.[1]);
@@ -765,7 +772,9 @@ function decodeSseEvent(operation: OperationDescriptor, selected: ResponseCaseDe
   if (selected.body.kind !== "sse" || selected.body.dataFormat === "text") { return event; }
   const body = selected.body;
   const jsonCase: ResponseCaseDescriptor = { ...selected, body: { ...body, kind: "json", mediaType: "application/json" } };
-  // ASP.NET's ServerSentEventsResult writes null data as an empty data field, not the four JSON bytes "null".
+  // ASP.NET's ServerSentEventsResult writes null data as an empty data field, not the four JSON bytes "null". It writes those bytes
+  // for a value that is the JSON null (a JsonElement), so an empty field is never such a value.
+  if (event.data === "" && !body.nullable) { throw new SseDecodeFailure(nullNotAllowed(operation, selected, metadata)); }
   const bytes = new TextEncoder().encode(event.data === "" ? "null" : event.data);
   const decoded = decodeResponse({ ...operation, responses: [jsonCase] }, { kind: "raw", caseId: selected.caseId, status: metadata.status, mediaType: "application/json", headers: [], bodyKind: "json", body: bytes, metadata }, { ...options, retainRawBody: false }, budget);
   if (decoded.kind !== "response") { throw new SseDecodeFailure(decoded); }
@@ -799,7 +808,6 @@ export async function subscribe<TEvent = unknown, TArgs = any>(operation: TypedO
     for (;;) {
       const parser = new SseParser(lastEventId);
       let failure: RuntimeFailure | undefined;
-      let handlerFailed = false;
       let selectedCase: ResponseCaseDescriptor | undefined;
       let streamMetadata: ResponseMetadata | undefined;
       const parseFailure = (error: unknown): void => {
@@ -823,9 +831,9 @@ export async function subscribe<TEvent = unknown, TArgs = any>(operation: TypedO
               if (next.done) { break; }
               event = decodeSseEvent(operation, selected, next.value, streamMetadata, options, budget);
             } catch (error) { parseFailure(error); throw error; }
-            // Handler errors are deliberately outside the codec catch; transport supplies a fixed, sanitized diagnostic.
+            // Handler errors are deliberately outside the codec catch: the caller gets its own error back.
             try { await onEvent(event as ServerSentEvent<TEvent>, signal); }
-            catch (error) { handlerFailed = true; throw error; }
+            catch (error) { throw new HandlerFailure(error); }
             eventsReceived++;
             attempts = 0;
             lastEventId = event.id;
@@ -842,7 +850,7 @@ export async function subscribe<TEvent = unknown, TArgs = any>(operation: TypedO
       // only a dropped connection reconnects, never a handler error, an HTTP answer or a limit, and only where nothing arrives twice
       // A failed read can also belong to the body of an HTTP error or an unrelated response.
       const readingResumableStream = selectedCase?.body.kind === "sse" && selectedCase.body.resume === "last-event-id" && selectedCase.status < 400;
-      if (resumable && raw.kind === "transport-failure" && (raw.reason === "network" || (raw.reason === "read" && readingResumableStream)) && !handlerFailed
+      if (resumable && raw.kind === "transport-failure" && (raw.reason === "network" || (raw.reason === "read" && readingResumableStream))
         && attempts < reconnect!.maxAttempts && (eventsReceived === 0 || lastEventId !== "" && resumesExactly)) {
         // the header names the id by its UTF-8 bytes; an id it cannot carry as it is would resume after another one, so the drop stands
         const header = lastEventIdHeader(lastEventId, headerBytes);

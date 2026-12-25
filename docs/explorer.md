@@ -50,15 +50,15 @@ to them, and the search and *Authorize* stay in the top bar while scrolling.
   an example value or the
   schema (members, required/optional, null, formats such as "int64 as a JSON string", enum members, union variants by
   discriminator, recursion). *Schemas* at the end of the page lists every named model with its CLR type.
-- **Fill in**: parameters grouped by location (path, query, headers), built from the request wire the server reads and the
-  domain types: GUIDs get a generator, dates and times a "now", enums and flags their members, numbers keep the digits
-  typed (never rounded through `number`), nullable values a null switch, lists add/remove. *Fill examples* gives every
-  empty parameter an example of its kind. The body starts as an example of every field (format-correct for Version, IP
-  address, URI …) and is edited as JSON (*Format* lays it out again) or as a form generated from the type (optional members
-  add/remove, arrays and dictionaries add/remove/reorder, polymorphic bodies a variant picker that writes the
-  discriminator). *Reset* brings the starting values back. Errors come back from the codecs at the field they name; a merely
-  missing value is pointed out once the user executes or edits the field, and *Execute* then moves the focus to the first
-  field that needs attention.
+- **Fill in**: parameters grouped by location (path, query, headers), built from the request wire the server reads and
+  the domain types: GUIDs get a generator, dates and times a "now", enums and flags their members, numbers keep the
+  digits typed (never rounded through `number`), nullable values a null switch (the text `null` in a field is a text),
+  lists add/remove. *Fill examples* gives every empty parameter an example of its kind. The body starts as an example of
+  every field (format-correct for Version, IP address, URI …) and is edited as JSON (*Format* lays it out again) or as a
+  form generated from the type (optional members add/remove, arrays and dictionaries add/remove/reorder, polymorphic
+  bodies a variant picker that writes the discriminator). *Reset* brings the starting values back. Errors come back from
+  the codecs at the field they name; a merely missing value is pointed out once the user executes or edits the field,
+  and *Execute* then moves the focus to the first field that needs attention.
 - **Execute**: *Execute* or `Ctrl`/`⌘ Enter`. Above the button the request line shows the URL the call will go to as the
   values change (or how many fields need attention), and *Headers and body this request sends* shows what the generated
   request encoder writes. The response appears beside the inputs on wide screens and below them on
@@ -76,10 +76,15 @@ to them, and the search and *Authorize* stay in the top bar while scrolling.
   next visit. The API's own documentation, identifiers, types, HTTP reason phrases and codec details are shown as they are;
   an input error is worded by its kind, with the codec's detail after it. `<html lang>` follows the language (WCAG 3.1.1),
   and each language is named in itself. Each colour is a `light-dark()` pair resolved by the root's `color-scheme`; text
-  colours meet WCAG AA contrast (4.5:1) in both schemes; the layout works down to phone width, and motion follows the
-  reduced-motion setting. Markup and styles are Tisilia's own. The Explorer includes Vue and a small inline icon set
+  colours meet WCAG AA contrast (4.5:1) in both schemes; the layout works down to a width of 320 CSS pixels, and motion follows
+  the reduced-motion setting. Markup and styles are Tisilia's own. The Explorer includes Vue and a small inline icon set
   adapted in part from Feather Icons. Both are MIT-licensed and documented in `NOTICE`. No icon font or remote icon asset
   is loaded at runtime.
+- **Keyboard and screen readers**: every field and button has a name that says which value it is about, and a wrong field
+  points to its message (`aria-invalid`, `aria-describedby`). A row of tabs is one stop of the `Tab` key: the arrow keys, `Home`
+  and `End` move between the tabs, and `Enter` or `Space` chooses one. While *Authorize* is open, the page behind it takes neither
+  the focus nor a click (`inert`), and closing it gives the focus back to the button that opened it. A status region says that a
+  call waits, what came back, and how many fields need attention.
 
 ## Typed and raw modes
 
@@ -202,6 +207,8 @@ view still applies its byte/time limit and supports Cancel.
   header/value redaction (the response body as laid out, the code for a call and the credential placeholders it names),
   the decoded view's caps, nothing in browser storage but the display settings, nothing the CSP refuses.
 - `src/frontend/explorer/test/core.test.ts` — forms and examples, scalar inputs, code snippets.
+- `src/frontend/explorer/test/a11y.test.ts` — the names of fields, groups and buttons, the messages that wrong fields point to,
+  the tabs and their keys, the page behind the dialog, what the status region says.
 - `src/frontend/explorer/test/i18n.test.ts` — the language the browser prefers, stored choices (only known values; a storage
   that throws), every message in both languages, input errors and format hints in Japanese, and no words of the Explorer's
   own left in the templates.

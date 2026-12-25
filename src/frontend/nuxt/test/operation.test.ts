@@ -94,6 +94,34 @@ describe("the default key", () => {
     expect(await keyOf(below, "https://example.test/v2")).toBe(await keyOf(below));
   });
 
+  it("does not depend on the path that a proxy puts in front of the routes on one side", async () => {
+    const paths = ["", "/api", "/api/", "/tenants/a%20b"];
+    const keys = new Set<string>();
+    for (const outside of paths) {
+      for (const inside of paths) {
+        const configured = { public: { tisilia: { baseUrl: "https://example.test" + outside } } };
+        keys.add(await keyOf(configured));
+        keys.add(await keyOf({ ...configured, tisilia: { serverBaseUrl: "http://internal.test:8080" + inside } }));
+      }
+    }
+    expect([...keys]).toEqual([await keyOf(browser)]);
+  });
+
+  it("tells the APIs below one origin apart", async () => {
+    const below = { public: { tisilia: { baseUrl: "https://example.test/shop" } } };
+    const inside = { ...below, tisilia: { serverBaseUrl: "http://internal.test:8080" } };
+    const own = await keyOf(below);
+    const keys = new Set([own]);
+    for (const baseUrl of ["https://example.test", "https://example.test/stock", "https://example.test/shop/v2", "https://example.test/Shop"]) {
+      const key = await keyOf(below, baseUrl);
+      expect(await keyOf(inside, baseUrl)).toBe(key);
+      expect(await keyOf(below, baseUrl + "/")).toBe(key);
+      keys.add(key);
+    }
+    expect(keys.size).toBe(5);
+    expect(await keyOf(inside, "https://example.test/shop/")).toBe(own);
+  });
+
   it("does not need the configured address when the call has its own", async () => {
     const relative = { public: { tisilia: { baseUrl: "/api" } } };
     expect(await keyOf(relative, "https://eu.example.test")).toBe(await keyOf(browser, "https://eu.example.test"));

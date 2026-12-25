@@ -3,6 +3,7 @@
   <PropertyGroup>
     <RootNamespace>Tisilia.Explorer</RootNamespace>
     <PackageId>Kkdev92.Tisilia.Explorer</PackageId>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsPackable>true</IsPackable>
     <Description>The Tisilia Explorer for ASP.NET Core: an API explorer page on an authorized route that runs every call through the generated client's own codecs.</Description>
     <ExplorerDist>$(MSBuildThisFileDirectory)../../frontend/explorer/dist</ExplorerDist>
