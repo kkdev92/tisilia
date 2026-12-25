@@ -13,7 +13,7 @@ namespace Tisilia.Contract.Tests;
 public class ContractDiffTests(ITestOutputHelper output)
 {
     [Fact]
-    public void Form_file_cardinality_changes_are_breaking()
+    public void Several_files_where_a_form_took_one_are_compatible_and_one_where_it_took_several_is_breaking()
     {
         var oldRoot = SampleContracts.UsersApiJson();
         oldRoot["operations"]![1]!["requestBody"] = new JsonObject
@@ -25,7 +25,14 @@ public class ContractDiffTests(ITestOutputHelper output)
         };
         var changed = oldRoot.DeepClone().AsObject();
         changed["operations"]![1]!["requestBody"]!["fields"]![0]!["repeated"] = true;
-        Assert.Contains(Diff(oldRoot, changed).Breaking, d => d.Kind == "body-changed");
+        var widened = Diff(oldRoot.DeepClone().AsObject(), changed.DeepClone().AsObject());
+        AssertOnly(widened.Compatible, "body-changed", ["users.put"], "form field 'file': now takes several values, and one as well");
+        Assert.Empty(widened.Breaking);
+        Assert.Empty(widened.ReviewRequired);
+        var narrowed = Diff(changed, oldRoot);
+        AssertOnly(narrowed.Breaking, "body-changed", ["users.put"], "form field 'file': takes one value, took several");
+        Assert.Empty(narrowed.Compatible);
+        Assert.Empty(narrowed.ReviewRequired);
     }
 
     private static string WriteTemp(JsonObject root)
@@ -192,17 +199,18 @@ public class ContractDiffTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData("/users/{*id}", "/users/{**id}")]
-    [InlineData("/users/{id}", "/users/{id?}")]
-    [InlineData("/users/{id=11111111-1111-1111-1111-111111111111}", "/users/{id=22222222-2222-2222-2222-222222222222}")]
-    public void RT25_Route_execution_changes_invalidate_semantic_identity_and_diff(string before, string after)
+    [InlineData("/users/{*id}", "/users/{**id}", "'id' is read the same way from both kinds of catch-all")]
+    [InlineData("/users/{id}", "/users/{id?}", "'id' can be left out")]
+    [InlineData("/users/{id=11111111-1111-1111-1111-111111111111}", "/users/{id=22222222-2222-2222-2222-222222222222}", "the default of 'id' is '22222222-2222-2222-2222-222222222222', was '11111111-1111-1111-1111-111111111111'")]
+    public void RT25_Route_execution_changes_invalidate_semantic_identity_also_where_a_client_keeps_working(string before, string after, string because)
     {
         var oldRoot = SampleContracts.UsersApiJson(); var newRoot = SampleContracts.UsersApiJson();
         RouteTestContracts.SetRoute(Operation(oldRoot, "users.get"), before);
         RouteTestContracts.SetRoute(Operation(newRoot, "users.get"), after);
         var result = Diff(oldRoot, newRoot);
         Assert.NotEqual(result.OldHash, result.NewHash);
-        Assert.Contains(result.Breaking, e => e.Kind == "route-changed" && e.Id == "users.get");
+        AssertOnly(result.Compatible, "route-changed", ["users.get"], $"GET {before} → GET {after}; the server takes a request for the old route: {because}");
+        Assert.Empty(result.Breaking);
         // Every closure record includes semanticHash; old evidence cannot qualify the changed route.
         var oldLoaded = Tisilia.Generator.Validation.ContractLoader.Load(oldRoot.ToJsonString(), new DiagnosticBag())!;
         var newLoaded = Tisilia.Generator.Validation.ContractLoader.Load(newRoot.ToJsonString(), new DiagnosticBag())!;
@@ -265,7 +273,7 @@ public class ContractDiffTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void Removed_response_case_is_breaking_and_an_added_case_needs_review()
+    public void A_failure_that_no_longer_comes_is_compatible_and_an_added_one_needs_review()
     {
         var changed = SampleContracts.UsersApiJson();
         var responses = Operation(changed, "users.put")["responses"]!.AsArray();
@@ -275,8 +283,34 @@ public class ContractDiffTests(ITestOutputHelper output)
         conflict["status"] = 409;
         responses.Add(conflict);
         var result = Diff(SampleContracts.UsersApiJson(), changed);
-        Assert.Contains(result.Breaking, e => e.Kind == "response-removed" && e.Id == "users.put");
-        Assert.Contains(result.ReviewRequired, e => e.Kind == "response-added" && e.Id == "users.put");
+        AssertOnly(result.Compatible, "response-removed", ["users.put"], "response case 'users.put.not-found' removed");
+        AssertOnly(result.ReviewRequired, "response-added", ["users.put"], "response case 'users.put.conflict' added; old clients classify it as unexpected-response");
+        Assert.Empty(result.Breaking);
+    }
+
+    [Theory]
+    [InlineData(200, 404, "breaking", "review")]
+    [InlineData(404, 200, "compatible", "review")]
+    [InlineData(200, 206, "breaking", "review")]
+    public void A_success_an_old_client_knows_none_of_is_breaking_when_it_had_one(int before, int after, string gone, string came)
+    {
+        // the operation answers with one status, and then with another
+        static JsonObject Answering(int status, string id)
+        {
+            var root = SampleContracts.UsersApiJson();
+            var responses = Operation(root, "users.get")["responses"]!.AsArray();
+            var only = JsonNode.Parse(responses[1]!.ToJsonString().Replace("users.get.not-found", "users.get." + id, StringComparison.Ordinal))!.AsObject();
+            only["status"] = status;
+            responses.Clear();
+            responses.Add(only);
+            return root;
+        }
+
+        var result = Diff(Answering(before, "one"), Answering(after, "other"));
+        IReadOnlyList<DiffEntry> Counted(string word) => word switch { "breaking" => result.Breaking, "review" => result.ReviewRequired, _ => result.Compatible };
+        Assert.Contains(Counted(gone), e => e.Kind == "response-removed" && e.Id == "users.get");
+        Assert.Contains(Counted(came), e => e.Kind == "response-added" && e.Id == "users.get");
+        Assert.Equal(2, result.Breaking.Count + result.ReviewRequired.Count + result.Compatible.Count(e => e.Id == "users.get"));
     }
 
     private static JsonObject Record(JsonObject root, string registry, string id) => root[registry]!.AsArray().First(r => r!["id"]!.GetValue<string>() == id)!.AsObject();
@@ -401,6 +435,55 @@ public class ContractDiffTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("ignore", false, "removed; the server ignores it when a client still sends it")]
+    [InlineData("reject", true, "removed, and the server refuses a property it does not read")]
+    public void A_property_a_converter_no_longer_reads_breaks_a_server_that_refuses_what_it_does_not_read(string additional, bool breaking, string says)
+    {
+        // the converter's own JSON, whose members no type describes
+        var before = SampleContracts.UsersApiJson();
+        var json = Record(before, "wires", "demo.UserPutRequest.read")["shape"]!.DeepClone().AsObject();
+        json["additional"] = new JsonObject { ["kind"] = additional };
+        json["properties"] = new JsonArray(Part("amount", "required"), Part("note", "optional"));
+        Record(before, "wires", "demo.money.request.wire")["shape"] = json;
+        var after = before.DeepClone().AsObject();
+        Properties(after, "wires", "demo.money.request.wire").Remove(Named(Properties(after, "wires", "demo.money.request.wire"), "note"));
+        var result = Diff(before, after);
+        AssertOnly(breaking ? result.Breaking : result.ReviewRequired, "body-changed", ["users.put"], $"type demo.MoneyRequest: JSON property 'note' {says}");
+        Assert.Empty(breaking ? result.ReviewRequired : result.Breaking);
+        Assert.Empty(result.Compatible);
+
+        static JsonObject Part(string name, string presence) => new() { ["name"] = name, ["wire"] = WireRef("std.string.read", "server-read"), ["presence"] = presence };
+    }
+
+    [Fact]
+    public void A_variant_more_in_the_JSON_a_converter_reads_is_compatible_and_one_less_is_breaking()
+    {
+        var one = SampleContracts.UsersApiJson();
+        Record(one, "wires", "demo.money.request.wire")["shape"] = new JsonObject { ["kind"] = "tagged-union", ["discriminator"] = "kind", ["variants"] = new JsonArray() };
+        AddVariant(one, "cash");
+        var two = one.DeepClone().AsObject();
+        AddVariant(two, "card");
+        var added = Diff(one, two);
+        AssertOnly(added.Compatible, "body-changed", ["users.put"], "type demo.MoneyRequest: JSON variant 'card' added");
+        Assert.Empty(added.Breaking.Concat(added.ReviewRequired));
+        var removed = Diff(two, one);
+        AssertOnly(removed.Breaking, "body-changed", ["users.put"], "type demo.MoneyRequest: JSON variant 'card' removed");
+        Assert.Empty(removed.Compatible.Concat(removed.ReviewRequired));
+
+        static void AddVariant(JsonObject root, string tag)
+        {
+            var id = $"demo.money.request.{tag}";
+            var tagged = new JsonObject { ["kind"] = "string", ["value"] = tag };
+            var part = Record(root, "wires", "demo.UserPutRequest.read").DeepClone().AsObject();
+            part["id"] = id;
+            part["shape"]!["properties"] = new JsonArray(new JsonObject { ["name"] = "kind", ["wire"] = WireRef($"{id}.kind", "server-read"), ["presence"] = "required" });
+            root["wires"]!.AsArray().Add(part);
+            root["wires"]!.AsArray().Add(new JsonObject { ["id"] = $"{id}.kind", ["direction"] = "server-read", ["shape"] = new JsonObject { ["kind"] = "literal", ["value"] = tagged.DeepClone() } });
+            Record(root, "wires", "demo.money.request.wire")["shape"]!["variants"]!.AsArray().Add(new JsonObject { ["tag"] = tagged, ["wire"] = WireRef(id, "server-read") });
+        }
+    }
+
+    [Theory]
     [InlineData("ignore", false)]
     [InlineData("reject", true)]
     public void A_property_a_response_gains_breaks_a_client_that_refuses_what_it_does_not_know(string additional, bool breaking)
@@ -454,7 +537,6 @@ public class ContractDiffTests(ITestOutputHelper output)
     [InlineData("binder", "binder-changed", "std.binder.guid.path")]
     [InlineData("result adapter", "result-adapter-changed", "std.result.minimal-result.sample-api.profile.web")]
     [InlineData("equivalence", "equivalence-changed", "std.int64.response")]
-    [InlineData("type name", "response-changed", "users.get")]
     [InlineData("wire policy", "response-changed", "users.get")]
     [InlineData("codec", "response-changed", "users.get")]
     public void A_change_no_rule_classifies_needs_review(string what, string kind, string id)
@@ -483,14 +565,11 @@ public class ContractDiffTests(ITestOutputHelper output)
             case "equivalence":
                 Record(changed, "equivalences", "std.int64.response")["version"] = "0.2.0";
                 break;
-            case "type name":
-                Record(changed, "types", "demo.UserResponse")["tsName"] = "User";
-                break;
             case "wire policy":
                 Record(changed, "wires", "demo.UserResponse.write")["shape"]!["additional"] = new JsonObject { ["kind"] = "reject" };
                 break;
             case "codec":
-                Record(changed, "codecs", "demo.UserResponse.codec")["profileIds"] = new JsonArray(SampleContracts.ProfileId);
+                Record(changed, "codecs", "demo.UserResponse.codec")["capabilities"]!["response"]!["nullBehavior"] = "converter";
                 break;
         }
 
@@ -499,6 +578,33 @@ public class ContractDiffTests(ITestOutputHelper output)
         Assert.Contains(result.ReviewRequired, e => e.Kind == kind && e.Id == id);
         Assert.Empty(result.Breaking);
         Assert.Empty(result.Compatible);
+    }
+
+    [Theory]
+    [InlineData("tsName", "Account", "named Account in TypeScript, was UserResponse; only code generated from the new contract has it")]
+    [InlineData("clrIdentity", "Demo.Accounts.Account", "the C# type is Demo.Accounts.Account, was Demo.UserResponse; what is sent and received does not name it")]
+    public void A_type_with_another_name_is_compatible_and_changes_the_hash(string member, string name, string says)
+    {
+        var before = SampleContracts.UsersApiJson();
+        Record(before, "types", "demo.UserResponse")["clrIdentity"] = "Demo.UserResponse";
+        var after = before.DeepClone().AsObject();
+        Record(after, "types", "demo.UserResponse")[member] = name;
+        var result = Diff(before, after);
+        Assert.NotEqual(result.OldHash, result.NewHash);
+        AssertOnly(result.Compatible, "response-changed", ["users.get", "users.put"], "type demo.UserResponse: " + says);
+        Assert.Empty(result.Breaking);
+        Assert.Empty(result.ReviewRequired);
+    }
+
+    [Fact]
+    public void The_profiles_a_codec_is_used_with_say_nothing_about_one_use_of_it()
+    {
+        var changed = SampleContracts.UsersApiJson();
+        Record(changed, "codecs", "demo.UserResponse.codec")["profileIds"] = new JsonArray(SampleContracts.ProfileId);
+        var result = Diff(SampleContracts.UsersApiJson(), changed);
+        AssertOnly(result.Compatible, "contract-changed", [SampleContracts.ApiId], "codecs are used with other serializer profiles than before, which changes nothing where they were used: demo.UserResponse.codec");
+        Assert.Empty(result.Breaking);
+        Assert.Empty(result.ReviewRequired);
     }
 
     /// <summary>The sample with one more standard result adapter, and that adapter's id.</summary>
@@ -548,12 +654,13 @@ public class ContractDiffTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void A_JSON_form_a_request_loses_is_breaking_and_one_it_gains_is_compatible()
+    public void An_integer_a_request_can_no_longer_write_in_a_string_needs_review_and_one_it_now_can_is_compatible()
     {
         var narrowed = SampleContracts.UsersApiJson();
         ReadIntegersAsNumbersOnly(narrowed);
         var result = Diff(SampleContracts.UsersApiJson(), narrowed);
-        AssertOnly(result.Breaking, "body-changed", ["users.put"], "request body: type demo.UserPutRequest: property 'revision': no longer read as string");
+        AssertOnly(result.ReviewRequired, "body-changed", ["users.put"], "request body: type demo.UserPutRequest: property 'revision': no longer read as string, and a client generated from the old contract writes a number as a number");
+        Assert.Empty(result.Breaking);
         Assert.Empty(result.Compatible);
         var widened = Diff(narrowed, SampleContracts.UsersApiJson());
         AssertOnly(widened.Compatible, "body-changed", ["users.put"], "request body: type demo.UserPutRequest: property 'revision': now also read as string");
@@ -576,19 +683,24 @@ public class ContractDiffTests(ITestOutputHelper output)
                 ["repeated"] = true,
                 ["indexed"] = true,
                 ["presence"] = "required",
-                ["fields"] = new JsonArray(new JsonObject { ["name"] = "Revision", ["kind"] = "value", ["use"] = Use("std.int64", "std.int64.codec.r"), ["repeated"] = false, ["presence"] = "required" }),
+                ["fields"] = new JsonArray(new JsonObject { ["name"] = "Revision", ["kind"] = "value", ["use"] = Use("std.int64", "std.int64.codec.r"), ["repeated"] = false, ["presence"] = "optional" }),
             }),
         };
-        // the form says the same on both sides: what differs is what the field's codec reads
         var after = before.DeepClone().AsObject();
+        Operation(after, "users.put")["requestBody"]!["fields"]![0]!["fields"]![0]!["presence"] = "required";
+        // a field is written as text: that the JSON of its type is read as a number alone says nothing about it
         ReadIntegersAsNumbersOnly(after);
         var result = Diff(before, after);
-        AssertOnly(result.Breaking, "body-changed", ["users.put"], "form field 'Rows' field 'Revision': no longer read as string");
-        // a single value has no type of its own to say the change of: its cause names where it is, and the place is left empty
-        Assert.Equal(("", "form field 'Rows' field 'Revision': no longer read as string"), (result.Breaking[0].Place, result.Breaking[0].Cause));
-        Assert.Empty(result.Compatible);
-        // the JSON body the operation had is still in the contract, and its wire reads the same field: no operation uses it any more
-        Assert.EndsWith("that no operation uses were added, removed or changed: wires 'demo.UserPutRequest.read'", Assert.Single(result.ReviewRequired).Message, StringComparison.Ordinal);
+        AssertOnly(result.Breaking, "body-changed", ["users.put"], "form field 'Rows' field 'Revision': became required");
+        Assert.Equal(("form field 'Rows' field 'Revision'", "became required"), (result.Breaking[0].Place, result.Breaking[0].Cause));
+        Assert.Empty(result.ReviewRequired);
+        Assert.Equal(
+            [
+                "form field 'Rows' field 'Revision': the JSON of its type changed, which is not how it is written here",
+                // the JSON body the operation had is still in the contract, and its wire reads the same field: no operation uses it any more
+                "records, or parts of them, that no operation uses were added, removed or changed: wires 'demo.UserPutRequest.read'",
+            ],
+            result.Compatible.Select(e => e.Message));
     }
 
     [Fact]
@@ -609,18 +721,25 @@ public class ContractDiffTests(ITestOutputHelper output)
     public void A_change_no_rule_classifies_is_said_with_its_two_values_and_a_long_value_is_cut_short()
     {
         var changed = SampleContracts.UsersApiJson();
+        changed["modules"]![0]!["artifacts"]![0]!["path"] = "bin/" + new string('a', 80) + "/Demo.Money.dll";
+        var entry = Assert.Single(Diff(SampleContracts.UsersApiJson(), changed).ReviewRequired);
+        // a text that is cut is still between its quotes
+        Assert.Matches("^module changed: artifacts\\[0\\]\\.path \"[^\"…]+\" → \"bin/a{53}…\"$", entry.Message);
+    }
+
+    [Fact]
+    public void A_serializer_profile_is_compared_by_what_it_says_and_not_by_its_fingerprint()
+    {
+        var changed = SampleContracts.UsersApiJson();
         var profile = changed["profiles"]![0]!.AsObject();
         profile["options"]!["allowTrailingCommas"] = true;
         profile["fingerprint"] = TisiliaHash.ProfileFingerprint(profile);
         var entry = Assert.Single(Diff(SampleContracts.UsersApiJson(), changed).ReviewRequired);
-        // a text that is cut is still between its quotes
-        Assert.Matches(
-            "^serializer profile changed; wire/HTTP cases may differ: options\\.allowTrailingCommas false → true; fingerprint \"sha256:[0-9a-f]{50}…\" → \"sha256:[0-9a-f]{50}…\"$",
-            entry.Message);
+        Assert.Equal("serializer profile changed; wire/HTTP cases may differ: options.allowTrailingCommas false → true", entry.Message);
     }
 
     [Fact]
-    public void A_record_no_operation_refers_to_needs_review_when_it_is_added_changed_or_removed()
+    public void A_record_no_operation_refers_to_is_said_when_it_is_added_changed_or_removed_and_changes_nothing_for_a_client()
     {
         var with = SampleContracts.UsersApiJson();
         with["wires"]!.AsArray().Add(new JsonObject { ["id"] = "demo.unused", ["direction"] = "server-write", ["shape"] = new JsonObject { ["kind"] = "boolean" } });
@@ -629,10 +748,10 @@ public class ContractDiffTests(ITestOutputHelper output)
         foreach (var (before, after) in new[] { (SampleContracts.UsersApiJson(), with), (with, other), (with, SampleContracts.UsersApiJson()) })
         {
             var result = Diff(before, after);
-            var entry = Assert.Single(result.ReviewRequired);
+            var entry = Assert.Single(result.Compatible);
             Assert.Equal(("contract-changed", SampleContracts.ApiId, "records, or parts of them, that no operation uses were added, removed or changed: wires 'demo.unused'"), (entry.Kind, entry.Id, entry.Message));
             Assert.Empty(result.Breaking);
-            Assert.Empty(result.Compatible);
+            Assert.Empty(result.ReviewRequired);
         }
     }
 
@@ -640,7 +759,7 @@ public class ContractDiffTests(ITestOutputHelper output)
     [InlineData("request capability", "codecs 'std.datetime-offset.codec' (request)")]
     [InlineData("key capability", "codecs 'std.guid.codec' (requestKey)")]
     [InlineData("wire", "wires 'std.datetime-offset.read'")]
-    public void What_no_operation_reads_or_writes_through_needs_review(string what, string listed)
+    public void What_no_operation_reads_or_writes_through_changes_nothing_for_a_client(string what, string listed)
     {
         var changed = SampleContracts.UsersApiJson();
         switch (what)
@@ -662,10 +781,10 @@ public class ContractDiffTests(ITestOutputHelper output)
         foreach (var (before, after) in new[] { (SampleContracts.UsersApiJson(), changed), (changed, SampleContracts.UsersApiJson()) })
         {
             var result = Diff(before, after);
-            var entry = Assert.Single(result.ReviewRequired);
+            var entry = Assert.Single(result.Compatible);
             Assert.Equal(("contract-changed", SampleContracts.ApiId, "records, or parts of them, that no operation uses were added, removed or changed: " + listed), (entry.Kind, entry.Id, entry.Message));
             Assert.Empty(result.Breaking);
-            Assert.Empty(result.Compatible);
+            Assert.Empty(result.ReviewRequired);
         }
     }
 
@@ -714,14 +833,14 @@ public class ContractDiffTests(ITestOutputHelper output)
     private const string Counts = "sample-api.System.Collections.Generic.Dictionary_System.String_System.Int64_.response";
 
     [Fact]
-    public void An_enum_member_that_is_removed_is_breaking_and_one_that_is_added_is_compatible_where_any_integer_is_a_value()
+    public void An_enum_member_that_a_response_gains_or_loses_is_compatible_where_any_integer_is_a_value()
     {
         var fewer = Exported();
         var members = Record(fewer, "types", Visibility)["shape"]!["members"]!.AsArray();
         members.Remove(members.First(m => m!["name"]!.GetValue<string>() == "Private"));
         var removed = Diff(Exported(), fewer);
-        AssertOnly(removed.Breaking, "response-changed", ["users.tags"], $"type {Visibility}: member 'Private' removed");
-        Assert.Empty(removed.Compatible);
+        AssertOnly(removed.Compatible, "response-changed", ["users.tags"], $"type {Visibility}: member 'Private' removed; the server no longer writes it");
+        Assert.Empty(removed.Breaking);
         Assert.Empty(removed.ReviewRequired);
         var added = Diff(fewer, Exported());
         AssertOnly(added.Compatible, "response-changed", ["users.tags"], $"type {Visibility}: member 'Private' added");
@@ -730,7 +849,7 @@ public class ContractDiffTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void A_union_variant_that_is_removed_or_added_is_breaking_for_requests_and_responses()
+    public void A_union_variant_breaks_the_side_that_reads_it_without_knowing_it()
     {
         var fewer = Exported();
         var variants = Record(fewer, "types", "demo.portable.Shape")["shape"]!["variants"]!.AsArray();
@@ -746,10 +865,16 @@ public class ContractDiffTests(ITestOutputHelper output)
         foreach (var (before, after, what) in new[] { (Exported(), fewer, "removed"), (fewer, Exported(), "added") })
         {
             var result = Diff(before, after);
-            // a shape is the body of one operation, and a member of the invoice of another: read and written by both
-            Assert.Equal(["portable.shape", "portable.shape", "portable.invoice", "portable.invoice"], result.Breaking.Select(e => e.Id));
-            Assert.All(result.Breaking, e => Assert.EndsWith($"type demo.portable.Shape: variant 'rect' {what}", e.Message, StringComparison.Ordinal));
-            Assert.Empty(result.Compatible);
+            // a shape is the body of one operation, and a member of the invoice of another: read and written by both. The server
+            // refuses a variant it no longer has, and a client one it does not have yet
+            var (breaks, keeps) = what == "removed" ? ("request body: ", "response case ") : ("response case ", "request body: ");
+            foreach (var (entries, side) in new[] { (result.Breaking, breaks), (result.Compatible, keeps) })
+            {
+                Assert.Equal(["portable.shape", "portable.invoice"], entries.Select(e => e.Id));
+                Assert.All(entries, e => Assert.StartsWith(side, e.Message, StringComparison.Ordinal));
+                Assert.All(entries, e => Assert.EndsWith($"type demo.portable.Shape: variant 'rect' {what}", e.Message, StringComparison.Ordinal));
+            }
+
             Assert.Empty(result.ReviewRequired);
         }
     }
@@ -771,21 +896,26 @@ public class ContractDiffTests(ITestOutputHelper output)
             Replace(Record(changed, "codecs", codec)["dependencies"], "std.string.codec", "std.string.codec.nullable");
         }
 
-        // two operations answer with the list
+        // two operations answer with the list; the codec and the wire a request would use of it changed with it, and none does
         var result = Diff(Exported(), changed);
         AssertOnly(result.Breaking, "response-changed", ["users.labels", "users.tags"], $"type {Tags}: element: may now be null");
-        Assert.Empty(result.Compatible);
+        Assert.StartsWith("records, or parts of them, that no operation uses were added, removed or changed: ", Assert.Single(result.Compatible).Message, StringComparison.Ordinal);
+        Assert.Empty(result.ReviewRequired);
     }
 
     [Fact]
-    public void A_dictionary_whose_keys_are_written_by_another_grammar_is_breaking()
+    public void A_dictionary_whose_keys_are_written_by_another_grammar_is_breaking_unless_a_client_reads_all_of_them()
     {
         // a key is the text of the key capability of its codec, not a JSON value
         var changed = Exported();
         Record(changed, "codecs", "std.string.codec")["capabilities"]!["responseKey"]!["grammarId"] = "tisilia.grammar.guid@0.1";
-        var result = Diff(Exported(), changed);
-        AssertOnly(result.Breaking, "response-changed", ["users.tags"], $"type {Counts}: key: written as tisilia.grammar.guid@0.1, was ");
-        Assert.Empty(result.Compatible);
+        var narrowed = Diff(Exported(), changed);
+        AssertOnly(narrowed.Compatible, "response-changed", ["users.tags"], $"type {Counts}: key: written as tisilia.grammar.guid@0.1, was ");
+        Assert.Empty(narrowed.Breaking);
+        var widened = Diff(changed, Exported());
+        AssertOnly(widened.Breaking, "response-changed", ["users.tags"], $"type {Counts}: key: written as ");
+        Assert.EndsWith(", was tisilia.grammar.guid@0.1", widened.Breaking[0].Message, StringComparison.Ordinal);
+        Assert.Empty(widened.Compatible);
     }
 
     [Fact]
@@ -825,12 +955,11 @@ public class ContractDiffTests(ITestOutputHelper output)
                 ("response-header-removed", "response case 'users.get.ok'", "no longer exposes header 'etag'", "response case 'users.get.ok' no longer exposes header 'etag'"),
                 ("response-removed", "response case 'users.get.not-found'", "response case removed", "response case 'users.get.not-found' removed"),
             ],
-            result.Breaking.Select(e => (e.Kind, e.Place, e.Cause, e.Message)));
+            result.Breaking.Concat(result.Compatible).Select(e => (e.Kind, e.Place, e.Cause, e.Message)));
         var added = Assert.Single(result.ReviewRequired);
         Assert.Equal(
             ("response-header-added", "response case 'users.get.ok'", "exposes header 'retry-after'; review its data and browser-safe hydration policy", "response case 'users.get.ok' exposes header 'retry-after'; review its data and browser-safe hydration policy"),
             (added.Kind, added.Place, added.Cause, added.Message));
-        Assert.Empty(result.Compatible);
     }
 
     [Fact]

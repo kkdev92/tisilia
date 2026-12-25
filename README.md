@@ -306,6 +306,11 @@ found: `BREAKING`, `REVIEW REQUIRED` or `OK`. A change to a type is found in eve
 text says the change once and then the places, and `--format json` has an entry for each place, with the `cause` they
 share.
 
+What counts is whether the side that reads a value takes every value the other side may write. An `int` that becomes a
+`long` is compatible in a request, which the new server reads, and breaking in a response, which the old client reads. A
+new name for a type, an operation or a route parameter is compatible, because nothing that is sent carries it; your code
+meets the new name when you generate the client again.
+
 ---
 
 ## Platform Requirements

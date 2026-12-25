@@ -55,6 +55,9 @@ earlier version, export says so (SV34).
 that the project or a `Configuration` variable sets: pass that one now. `export` and `doctor` exit with 3 for an application
 that cannot be exported, also when its `Main` returns 0.
 
+`tisilia diff` counts changes in another way, as described below. A comparison that ended with exit code 4 can now end with 0,
+and one that ended with 0 can now end with 4.
+
 ### Added
 
 - `conformance` takes `--configuration`, as `export` does. A registration that names an assembly of the application below
@@ -91,6 +94,13 @@ that cannot be exported, also when its `Main` returns 0.
 - Types that would share a TypeScript name are all named with the part of their declaring type or namespace that tells them
   apart, and the order of the operations has no part in it. The number used to go to the type that export met second, so a
   new operation could make `ItemResponse` stand for another type.
+- `tisilia diff` asks of every change whether the side that reads a value takes every value the other side may write: the
+  server in a request, a client of the old contract in a response. If it does, the change is `compatible`, and the entry says
+  why. If it reads some as another value, such as a `long` that is a `double` now, or if the contract cannot tell, the change
+  is `reviewRequired`.
+- `tisilia diff` compares forms field by field, with the rules of parameters, and names the field.
+- `tisilia diff` finds an operation with a new name by its method and route, and compares it with the one it was. A type, an
+  operation or a route parameter that only has a new name is `compatible`.
 
 ### Fixed
 
@@ -127,6 +137,14 @@ that cannot be exported, also when its `Main` returns 0.
 - `conformance` did not find the application of a project that names its framework in `TargetFrameworks`.
 - When the `Main` of an application returns an exit code of its own, `export` asked whether an application with errors calls
   `AddTisilia`, and `doctor` exited with 0 although it reported blockers.
+- `tisilia diff` said `compatible` for a member added to an enum in a response, also where the enum is written by name. A
+  client of the old contract does not know the name and refuses the response: that is `breaking` now.
+- `tisilia diff` said `compatible` for an optional member added to a request type with `[JsonExtensionData]`. A client may
+  already send one of that name with another kind of value, which the server now refuses: that is `reviewRequired` now.
+- `tisilia diff` said `BREAKING` for changes that a client of the old contract does not notice, such as a wider number or a
+  removed route constraint in a request, a response case that no longer comes, and a new optional form field.
+- `tisilia diff` said `REVIEW REQUIRED` when an operation was added or a type gained a member, and nothing else changed. The
+  serializer profile lists every type it converts, and each such change was one to the profile.
 
 ## [0.12.0-alpha] - 2026-12-24
 
