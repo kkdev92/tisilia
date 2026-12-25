@@ -19,6 +19,9 @@ differences with `tisilia diff`, and generate the clients again.
   `NotFound()` or `CreatedAtAction(…)`: the contract has those responses, and the 200 only where a path writes it.
 - A controller action returns `IResult`, `Results<…>` or a TypedResults type: its JSON follows the options of minimal APIs, and
   a failure without a body stays without one under `[ApiController]`.
+- Two types would have one TypeScript name, such as `Orders.Item` and `Billing.Item` in responses: both have a new name,
+  `OrdersItemResponse` and `BillingItemResponse`. The second had a number, `Item2Response`.
+- A type holds a collection of itself: the collection is `TreeResponseArray` and not `ItemArray`.
 
 Export refuses an operation that declares only failures when neither the source nor the type of the handler says how it
 succeeds (SV34). Declare the success as well.
@@ -32,6 +35,9 @@ earlier version, export says so (SV34).
   success. It also warns about the type of a `[ProducesDefaultResponseType]`, which no status code stands for.
 - Export takes a response without a body beside a JSON one of the same status code, such as an empty 404 and a ProblemDetails.
   The ids of such cases end in `.empty` and `.problem`.
+- Types that would share a TypeScript name are all named with the part of their declaring type or namespace that tells them
+  apart, and the order of the operations has no part in it. The number used to go to the type that export met second, so a
+  new operation could make `ItemResponse` stand for another type.
 
 ### Fixed
 
@@ -44,6 +50,8 @@ earlier version, export says so (SV34).
 - Export refused an operation that declares a 400 of its own beside the validation problem of ASP.NET Core (SV28).
 - The client read the text of a controller action as `unexpected-response` when the operation has a JSON response too. It asked
   for JSON first, and MVC then writes a string as JSON.
+- Export failed for two types named `Response`, or `Request`, such as the records nested in the classes of two features. The
+  second had the name `2Response`, which is no identifier.
 
 ## [0.12.0-alpha] - 2026-12-24
 

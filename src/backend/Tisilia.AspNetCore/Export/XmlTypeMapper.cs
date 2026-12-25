@@ -17,7 +17,7 @@ internal sealed record XmlBody(XmlElementName Root, TypeUse Use, bool RootNillab
 /// the caller keeps the body as bytes with the reason: a derived type (xsi:type), a choice of elements, xs:any, an attribute list, mixed
 /// content, encoded names, a time of day with an offset, a default value the server also writes for null.
 /// </summary>
-internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions options)
+internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions options, TypeNames names)
 {
     /// <summary>The XML object models with the CLR type behind each and its members: what documentation is read from.</summary>
     public List<DocumentedType> Documented { get; } = [];
@@ -418,8 +418,8 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
                 // XmlSerializer keeps a value as a long, which an unsigned 64-bit constant above long.MaxValue wraps
                 string Text(long value) => en.Underlying == "uint64" ? unchecked((ulong)value).ToString(CultureInfo.InvariantCulture) : value.ToString(CultureInfo.InvariantCulture);
                 var members = en.Constants.Select(c => new Contract.EnumMember { Name = c.Name, Value = Text(c.Value) }).ToList();
-                var names = en.Constants.Select(c => new XmlEnumName { Value = Text(c.Value), Name = c.XmlName }).ToList();
-                return Remember(node, direction, builder.XmlEnumOf(id, UniqueTsName(ClrTypeMapper.BaseTsName(en.EnumType) + "Xml", id), ClrTypeMapper.CleanName(en.EnumType), en.Underlying, members, en.Flags, names));
+                var xmlNames = en.Constants.Select(c => new XmlEnumName { Value = Text(c.Value), Name = c.XmlName }).ToList();
+                return Remember(node, direction, builder.XmlEnumOf(id, names.Xml(id, en.EnumType, null), ClrTypeMapper.CleanName(en.EnumType), en.Underlying, members, en.Flags, xmlNames));
             }
 
             case ArrayNode array:
@@ -448,13 +448,8 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
     {
         var shape = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", itemName, itemNamespace, itemNillable ? "nil" : "", element.CodecId))))[..16];
         var id = Prefix + "array." + shape + "." + Suffix(direction);
-        var elementName = Stem(builder.GetType(element.TypeId)?.TsName ?? "Item");
-        return builder.XmlArrayOf(id, UniqueTsName(ClrTypeMapper.Capitalize(elementName) + "XmlArray" + (direction == WireDirection.ServerRead ? "Request" : "Response"), id),
-            ClrTypeMapper.CleanName(clrType), direction, element, itemName, itemNamespace, itemNillable);
+        return builder.XmlArrayOf(id, names.XmlArray(id, element.TypeId, direction), ClrTypeMapper.CleanName(clrType), direction, element, itemName, itemNamespace, itemNillable);
     }
-
-    /// <summary>A model's TypeScript name without the XML suffix and counter an element model carries (<c>LineXmlResponse2</c> → <c>Line</c>).</summary>
-    private static string Stem(string tsName) => System.Text.RegularExpressions.Regex.Replace(tsName, "Xml(?:Request|Response)?[0-9]*$", "") is { Length: > 0 } stem ? stem : tsName;
 
     private TypeUse EmitStruct(StructNode type, WireDirection direction)
     {
@@ -477,8 +472,7 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
             documented.Add(new DocumentedMember(member.Property, member.ValueType, member.Member, null));
         }
 
-        var tsName = UniqueTsName(ClrTypeMapper.BaseTsName(type.ClrType) + "Xml" + (direction == WireDirection.ServerRead ? "Request" : "Response"), id);
-        var built = builder.XmlObjectOf(id, tsName, ClrTypeMapper.CleanName(type.ClrType), direction, specs);
+        var built = builder.XmlObjectOf(id, names.Xml(id, type.ClrType, direction), ClrTypeMapper.CleanName(type.ClrType), direction, specs);
         Documented.Add(new DocumentedType(id, type.ClrType, documented));
         return built;
     }
@@ -531,22 +525,5 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
 
         var written = member.Conditional ? Presence.Optional : Presence.Required;
         return new XmlMemberSpec(member.Property, member.Kind, member.Name, member.Namespace, value, null, written, written, false, false, null);
-    }
-
-    private string UniqueTsName(string baseName, string modelId)
-    {
-        if (!builder.IsTsNameTaken(baseName, modelId))
-        {
-            return baseName;
-        }
-
-        for (var i = 2; ; i++)
-        {
-            var candidate = baseName + i.ToString(CultureInfo.InvariantCulture);
-            if (!builder.IsTsNameTaken(candidate, modelId))
-            {
-                return candidate;
-            }
-        }
     }
 }

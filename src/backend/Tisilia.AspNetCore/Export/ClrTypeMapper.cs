@@ -25,6 +25,9 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     /// <summary>What digests the files of the modules this mapper registers; an export shares one among its profiles.</summary>
     internal ModuleFiles Files { get; init; } = new(bag, read: true);
 
+    /// <summary>What names the models; an export shares one among its profiles.</summary>
+    internal TypeNames Names { get; init; } = new(builder);
+
     /// <summary>The models this mapper wrote with the CLR type behind each (and an object's members): what documentation is read from.</summary>
     public List<DocumentedType> Documented { get; } = [];
 
@@ -519,11 +522,11 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             {
                 var keyUse = builder.Scalar("string");
                 RecordAdapter(keyUse, typeof(string), numbers);
-                nodesUse = builder.MapOf(nodesId, UniqueTsName("JsonObjectMap", nodesId, direction), CleanName(type), keyUse, anyOrNull, builder.StandardComparer("string"));
+                nodesUse = builder.MapOf(nodesId, Names.JsonNodes(nodesId, "JsonObjectMap", direction), CleanName(type), keyUse, anyOrNull, builder.StandardComparer("string"));
             }
             else
             {
-                nodesUse = builder.ArrayOf(nodesId, UniqueTsName("JsonNodeArray", nodesId, direction), CleanName(type), anyOrNull);
+                nodesUse = builder.ArrayOf(nodesId, Names.JsonNodes(nodesId, "JsonNodeArray", direction), CleanName(type), anyOrNull);
             }
 
             RecordAdapter(nodesUse, type, numbers);
@@ -932,88 +935,6 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         return type.FullName ?? type.Name;
     }
 
-    /// <summary>The stem of a type's TypeScript name; <paramref name="annotated"/> marks the types inside it that may be null (<c>PageOfStringOrNull</c>).</summary>
-    internal static string BaseTsName(Type type, AnnotatedType? annotated = null)
-    {
-        string Inner(Type inner, int index) => annotated?.Arguments[index] is { } part ? BaseTsName(inner, part) + OrNull(part) : BaseTsName(inner);
-        if (type.IsArray)
-        {
-            return Inner(type.GetElementType()!, 0) + "Array";
-        }
-
-        if (IsAnonymous(type))
-        {
-            var names = type.GetProperties().Select(p => Capitalize(new string(p.Name.Where(c => char.IsAsciiLetterOrDigit(c) || c == '_').ToArray()))).ToList();
-            return "Anonymous" + string.Concat(names.Take(4)) + (names.Count > 4 ? "And" + (names.Count - 4).ToString(System.Globalization.CultureInfo.InvariantCulture) + "More" : "");
-        }
-
-        // closed generic DTOs (Page<User>, Page<Order>) are different models: their arguments are part of the TypeScript name
-        var arguments = type.IsGenericType && !type.IsGenericTypeDefinition ? "Of" + string.Join("And", type.GetGenericArguments().Select(Inner)) : "";
-        var name = type.Name;
-        var tick = name.IndexOf('`', StringComparison.Ordinal);
-        if (tick >= 0)
-        {
-            name = name[..tick];
-        }
-
-        var s = AsciiNamePart(name) + arguments;
-        return s.Length == 0 || char.IsAsciiDigit(s[0]) ? "T" + s : s;
-    }
-
-    private static string OrNull(AnnotatedType? item) => item is { MayBeNull: true } ? "OrNull" : "";
-
-    /// <summary>
-    /// A name part for a TypeScript name, which the contract schema restricts to ASCII (<c>^[A-Za-z_$][A-Za-z0-9_$]*$</c>): ASCII letters, digits and
-    /// underscores stay, any other identifier character becomes its code point (<c>商品</c> → <c>U5546U54C1</c>) — one name per CLR name, decodable,
-    /// never a collision of two different names; everything else is dropped.
-    /// </summary>
-    private static string AsciiNamePart(string name)
-    {
-        var sb = new System.Text.StringBuilder(name.Length);
-        foreach (var c in name)
-        {
-            if (char.IsAsciiLetterOrDigit(c) || c == '_')
-            {
-                sb.Append(c);
-            }
-            else if (c > 0x7f && Tisilia.Generator.TypeScript.TsNames.IsIdentifierPart(c))
-            {
-                sb.Append('U').Append(((int)c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
-            }
-        }
-
-        return sb.ToString();
-    }
-
-    internal static string Capitalize(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
-
-    /// <summary>
-    /// The TypeScript name of an object or union model: the CLR name (with generic arguments) plus the direction suffix, made unique
-    /// with a counter when another model already uses it (Ns1.Item and Ns2.Item, SV52). <paramref name="reserved"/> is a name that is
-    /// about to be taken (a union's own name while its variants are mapped).
-    /// </summary>
-    private string ObjectTsName(string baseName, string modelId, WireDirection direction, string? reserved = null)
-    {
-        var suffix = direction == WireDirection.ServerRead ? "Request" : "Response";
-        var stem = baseName.EndsWith(suffix, StringComparison.Ordinal) ? baseName[..^suffix.Length] : baseName;
-        for (var i = 1; ; i++)
-        {
-            var counter = i == 1 ? "" : (stem.Length > 0 && char.IsAsciiDigit(stem[^1]) ? "_" : "") + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var candidate = stem + counter + suffix;
-            if (!string.Equals(candidate, reserved, StringComparison.OrdinalIgnoreCase) && !builder.IsTsNameTaken(candidate, modelId))
-            {
-                return candidate;
-            }
-        }
-    }
-
-    /// <summary>A discriminator value as a TypeScript identifier part ("dog" → "Dog", "2" → "2").</summary>
-    private static string TagName(string tag)
-    {
-        var s = AsciiNamePart(new string(tag.Where(char.IsLetterOrDigit).ToArray()));
-        return s.Length == 0 ? "Variant" : char.ToUpperInvariant(s[0]) + s[1..];
-    }
-
     private TypeUse? MapEnumerable(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path, Position position, string variant)
     {
         var elementType = info.ElementType;
@@ -1029,11 +950,10 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return null;
         }
 
-        var elementName = (builder.GetType(element.TypeId)?.TsName ?? "Item") + OrNull(item);
         element = NullableItem(element, elementType, item);
         RecordTypeScope(type, annotated);
         var arrayId = ModelId(type, annotated, direction, variant);
-        var arrayUse = builder.ArrayOf(arrayId, UniqueTsName(Capitalize(elementName) + "Array", arrayId, direction), CleanName(type, annotated), element,
+        var arrayUse = builder.ArrayOf(arrayId, Names.Array(arrayId, element.TypeId, item, direction), CleanName(type, annotated), element,
             writeReferenceMetadata: WritesReferenceMetadata(type, info.Converter, direction, path), readReferenceMetadata: ReadsReferenceMetadata(type, info, direction));
         // the model has both capabilities whichever direction built it: the read normalizes for every use of the CLR type
         if (NormalizingCollection(type) is { } aspects)
@@ -1042,28 +962,6 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         return arrayUse;
-    }
-
-    /// <summary>
-    /// Collection models of different CLR types or directions (List&lt;string&gt; read, IReadOnlyList&lt;string&gt; written) would share
-    /// one TypeScript name (SV52); the first keeps the plain name, later ones carry the direction and, if needed, a counter.
-    /// </summary>
-    private string UniqueTsName(string baseName, string modelId, WireDirection direction)
-    {
-        if (!builder.IsTsNameTaken(baseName, modelId))
-        {
-            return baseName;
-        }
-
-        var directed = baseName + (direction == WireDirection.ServerRead ? "Request" : "Response");
-        for (var i = 1; ; i++)
-        {
-            var candidate = i == 1 ? directed : directed + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if (!builder.IsTsNameTaken(candidate, modelId))
-            {
-                return candidate;
-            }
-        }
     }
 
     private TypeUse? MapDictionary(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path, Position position, string variant)
@@ -1123,7 +1021,6 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return null;
         }
 
-        var valueName = (builder.GetType(value.TypeId)?.TsName ?? "Value") + OrNull(item);
         value = NullableItem(value, valueType, item);
 
         // The comparer is an instance property invisible in metadata: the ordinal default is recorded and API authors
@@ -1131,7 +1028,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var comparerId = builder.StandardComparer(keyScalar ?? (keyType == typeof(DateTime) ? position.DateTime : "string"));
         RecordTypeScope(type, annotated);
         var mapId = ModelId(type, annotated, direction, variant);
-        var mapUse = builder.MapOf(mapId, UniqueTsName(Capitalize(valueName) + "Map", mapId, direction), CleanName(type, annotated), key, value, comparerId,
+        var mapUse = builder.MapOf(mapId, Names.Map(mapId, value.TypeId, item, direction), CleanName(type, annotated), key, value, comparerId,
             writeReferenceMetadata: WritesReferenceMetadata(type, info.Converter, direction, path), readReferenceMetadata: ReadsReferenceMetadata(type, info, direction), only: only);
         // DictionaryKeyPolicy is applied when System.Text.Json writes string and enum keys, never when it reads them (observed on .NET 11):
         // the response does not keep the key names of the value the server holds
@@ -1265,7 +1162,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             {
                 var namesId = NeutralModelId(type, variant) + ".names" + variant;
                 Documented.Add(new DocumentedType(namesId, type, documentedMembers));
-                return builder.NameEnumOf(namesId, EnumTsName(type, namesId, stringForm: true, variant.Length > 0, forKey), CleanName(type), underlying, members);
+                return builder.NameEnumOf(namesId, Names.Enum(namesId, type, stringForm: true, variant.Length > 0, forKey), CleanName(type), underlying, members);
             }
 
             // an explicit declaration is always answered; the default only where the names were in reach (a string-form enum)
@@ -1278,7 +1175,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         var id = NeutralModelId(type, variant) + (stringForm ? ".string" + variant : ".number");
         Documented.Add(new DocumentedType(id, type, documentedMembers));
-        return builder.EnumOf(id, EnumTsName(type, id, stringForm, variant.Length > 0, forKey), CleanName(type), underlying, members, flags, stringForm);
+        return builder.EnumOf(id, Names.Enum(id, type, stringForm, variant.Length > 0, forKey), CleanName(type), underlying, members, flags, stringForm);
     }
 
     /// <summary>Why the client holds an enum's integers where its names are asked for: null when the converter reads and writes nothing but names.</summary>
@@ -1367,88 +1264,6 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// The TypeScript name of a paired model: the registration's name, numbered when an application model already uses it (an enum named
-    /// Version next to the additional codec of System.Version, SV52). A model keeps the name it got first.
-    /// </summary>
-    private string PairedTsName(PairedCodecRegistration reg)
-    {
-        if (builder.GetType(reg.ModelId) is { } existing)
-        {
-            return existing.TsName;
-        }
-
-        for (var i = 1; ; i++)
-        {
-            var candidate = i == 1 ? reg.TsName : reg.TsName + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if (!builder.IsTsNameTaken(candidate, reg.ModelId))
-            {
-                return candidate;
-            }
-        }
-    }
-
-    /// <summary>
-    /// The TypeScript name of an enum model: its CLR name, unless another model already uses it (SV52). The same enum in the other form
-    /// (one member written by a JsonStringEnumConverter) gets the form as a suffix, and with other names again a number after it (Status,
-    /// StatusName, StatusName2); an enum of another type is qualified by its declaring type or its namespace's last segment (Ns1.Status and
-    /// Ns2.Status → Status, Ns2Status); a number is the last resort. The names of keys never take the CLR name, which is the values'.
-    /// </summary>
-    private string EnumTsName(Type type, string modelId, bool stringForm, bool otherNames, bool forKey)
-    {
-        if (builder.GetType(modelId) is { } existing)
-        {
-            return existing.TsName;
-        }
-
-        string Numbered(string stem, int first)
-        {
-            for (var i = first; ; i++)
-            {
-                var candidate = i == 1 ? stem : stem + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (!builder.IsTsNameTaken(candidate, modelId))
-                {
-                    return candidate;
-                }
-            }
-        }
-
-        var name = BaseTsName(type);
-        if (!forKey && !builder.IsTsNameTaken(name, modelId))
-        {
-            return name;
-        }
-
-        var clr = CleanName(type);
-        var candidates = new List<string>();
-        if (forKey || builder.TypesNamed(name).Any(m => m.ClrIdentity == clr))
-        {
-            if (forKey || otherNames)
-            {
-                return Numbered(name + "Name", 1);
-            }
-
-            candidates.Add(name + (stringForm ? "Name" : "Number"));
-        }
-
-        var lastSegment = (type.Namespace ?? "").Split('.').LastOrDefault() ?? "";
-        var qualifier = type.DeclaringType is { } outer ? BaseTsName(outer) : AsciiNamePart(lastSegment);
-        if (qualifier.Length > 0)
-        {
-            candidates.Add(Capitalize(qualifier) + name);
-        }
-
-        foreach (var candidate in candidates)
-        {
-            if (!builder.IsTsNameTaken(candidate, modelId))
-            {
-                return candidate;
-            }
-        }
-
-        return Numbered(name, 2);
     }
 
     /// <summary>The profile's options with a converter in effect before their own; the profile's without one.</summary>
@@ -1702,7 +1517,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         RecordTypeScope(type, annotated, typeBehaviorIds);
-        var objectUse = builder.ObjectOf(id, variantTsName ?? ObjectTsName(BaseTsName(type, annotated), id, direction), CleanName(type, annotated), props, profile.NameMatchingId, profile.DuplicatePolicyId,
+        var objectUse = builder.ObjectOf(id, variantTsName ?? Names.Object(id, type, annotated, direction), CleanName(type, annotated), props, profile.NameMatchingId, profile.DuplicatePolicyId,
             readAdditional: additional, writeAdditional: additional, extension: extension,
             emitRead: direction == WireDirection.ServerRead, emitWrite: direction == WireDirection.ServerWrite,
             writeReferenceMetadata: WritesReferenceMetadata(type, info.Converter, direction, path), readReferenceMetadata: ReadsReferenceMetadata(type, info, direction));
@@ -1861,7 +1676,6 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         var discriminator = poly.TypeDiscriminatorPropertyName ?? "$type";
         var id = ModelId(type, annotated, direction);
-        var unionTsName = ObjectTsName(BaseTsName(type, annotated), id, direction);
         var variants = new List<UnionVariant>();
         var wireVariants = new List<TaggedVariant>();
         var deps = new List<string>();
@@ -1897,7 +1711,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             var variant = derived.DerivedType == type ? annotated
                 : annotated is null ? null
                 : annotated.HoldsNull ? AnnotatedType.Unknown(derived.DerivedType) : AnnotatedType.Plain(derived.DerivedType);
-            var variantTsName = ObjectTsName(derived.DerivedType == type ? BaseTsName(type, annotated) + TagName(tagText) : BaseTsName(derived.DerivedType, variant), variantId, direction, unionTsName);
+            var variantTsName = Names.Variant(variantId, derived.DerivedType, variant, direction, derived.DerivedType == type ? tagText : null);
             var derivedUse = MapDerivedWithDiscriminator(type, derived.DerivedType, variant, derivedInfo, discriminator, tag, direction, path + "/" + derived.DerivedType.Name, variantId, variantTsName);
             if (derivedUse is null)
             {
@@ -1928,7 +1742,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             return Unsupported(type, path, $"polymorphic type '{type}' declares no derived types");
         }
 
-        builder.AddType(new Model { Id = id, TsName = unionTsName, ClrIdentity = CleanName(type, annotated), Shape = new UnionShape { Variants = variants } });
+        builder.AddType(new Model { Id = id, TsName = Names.Object(id, type, annotated, direction), ClrIdentity = CleanName(type, annotated), Shape = new UnionShape { Variants = variants } });
         Documented.Add(new DocumentedType(id, type, []));
         var wireId = id + (direction == WireDirection.ServerRead ? ".read" : ".write");
         // a value written before is {"$ref": id} whichever variant it is; each variant's own wire carries its $id
@@ -2366,7 +2180,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         });
         var factory = new ContractWireFactory(builder);
         var shape = reg.Shape(factory);
-        builder.AddType(new Model { Id = reg.ModelId, TsName = PairedTsName(reg), ClrIdentity = CleanName(reg.ClrType), Shape = shape });
+        builder.AddType(new Model { Id = reg.ModelId, TsName = Names.Given(reg.ModelId, reg.TsName, reg.ClrType), ClrIdentity = CleanName(reg.ClrType), Shape = shape });
         Documented.Add(new DocumentedType(reg.ModelId, reg.ClrType, []));
         RecordStandardAdapters(shape);
         ValueCapability? request = null;

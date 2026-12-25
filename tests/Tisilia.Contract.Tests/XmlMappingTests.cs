@@ -21,7 +21,7 @@ public sealed class XmlMappingTests
     private static (ExportXmlBody? Body, string? Reason, ContractBuilder Builder) Map(Type type, WireDirection direction)
     {
         var builder = new ContractBuilder("t");
-        var body = new XmlTypeMapper(builder, new TisiliaOptions { ApiId = "t" }).Map(type, direction, out var reason);
+        var body = new XmlTypeMapper(builder, new TisiliaOptions { ApiId = "t" }, new TypeNames(builder)).Map(type, direction, out var reason);
         return (body, reason, builder);
     }
 

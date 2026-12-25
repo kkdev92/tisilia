@@ -204,6 +204,12 @@ public sealed class ContractBuilder
 
     public bool HasType(string id) => _types.ContainsKey(id);
 
+    /// <summary>The models, builtin scalars included.</summary>
+    public IEnumerable<Model> Types => _types.Values;
+
+    /// <summary>Gives a model another TypeScript name: an export names its models when it knows all of them.</summary>
+    public void NameType(string id, string tsName) => _types[id] = _types[id] with { TsName = tsName };
+
     /// <summary>Whether another model already uses this TypeScript name (SV52: names differing only by case collide too).</summary>
     /// <remarks>Builtin scalar models do not count: they are never declared in the generated models (they map to runtime types).</remarks>
     public bool IsTsNameTaken(string tsName, string exceptModelId) => TypesNamed(tsName).Any(t => t.Id != exceptModelId);
