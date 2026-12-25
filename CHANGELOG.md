@@ -62,6 +62,9 @@ and one that ended with 0 can now end with 4.
 
 - `conformance` takes `--configuration`, as `export` does. A registration that names an assembly of the application below
   `bin/Release` needs it on both commands.
+- `TisiliaOptions.ExportedContracts` names the contracts that `tisilia export` wrote, and the server sends their hashes for
+  [the contract guard](docs/getting-started.md#the-contract-guard) instead of exporting at every start. An application published
+  trimmed or with Native AOT, which cannot export, has the header this way.
 
 ### Changed
 
@@ -101,6 +104,7 @@ and one that ended with 0 can now end with 4.
 - `tisilia diff` compares forms field by field, with the rules of parameters, and names the field.
 - `tisilia diff` finds an operation with a new name by its method and route, and compares it with the one it was. A type, an
   operation or a route parameter that only has a new name is `compatible`.
+- A server that computes the hash of its contract for the contract guard takes less memory and time at its start.
 
 ### Fixed
 

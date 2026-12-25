@@ -13,6 +13,7 @@ using Tisilia.AspNetCore;
 using Tisilia.AspNetCore.Bindings;
 using Tisilia.AspNetCore.Codecs;
 using Tisilia.AspNetCore.Export;
+using Tisilia.Generator.Diagnostics;
 using Tisilia.Generator.Validation;
 using Xunit;
 
@@ -20,12 +21,21 @@ namespace Tisilia.Contract.Tests;
 
 /// <summary>
 /// The response header that names the contract, in the application that serves: the hash is computed once after the start, without the
-/// files of the codec modules, and an export that fails costs the header and nothing else.
+/// files of the codec modules, or read from the contract that was exported, and an export that fails costs the header and nothing else.
 /// </summary>
-public sealed class ContractHashHeaderTests
+public sealed class ContractHashHeaderTests : IDisposable
 {
     private const string Header = "x-tisilia-contract";
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+
+    // the content root of the applications
+    private readonly string _dir = Directory.CreateTempSubdirectory("tisilia-hash-").FullName;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); }
+        catch (IOException) { }
+    }
 
     [Fact]
     public async Task The_hash_is_computed_after_the_start_and_no_request_computes_it()
@@ -162,6 +172,169 @@ public sealed class ContractHashHeaderTests
         Assert.Contains("the responses of 'staff-api' do not carry 'x-group'", message, StringComparison.Ordinal);
     }
 
+    /// <summary>The hash is computed without writing the contract, and still only for one that export would write: an operation id is checked by the schema, a documentation entry by the rules.</summary>
+    [Theory]
+    [InlineData("items again", "items.get")]
+    [InlineData("again.get", "nothing")]
+    public async Task A_contract_that_only_the_last_checks_refuse_costs_the_header(string operationId, string documented)
+    {
+        var logs = new ConcurrentQueue<(LogLevel Level, string Message)>();
+        await using var app = await StartAsync(logs: logs, map: app => app.MapGet("/again", () => TypedResults.Ok(1)).WithTisiliaOperation(operationId), configure: o => o.Documentation[documented] = ("a", "b"));
+        var errors = app.Services.GetRequiredService<TisiliaContractExporter>().Export().Diagnostics.Items.Count(d => d.Severity == DiagnosticSeverity.Error);
+        Assert.NotEqual(0, errors);
+        await AssertServedWithoutHeaderAsync(app);
+        Assert.Contains($"because its contract cannot be exported ({errors} errors", Assert.Single(logs).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_hash_of_an_exported_contract_is_read_and_not_computed()
+    {
+        var hash = await WriteContractAsync("tisilia.contract.json");
+        var logs = new ConcurrentQueue<(LogLevel Level, string Message)>();
+        var descriptions = new Descriptions();
+        await using var app = await StartAsync(logs: logs, descriptions: descriptions, configure: o => o.ExportedContracts.Add("tisilia.contract.json"));
+        Assert.Equal(hash, await HeaderAsync(app, "/items"));
+        Assert.Equal(0, descriptions.Reads);
+        Assert.Empty(logs);
+    }
+
+    /// <summary>The application of this test cannot export its staff group (SV05), nor the contract of all operations: it answers from the files alone.</summary>
+    [Fact]
+    public async Task Each_header_takes_the_exported_contract_of_its_api()
+    {
+        string[] files = [Write("all.json", "hash-header", 'a', "items.get", "opaque.get"), Write("public.json", "public-api", 'b', "items.get"), Path.Combine(_dir, Write("staff.json", "staff-api", 'c', "opaque.get"))];
+        var logs = new ConcurrentQueue<(LogLevel Level, string Message)>();
+        await using var app = await StartAsync(logs: logs, groups: true, configure: o =>
+        {
+            o.EmitSemanticHashHeader = true;
+            o.ExportedContracts.AddRange(files);
+        });
+        Assert.Equal([HashOf('a'), HashOf('b')], [await HeaderAsync(app, "/items"), await HeaderAsync(app, "/items", "x-group")]);
+        Assert.Equal([HashOf('a'), HashOf('c')], [await HeaderAsync(app, "/opaque"), await HeaderAsync(app, "/opaque", "x-group")]);
+        Assert.Empty(logs);
+    }
+
+    [Fact]
+    public async Task An_exported_contract_with_other_operations_is_reported_at_the_start()
+    {
+        var hash = await WriteContractAsync("old.json", app => app.MapGet("/old", () => TypedResults.Ok(1)).WithTisiliaOperation("old.get"));
+        var logs = new ConcurrentQueue<(LogLevel Level, string Message)>();
+        await using var app = await StartAsync(logs: logs, map: app => app.MapGet("/new", () => TypedResults.Ok(1)).WithTisiliaOperation("new.get"), configure: o => o.ExportedContracts.Add("old.json"));
+        Assert.Equal(hash, await HeaderAsync(app, "/items"));
+        Assert.Null(await HeaderAsync(app, "/new"));
+        var (level, message) = Assert.Single(logs);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains("'old.json' is not the contract of this application: the application does not have 'old.get'; the responses carry no hash for 'new.get'.", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The header of one group: that the application has operations of other groups is no difference.</summary>
+    [Fact]
+    public async Task The_exported_contract_of_one_group_is_compared_with_that_group()
+    {
+        Write("public.json", "public-api", 'b', "items.get");
+        var logs = new ConcurrentQueue<(LogLevel Level, string Message)>();
+        await using var app = await StartAsync(logs: logs, groups: true, configure: o =>
+        {
+            (o.EmitSemanticHashHeader, o.ContractGroup, o.GroupSemanticHashHeader) = (true, "public", null);
+            o.ExportedContracts.Add("public.json");
+        });
+        Assert.Equal(HashOf('b'), await HeaderAsync(app, "/items"));
+        Assert.Null(await HeaderAsync(app, "/opaque"));
+        Assert.Empty(logs);
+    }
+
+    [Fact]
+    public async Task Development_computes_the_hash_too_and_answers_with_it_where_the_file_has_another()
+    {
+        var old = await WriteContractAsync("old.json", app => app.MapGet("/old", () => TypedResults.Ok(1)).WithTisiliaOperation("old.get"));
+        var logs = new ConcurrentQueue<(LogLevel Level, string Message)>();
+        using var release = new ManualResetEventSlim();
+        await using var app = await StartAsync(logs: logs, environment: "Development", descriptions: new Descriptions { OnRead = () => release.Wait(Patience) }, configure: o => o.ExportedContracts.Add("old.json"));
+        // no response waits for the comparison
+        Assert.Equal(old, await HeaderAsync(app, "/items"));
+        release.Set();
+        await WaitForAsync(() => !logs.IsEmpty);
+        var own = ContractHash(app);
+        Assert.NotEqual(old, own);
+        Assert.Equal(own, await HeaderAsync(app, "/items"));
+        var (level, message) = Assert.Single(logs);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains($"'old.json' is not the contract of this application: its hash is {old}, and '{Header}' carries that of the application from now on, {own}.", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Development_keeps_the_hash_of_the_file_while_the_application_cannot_be_exported()
+    {
+        var hash = await WriteContractAsync("tisilia.contract.json");
+        var logs = new ConcurrentQueue<(LogLevel Level, string Message)>();
+        await using var app = await StartAsync(logs: logs, environment: "Development", twice: true, configure: o => o.ExportedContracts.Add("tisilia.contract.json"));
+        await WaitForAsync(() => !logs.IsEmpty);
+        Assert.Equal(hash, await HeaderAsync(app, "/items"));
+        var message = Assert.Single(logs).Message;
+        Assert.Contains("'tisilia.contract.json' is not compared with the application, because its contract cannot be exported (1 errors", message, StringComparison.Ordinal);
+        Assert.Contains("SV02", message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null, "'file.json': Could not find file")]
+    [InlineData("{", "'file.json': ")]
+    [InlineData("""{"format":"tisilia.contract","version":"0.0","apiId":"hash-header","semanticHash":"HASH","operations":[{"id":"items.get"}]}""", "'file.json': it is not a contract of version 0.1")]
+    [InlineData("""{"format":"tisilia.contract","version":"0.1","apiId":"hash-header","semanticHash":"HASH\r\nx-other: 1","operations":[{"id":"items.get"}]}""", "'file.json': it is not a contract of version 0.1")]
+    [InlineData("""{"format":"tisilia.contract","version":"0.1","apiId":"other-api","semanticHash":"HASH","operations":[{"id":"items.get"}]}""", "'file.json': the contract of 'other-api'")]
+    public async Task The_hash_is_computed_when_no_file_is_the_contract_of_the_api_and_the_log_says_so(string? text, string reason)
+    {
+        if (text is not null) { File.WriteAllText(Path.Combine(_dir, "file.json"), text.Replace("HASH", HashOf('a'), StringComparison.Ordinal)); }
+        await ComputesAsync(reason, "file.json");
+    }
+
+    [Fact]
+    public async Task The_hash_is_computed_when_two_files_are_the_contract_of_the_api()
+        => await ComputesAsync("'one.json': the contract of 'hash-header'; 'two.json': the contract of 'hash-header'", Write("one.json", "hash-header", 'a', "items.get"), Write("two.json", "hash-header", 'b', "items.get"));
+
+    private async Task ComputesAsync(string reason, params string[] files)
+    {
+        var logs = new ConcurrentQueue<(LogLevel Level, string Message)>();
+        await using var app = await StartAsync(logs: logs, configure: o => o.ExportedContracts.AddRange(files));
+        Assert.Equal(ContractHash(app), await HeaderAsync(app, "/items"));
+        var (level, message) = Assert.Single(logs);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.Contains("the application exports the contract of 'hash-header' itself for its hash, because there is not one exported contract of it: " + reason, message, StringComparison.Ordinal);
+    }
+
+    private static string HashOf(char digit) => "sha256:" + new string(digit, 64);
+
+    /// <summary>Writes the members of a contract that a server reads, among others that it skips, and returns the name of the file.</summary>
+    private string Write(string file, string apiId, char digit, params string[] operations)
+    {
+        File.WriteAllText(Path.Combine(_dir, file), JsonSerializer.Serialize(new
+        {
+            format = TisiliaJson.Formats.Contract,
+            version = TisiliaJson.ContractVersion,
+            apiId,
+            types = new[] { new { id = "a", shape = new { members = new[] { 1, 2 } } } },
+            operations = operations.Select(id => new { id, method = "GET", parameters = Array.Empty<string>() }),
+            semanticHash = HashOf(digit),
+        }));
+        return file;
+    }
+
+    /// <summary>Writes the contract of an application that has more operations, as <c>tisilia export</c> does, and returns its hash.</summary>
+    private async Task<string> WriteContractAsync(string file, Action<WebApplication>? map = null)
+    {
+        await using var app = await StartAsync(map: map);
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().Export();
+        File.WriteAllText(Path.Combine(_dir, file), export.Text);
+        return Hash(export);
+    }
+
+    private static async Task<string?> HeaderAsync(WebApplication app, string path, string header = Header)
+    {
+        using var client = Client(app);
+        using var response = await client.GetAsync(path, TestContext.Current.CancellationToken);
+        Assert.True(response.IsSuccessStatusCode, $"{(int)response.StatusCode}");
+        return response.Headers.TryGetValues(header, out var values) ? values.Single() : null;
+    }
+
     /// <summary>
     /// An application published as a single file loads its assemblies from memory. Registering the codecs reads the assembly's path, so
     /// without one the application did not even start.
@@ -213,9 +386,10 @@ public sealed class ContractHashHeaderTests
         }
     }
 
-    private static async Task<WebApplication> StartAsync(string? module = null, Func<byte[]>? file = null, Descriptions? descriptions = null, ConcurrentQueue<(LogLevel, string)>? logs = null, bool twice = false, bool groups = false)
+    private async Task<WebApplication> StartAsync(string? module = null, Func<byte[]>? file = null, Descriptions? descriptions = null, ConcurrentQueue<(LogLevel, string)>? logs = null, bool twice = false, bool groups = false,
+        string environment = "Production", Action<WebApplication>? map = null, Action<TisiliaOptions>? configure = null)
     {
-        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment, ContentRootPath = _dir }); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
         if (logs is not null) { builder.Logging.AddProvider(new Recording(logs)); }
         if (descriptions is not null)
         {
@@ -280,6 +454,8 @@ public sealed class ContractHashHeaderTests
                     SettingsText = "changes nothing",
                 });
             }
+
+            configure?.Invoke(o);
         });
         var app = builder.Build();
         app.MapGet("/health", () => "up");
@@ -291,6 +467,7 @@ public sealed class ContractHashHeaderTests
             app.MapGet("/opaque", () => TypedResults.Ok(new Opaque())).WithGroupName("staff").WithTisiliaOperation("opaque.get");
         }
 
+        map?.Invoke(app);
         await app.StartAsync();
         return app;
     }
