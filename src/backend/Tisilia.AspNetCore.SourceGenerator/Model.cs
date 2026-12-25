@@ -6,8 +6,9 @@ namespace Tisilia.AspNetCore.SourceGenerator;
 /// <summary>
 /// An operation the source registers: where its id is declared, its handler, and either the responses every return path of the
 /// handler produces or the first path that could not be read (an ActionResult&lt;T&gt; action has both: what its other paths
-/// produce is described beside its T). Types are C# type expressions (<c>global::App.Todo</c>) the
-/// generated code names with <c>typeof</c>; null where generated code cannot name the type.
+/// produce is described beside its T). A lambda that returns a value itself has neither: its handler says whether that may be null.
+/// Types are C# type expressions (<c>global::App.Todo</c>) the generated code names with <c>typeof</c>; null where generated code
+/// cannot name the type.
 /// </summary>
 internal sealed record OperationModel(
     string Id,
@@ -33,8 +34,9 @@ internal sealed record SourceSpot(string Path, int Line, int Column)
 /// <summary>
 /// The handler, for the exporter to check that the endpoint it describes runs this code: a method by its declaring type and name,
 /// a lambda or local function by the type it is written in. Both by parameter names and types and the return type.
+/// <see cref="Nulls"/>: which references in the return type may be null, where only the source shows it (<see cref="HandlerReader"/>).
 /// </summary>
-internal sealed record HandlerModel(string Kind, string? ContainingType, string? Name, EquatableArray<ParameterModel> Parameters, string? Returns);
+internal sealed record HandlerModel(string Kind, string? ContainingType, string? Name, EquatableArray<ParameterModel> Parameters, string? Returns, string? Nulls);
 
 internal sealed record ParameterModel(string Name, string? Type);
 

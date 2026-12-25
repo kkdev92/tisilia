@@ -12,7 +12,9 @@ using Tisilia.AspNetCore;
 using Tisilia.AspNetCore.Bindings;
 using Tisilia.AspNetCore.Codecs;
 using Tisilia.AspNetCore.Export;
+using Tisilia.Documents;
 using Tisilia.Generator.Diagnostics;
+using Tisilia.Generator.TypeScript;
 using Xunit;
 
 namespace Tisilia.Contract.Tests;
@@ -90,6 +92,80 @@ public sealed class EnumFormTests : IDisposable
         Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
         await RoundTripsAsync(app, export, [("forms", new { plain = 2, named = 2, namedOrNull = 1, snake = 2, snakeOrNull = 2, plainOrNull = 0, plains = new[] { 1, 2 }, number = 1 })]);
         Assert.Empty(await SuiteRun.FailuresAsync(_dir, export));
+
+        // the member whose own converter reads integers too is a model apart from the others, with the same names
+        var forms = export.Index!.Types.Values.Where(t => t.ClrIdentity.EndsWith("+Status", StringComparison.Ordinal)).ToDictionary(t => t.Id[(t.Id.LastIndexOf("Status", StringComparison.Ordinal) + 6)..], t => (EnumShape)t.Shape);
+        Assert.Equal([".number", ".strict", ".string"], forms.Keys.Where(k => k.Count(c => c == '.') == 1).Order(StringComparer.Ordinal));
+        Assert.Equal((true, false), (forms[".string"].AllowUndefinedInteger, forms[".strict"].AllowUndefinedInteger));
+    }
+
+    [Fact]
+    public async Task An_enum_read_by_name_alone_has_no_integer_and_no_value_without_a_name()
+    {
+        await using var app = await StartAsync(app =>
+        {
+            app.MapPost("/masks", (Masks value) => TypedResults.Ok(value)).WithTisiliaOperation("masks");
+            app.MapGet("/undefined", () => TypedResults.Ok(new Dictionary<Status, int> { [Status.OnHold] = 1, [(Status)9] = 2 })).WithTisiliaOperation("undefined");
+        }, json: o => o.Converters.Add(new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false)));
+        var export = Export(app);
+        Assert.Empty(export.Diagnostics.Items);
+        var index = export.Index!;
+        Assert.All(index.Types.Values.Where(t => t.Shape is EnumShape), t =>
+        {
+            Assert.False(((EnumShape)t.Shape).AllowUndefinedInteger);
+            var capabilities = index.Codecs[t.Id + ".codec"].Capabilities;
+            Assert.IsType<StringWire>(index.Wires[capabilities.Request!.Wire.WireId].Shape);
+            Assert.IsType<StringWire>(index.Wires[capabilities.Response!.Wire.WireId].Shape);
+        });
+
+        // what the server writes for each value, or that it refuses to: a combination of flags is taken apart from the members of more bits
+        var options = app.Services.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
+        string? Written(int mask)
+        {
+            try { return JsonSerializer.Serialize(new Masks(Status.InProgress, (Mask)mask), options); }
+            catch (JsonException) { return null; }
+        }
+
+        Assert.Equal([null, "Low", null, "LowPair", "High", "Low, High", null, "LowPair, High", null],
+            Enumerable.Range(0, 9).Select(v => Written(v) is { } text ? JsonDocument.Parse(text).RootElement.GetProperty("mask").GetString() : null));
+        var results = await InterpreterRequests.SendAsync(_dir, export.Text!, app.Urls.Single(),
+            [.. Enumerable.Range(0, 9).Select(v => ("masks", (object)new { body = new { status = 2, mask = v } })), ("masks", new { body = new { status = 9, mask = 1 } })]);
+        Assert.Equal([.. Enumerable.Range(0, 9).Select(v => Written(v) is { } text ? "200 " + text : "domain-rule"), "domain-rule"], results.Select(r => r.StartsWith("domain-rule: ", StringComparison.Ordinal) ? "domain-rule" : r));
+
+        // the generated client has the codecs of the interpreter, and its enums say what they hold
+        var generated = string.Concat(TsGenerator.Generate(index, new TsGenerationOptions { GeneratorVersion = "test", ModuleMode = ModuleMode.NodeNext, ModuleImportResolver = (_, artifact) => "./" + artifact.Path }, export.Diagnostics, out _)!.Select(f => f.Content));
+        Assert.Equal(2, generated.Split("stringForm: true,").Length - 1);
+        Assert.Equal(2, generated.Split("namesOnly: true,").Length - 1);
+        Assert.Contains("Members of Mask; the server takes no value but these and their combinations.", generated, StringComparison.Ordinal);
+        Assert.Contains("Members of Status; the server takes no value but these.", generated, StringComparison.Ordinal);
+
+        // the integer of a member is refused as any other is
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        foreach (var status in new[] { "2", "\"2\"", "9" })
+        {
+            using var response = await client.PostAsync("/masks", new StringContent($$"""{"status":{{status}},"mask":"Low"}""", Encoding.UTF8, "application/json"));
+            Assert.Equal(400, (int)response.StatusCode);
+        }
+
+        // System.Text.Json writes the number of a key that no member defines all the same
+        Assert.Equal("""{"on-hold":1,"9":2}""", await client.GetStringAsync("/undefined"));
+        using var read = JsonDocument.Parse(Assert.Single(await InterpreterRequests.SendAsync(_dir, export.Text!, app.Urls.Single(), [("undefined", new { })], execute: true)));
+        Assert.True(read.RootElement.TryGetProperty("data", out var data), read.RootElement.GetRawText());
+        Assert.Equal("""{"$entries":[[1,1],[9,2]]}""", data.GetRawText());
+        await SuiteRun.PassesAsync(_dir, export);
+    }
+
+    [Fact]
+    public async Task The_suite_combines_only_flags_that_have_names_together()
+    {
+        await using var app = await StartAsync(app => app.MapPost("/overlaps", (Overlaps value) => TypedResults.Ok(value)).WithTisiliaOperation("overlaps"),
+            json: o => o.Converters.Add(new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false)));
+        // the two members share a bit: once one of them is taken out of a 7, what is left has no name, and System.Text.Json refuses the value
+        var options = app.Services.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>().Value.SerializerOptions;
+        Assert.Throws<JsonException>(() => JsonSerializer.Serialize(Overlap.First | Overlap.Second, options));
+        var export = Export(app);
+        Assert.Empty(export.Diagnostics.Items);
+        await SuiteRun.PassesAsync(_dir, export);
     }
 
     public static TheoryData<string, string, EnumDomain> KeyForms()
@@ -326,6 +402,26 @@ public sealed class EnumFormTests : IDisposable
         [property: JsonConverter(typeof(JsonNumberEnumConverter<Status>))] Status Number);
 
     public sealed record NamedForms([property: JsonConverter(typeof(JsonStringEnumConverter))] Status Named, Status Plain);
+
+    // no member is 2, and none is 0
+    [Flags]
+    public enum Mask
+    {
+        Low = 1,
+        LowPair = 3,
+        High = 4,
+    }
+
+    public sealed record Masks(Status Status, Mask Mask);
+
+    [Flags]
+    public enum Overlap
+    {
+        First = 3,
+        Second = 6,
+    }
+
+    public sealed record Overlaps(Overlap Value, Overlap[] Values);
 
     public sealed record Keyed(Status Value, Dictionary<Status, int> Counts, Dictionary<Access, bool> Access);
 

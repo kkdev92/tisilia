@@ -873,11 +873,31 @@ public sealed class SuiteBuilder
         {
             var a = BigInteger.Parse(members[_rng.Next(members.Count)].Value, CultureInfo.InvariantCulture);
             var b = BigInteger.Parse(members[_rng.Next(members.Count)].Value, CultureInfo.InvariantCulture);
-            return DomainAst.Number((a | b).ToString(CultureInfo.InvariantCulture));
+            if (e.AllowUndefinedInteger || HasNames(e, a | b))
+            {
+                return DomainAst.Number((a | b).ToString(CultureInfo.InvariantCulture));
+            }
         }
 
         var member = members[index < members.Count ? index : _rng.Next(members.Count)];
         return DomainAst.Number(member.Value);
+    }
+
+    /// <summary>
+    /// Whether a server that writes names alone has them for a combination of flags: System.Text.Json takes the members of more bits first
+    /// (<c>EnumConverter</c>, dotnet/runtime v11.0.0), so of the members 6 and 3 it writes a 7 as neither.
+    /// </summary>
+    private static bool HasNames(EnumShape e, BigInteger value)
+    {
+        foreach (var member in e.Members.Select(m => BigInteger.Parse(m.Value, CultureInfo.InvariantCulture)).Distinct().OrderByDescending(m => BitOperations.PopCount(m.Sign < 0 ? unchecked((ulong)(long)m) : (ulong)m)))
+        {
+            if ((value & member) == member)
+            {
+                value &= ~member;
+            }
+        }
+
+        return value.IsZero;
     }
 
     private static readonly string[] StringCorpus =

@@ -39,7 +39,8 @@ export interface ResponseKeyCodec<K> {
   decodeKey(value: string, context: CodecContext): K;
   /**
    * Optional identity of a key the server wrote, when it differs from keyIdentity (the key as the server reads it): a DateTime key written
-   * with the server's offset is equal to the server's other keys by the ticks written, but read back it is converted again.
+   * with the server's offset is equal to the server's other keys by the ticks written, but read back it is converted again, and an enum
+   * value without a name is a key that the server may write and not read.
    */
   responseKeyIdentity?(value: K, context: CodecContext): string;
 }

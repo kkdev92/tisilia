@@ -17,7 +17,8 @@ namespace Tisilia.Contract.Tests;
 /// <summary>
 /// ASP.NET Core answers an argument that breaks a validation rule itself, with a 400 that the contract has only where the operation
 /// declares it. Doctor lists the operations whose client would read that answer as unexpected-response. Every operation here is called
-/// with a value that its types allow and its rules refuse: the list is what the client did not read.
+/// with a value that its types allow and its rules refuse, or without one that its types do not ask for: the list is what the client did
+/// not read.
 /// </summary>
 public sealed class ValidationAnswerTests : IDisposable
 {
@@ -49,6 +50,10 @@ public sealed class ValidationAnswerTests : IDisposable
         ("values", new { body = Entries(new { count = 9 }) }, false),
         // [Required] on a value the client always sends, and an attribute that says how to show a value
         ("unbreakable", new { body = new { count = 9, line = new { count = 1 }, day = "" } }, false),
+        ("leftOut", new { body = new { } }, true),
+        ("leftOutArgument", new { body = new { } }, true),
+        ("defaulted", new { body = new { } }, false),
+        ("argument", new { Name = "", body = new { } }, false),
         ("plain", new { body = new { count = 9 } }, false),
         ("disabled", new { body = new { count = 9 } }, false),
         ("skipped", new { body = new { count = 9 } }, false),
@@ -74,8 +79,12 @@ public sealed class ValidationAnswerTests : IDisposable
         ("property", new { Page = 9 }, true),
         ("declared", new { body = new { count = 9 } }, false),
         ("base", new { body = new { count = 9 } }, false),
-        // MVC itself requires a value of a type that has no null: the client always sends one
+        // MVC itself requires a value of a type that has no null: the client always sends one that System.Text.Json requires as well
         ("plain", new { body = new { line = new { count = 9 }, name = "" } }, false),
+        ("leftOut", new { body = new { line = new { count = 9 } } }, true),
+        ("leftOutItems", new { body = new[] { new { name = "a" } } }, true),
+        ("defaulted", new { body = new { } }, false),
+        ("defaultedParameter", new { body = new { count = 9 } }, false),
         ("never", new { body = new { line = new { count = 9 } } }, false),
         ("neverOfRecord", new { body = new { name = "a", line = new { count = 9 } } }, false),
         ("derivedRecord", new { body = new { name = "a", count = 9 } }, false),
@@ -131,6 +140,21 @@ public sealed class ValidationAnswerTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task An_element_that_a_document_leaves_out_is_required_as_a_member_is()
+    {
+        await using var app = await StartAsync(controllers: true, xml: true);
+        await CheckAsync(app, [.. Mvc, ("xmlLeftOut", new { body = new { Lines = new[] { "a" } } }, true), ("xmlDefaulted", new { body = new { } }, false)]);
+    }
+
+    [Fact]
+    public async Task What_controllers_do_not_require_is_not_listed()
+    {
+        await using var app = await StartAsync(controllers: true, mvc: o => o.SuppressImplicitRequiredAttributeForNonNullableReferenceTypes = true);
+        // the action itself reads what the request left out
+        Assert.DoesNotContain(app.Services.GetRequiredService<TisiliaContractExporter>().Diagnose().ValidationGaps.SelectMany(g => g.OperationIds), id => id.StartsWith("leftOut", StringComparison.Ordinal));
+    }
+
     // calls every operation, and compares what the client could not read with what is expected and with what doctor lists
     private async Task<IReadOnlyList<DoctorValidationGap>> CheckAsync(WebApplication app, (string Id, object Args, bool Missing)[] cases)
     {
@@ -164,7 +188,7 @@ public sealed class ValidationAnswerTests : IDisposable
     // a JSON dictionary with one entry, as InterpreterRequests takes it
     private static Dictionary<string, object> Entries(object value) => new() { ["$entries"] = new object[] { new object[] { "a", value } } };
 
-    private static async Task<WebApplication> StartAsync(bool controllers, bool problemDetails = false, Action<MvcOptions>? mvc = null, Action<ApiBehaviorOptions>? behavior = null)
+    private static async Task<WebApplication> StartAsync(bool controllers, bool problemDetails = false, Action<MvcOptions>? mvc = null, Action<ApiBehaviorOptions>? behavior = null, bool xml = false)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -174,7 +198,8 @@ public sealed class ValidationAnswerTests : IDisposable
         if (problemDetails) { builder.Services.AddProblemDetails(); }
         if (controllers)
         {
-            builder.Services.AddControllers(o => mvc?.Invoke(o)).ConfigureApplicationPartManager(m => m.FeatureProviders.Add(new OnlyThese())).ConfigureApiBehaviorOptions(o => behavior?.Invoke(o));
+            var added = builder.Services.AddControllers(o => mvc?.Invoke(o)).ConfigureApplicationPartManager(m => m.FeatureProviders.Add(new OnlyThese(xml))).ConfigureApiBehaviorOptions(o => behavior?.Invoke(o));
+            if (xml) { added.AddXmlSerializerFormatters(); }
         }
 
         builder.Services.AddTisilia(o => o.ApiId = "validation-answer");
@@ -185,13 +210,15 @@ public sealed class ValidationAnswerTests : IDisposable
         return app;
     }
 
-    private sealed class OnlyThese : IApplicationFeatureProvider<ControllerFeature>
+    private sealed class OnlyThese(bool xml) : IApplicationFeatureProvider<ControllerFeature>
     {
         public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
         {
             feature.Controllers.Clear();
-            feature.Controllers.Add(System.Reflection.IntrospectionExtensions.GetTypeInfo(typeof(ValidatedController)));
-            feature.Controllers.Add(System.Reflection.IntrospectionExtensions.GetTypeInfo(typeof(PagedController)));
+            foreach (var controller in xml ? [typeof(ValidatedController), typeof(PagedController), typeof(XmlController)] : new[] { typeof(ValidatedController), typeof(PagedController) })
+            {
+                feature.Controllers.Add(System.Reflection.IntrospectionExtensions.GetTypeInfo(controller));
+            }
         }
     }
 }

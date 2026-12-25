@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace Tisilia.AspNetCore.SourceGenerator;
@@ -47,7 +49,7 @@ internal sealed class HandlerReader
 
     /// <summary>
     /// The operation's model, or null when there is nothing to record: the handler returns a type that carries its own metadata
-    /// (T, Results&lt;…&gt;, a TypedResults type), or the code does not compile.
+    /// (T, Results&lt;…&gt;, a TypedResults type) and its annotations, or the code does not compile.
     /// </summary>
     public static OperationModel? Read(string id, SourceSpot at, IMethodSymbol handler, string kind, IBlockOperation? body, Compilation compilation)
     {
@@ -61,7 +63,8 @@ internal sealed class HandlerReader
             var t when Is(t, "Microsoft.AspNetCore.Mvc.IActionResult") || Is(t, "Microsoft.AspNetCore.Mvc.ActionResult") || Is(t, ActionResultOfT) => "mvc",
             _ => null,
         };
-        if (flavor is null)
+        var nulls = flavor is null ? Nulls(handler, body) : null;
+        if (flavor is null && nulls is null)
         {
             return null;
         }
@@ -72,7 +75,13 @@ internal sealed class HandlerReader
             reader.TypeName(handler.ContainingType),
             kind == "method" ? handler.Name : null,
             new EquatableArray<ParameterModel>(handler.Parameters.Select(p => new ParameterModel(p.Name, p.RefKind == RefKind.None ? reader.TypeName(p.Type) : null))),
-            reader.TypeName(handler.ReturnType));
+            reader.TypeName(handler.ReturnType),
+            nulls);
+        if (flavor is null)
+        {
+            return new OperationModel(id, at, "value", handlerModel, null, null, new EquatableArray<ResponseModel>([]), new EquatableArray<HelperModel>([]), new EquatableArray<WriteModel>([]));
+        }
+
         if (body is null)
         {
             reader.Fail(at, "its body is not in this project's source");
@@ -102,8 +111,75 @@ internal sealed class HandlerReader
 
     /// <summary>A failure found before the handler was read: an operation whose builder does not lead to its handler.</summary>
     public static OperationModel Unreadable(string id, SourceSpot at, string failure) =>
-        new(id, at, "unknown", new HandlerModel("unknown", null, null, new EquatableArray<ParameterModel>([]), null), failure, at,
+        new(id, at, "unknown", new HandlerModel("unknown", null, null, new EquatableArray<ParameterModel>([]), null, null), failure, at,
             new EquatableArray<ResponseModel>([]), new EquatableArray<HelperModel>([]), new EquatableArray<WriteModel>([]));
+
+    /// <summary>
+    /// Which references in the return type of a lambda may be null, where the assembly does not say it: a digit for each type in it, in the
+    /// order and with the values of NullableAttribute (dotnet/roslyn docs/features/nullable-metadata.md) — 2 where one of the return paths may
+    /// have null, 1 where none has, 0 in code without annotations. The compiler infers <c>Item?</c> for
+    /// <c>(int id) =&gt; items.GetValueOrDefault(id)</c> and writes that nowhere, and it writes as little for <c>Item (int id) =&gt; …</c> in
+    /// code without annotations. Empty for a lambda whose annotations are in the assembly, and for a type parameter, whose argument only the
+    /// caller knows. Null for a handler that is no lambda.
+    /// </summary>
+    private static string? Nulls(IMethodSymbol handler, IBlockOperation? body)
+    {
+        if (body is not { SemanticModel: { } model, Parent: IAnonymousFunctionOperation { Syntax: { } lambda } })
+        {
+            return null;
+        }
+
+        var digits = new StringBuilder();
+        if (lambda is ParenthesizedLambdaExpressionSyntax { ReturnType: not null })
+        {
+            return Annotations(handler.ReturnType, handler.ReturnNullableAnnotation, digits) && digits.ToString().Contains('0') ? digits.ToString() : "";
+        }
+
+        string? nulls = null;
+        foreach (var path in body.Descendants().OfType<IReturnOperation>().Where(p => !InNestedFunction(p, body)))
+        {
+            if (path.ReturnedValue is not { } value || model.GetTypeInfo(value.Syntax) is not { ConvertedType: { TypeKind: not TypeKind.Error } type } returned
+                || !Annotations(type, returned.ConvertedNullability.FlowState == NullableFlowState.MaybeNull ? NullableAnnotation.Annotated : NullableAnnotation.NotAnnotated, digits.Clear()))
+            {
+                return "";
+            }
+
+            // without the flow analysis (#nullable disable) the compiler knows nothing of the value
+            var here = returned.ConvertedNullability.FlowState == NullableFlowState.None ? new string('0', digits.Length) : digits.ToString();
+            if (nulls is not null && nulls.Length != here.Length)
+            {
+                return "";
+            }
+
+            nulls = nulls is null ? here : new string([.. nulls.Zip(here, (a, b) => a == b ? a : a == '2' || b == '2' ? '2' : '0')]);
+        }
+
+        // the task of an async lambda is never null
+        return nulls is null ? "" : (handler.IsAsync ? "1" : "") + nulls;
+    }
+
+    private static bool Annotations(ITypeSymbol type, NullableAnnotation annotation, StringBuilder digits)
+    {
+        var inside = type switch
+        {
+            IArrayTypeSymbol array => [(array.ElementType, array.ElementNullableAnnotation)],
+            // its properties are the arguments of the class that the compiler creates
+            INamedTypeSymbol { IsAnonymousType: true } anonymous => anonymous.GetMembers().OfType<IPropertySymbol>().Select(p => (p.Type, p.NullableAnnotation)).ToList(),
+            INamedTypeSymbol named => Arguments(named).ToList(),
+            _ => new List<(ITypeSymbol, NullableAnnotation)>(),
+        };
+        // a value type has a digit when it is generic, and Nullable<T> none of its own
+        if (type.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T && (!type.IsValueType || inside.Count > 0))
+        {
+            digits.Append(type.IsValueType || annotation == NullableAnnotation.NotAnnotated ? '1' : annotation == NullableAnnotation.Annotated ? '2' : '0');
+        }
+
+        return type is not ITypeParameterSymbol && inside.All(i => Annotations(i.Item1, i.Item2, digits));
+    }
+
+    // the arguments of the types around a nested type come first, as reflection has them
+    private static IEnumerable<(ITypeSymbol Type, NullableAnnotation Annotation)> Arguments(INamedTypeSymbol type) =>
+        (type.ContainingType is { } outer ? Arguments(outer) : []).Concat(type.TypeArguments.Zip(type.TypeArgumentNullableAnnotations, (argument, annotation) => (argument, annotation)));
 
     private void ReadBody(IBlockOperation body)
     {

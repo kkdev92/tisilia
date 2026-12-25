@@ -1140,7 +1140,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var ownNames = EnumNames(keyType, profile.Options);
         var holdsNames = options.Enums.Find(keyType).Domain == EnumDomain.Names && NamesRefusal(keyType, null, ownNames is not null) is null;
         var plain = EnumNames(keyType, OptionsFor(PlainNames))!;
-        var policy = direction == WireDirection.ServerWrite && profile.Options.DictionaryKeyPolicy is { } keyPolicy ? new JsonStringEnumConverter(keyPolicy, allowIntegerValues: !holdsNames) : null;
+        var policy = direction == WireDirection.ServerWrite && profile.Options.DictionaryKeyPolicy is { } keyPolicy
+            ? new JsonStringEnumConverter(keyPolicy, allowIntegerValues: !EnumNamesOnly(keyType, null)) : null;
         var used = policy is null ? ownNames ?? plain : EnumNames(keyType, OptionsFor(policy))!;
         return _keyNames[(keyType, direction)] = Has(ownNames ?? [.. fields.Select(f => f.Name)]) ? null : ownNames is null && Has(plain) ? PlainNames : policy;
 
@@ -1209,9 +1210,12 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             }
         }
 
-        var id = NeutralModelId(type, variant) + (stringForm ? ".string" + variant : ".number");
+        // a converter that takes no integers is another form of the same names: one contract can hold both
+        var byName = stringForm && EnumNamesOnly(type, converter);
+        var id = NeutralModelId(type, variant) + (byName ? ".strict" + variant : stringForm ? ".string" + variant : ".number");
         Documented.Add(new DocumentedType(id, type, documentedMembers));
-        return builder.EnumOf(id, Names.Enum(id, type, stringForm, variant.Length > 0, forKey), CleanName(type), underlying, members, flags, stringForm);
+        var tsName = Names.Enum(id, type, stringForm, variant.Length > 0, forKey);
+        return byName ? builder.EnumByNameOf(id, tsName, CleanName(type), underlying, members, flags) : builder.EnumOf(id, tsName, CleanName(type), underlying, members, flags, stringForm);
     }
 
     /// <summary>Why the client holds an enum's integers where its names are asked for: null when the converter reads and writes nothing but names.</summary>
@@ -1273,11 +1277,15 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    /// <summary>A value of the enum's underlying type that no member defines, or null when the members define every value.</summary>
+    /// <summary>
+    /// A value of the enum's underlying type that no member defines, nor a combination of members where the enum is <c>[Flags]</c>, or
+    /// null when they define every value.
+    /// </summary>
     private static object? UndefinedEnumValue(Type type)
     {
         var underlying = Enum.GetUnderlyingType(type);
         var defined = Enum.GetValuesAsUnderlyingType(type).Cast<object>().Select(v => Convert.ToDecimal(v, System.Globalization.CultureInfo.InvariantCulture)).ToHashSet();
+        var flags = type.IsDefined(typeof(FlagsAttribute), inherit: false) ? defined.Select(Bits).ToList() : [];
         (decimal Min, decimal Max) range = Type.GetTypeCode(underlying) switch
         {
             TypeCode.SByte => (sbyte.MinValue, sbyte.MaxValue),
@@ -1293,13 +1301,16 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var candidates = new[] { defined.Max() + 1, defined.Min() - 1, 0m, 1m }.Concat(Enumerable.Range(0, 1 << 16).Select(i => min + i));
         foreach (var candidate in candidates)
         {
-            if (candidate >= min && candidate <= max && !defined.Contains(candidate))
+            if (candidate >= min && candidate <= max && !defined.Contains(candidate) && !Combines(Bits(candidate)))
             {
                 return Enum.ToObject(type, Convert.ChangeType(candidate, underlying, System.Globalization.CultureInfo.InvariantCulture));
             }
         }
 
         return null;
+
+        static ulong Bits(decimal value) => value < 0 ? unchecked((ulong)(long)value) : (ulong)value;
+        bool Combines(ulong value) => value != 0 && flags.Where(f => (value & f) == f).Aggregate(0UL, (all, f) => all | f) == value;
     }
 
     /// <summary>The profile's options with a converter in effect before their own; the profile's without one.</summary>
@@ -1368,7 +1379,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var failed = false;
         Extension extension = new NoExtension();
         AdditionalPolicy additional = direction == WireDirection.ServerRead
-            ? (profile.Options.UnmappedMemberHandling == JsonUnmappedMemberHandling.Disallow || info.UnmappedMemberHandling == JsonUnmappedMemberHandling.Disallow ? new RejectAdditional() : new IgnoreAdditional())
+            // the type's own [JsonUnmappedMemberHandling] decides over the options' (JsonTypeInfo.EffectiveUnmappedMemberHandling, dotnet/runtime v11.0.0)
+            ? ((info.UnmappedMemberHandling ?? profile.Options.UnmappedMemberHandling) == JsonUnmappedMemberHandling.Disallow ? new RejectAdditional() : new IgnoreAdditional())
             : new IgnoreAdditional();
         // what the server constructs from {} — initializers, constructor defaults and constructor logic — observed once per type
         var constructedFromEmpty = direction == WireDirection.ServerRead && typeRegistration is null ? new Lazy<object?>(() => ConstructFromEmpty(type)) : null;
@@ -1472,7 +1484,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             }
 
             var presence = direction == WireDirection.ServerRead
-                ? (prop.IsRequired || (profile.Options.RespectRequiredConstructorParameters && prop.AssociatedParameter is { HasDefaultValue: false }) ? Presence.Required : Presence.Optional)
+                ? (HasToBeSent(prop) ? Presence.Required : Presence.Optional)
                 : (conditional || ownPredicate ? Presence.Optional : Presence.Required);
             var creation = populate ? ObjectCreationHandling.Populate : ObjectCreationHandling.Replace;
             // a populated member changes the constructed value and needs a registration of kind 'populate'; other registered
@@ -1504,6 +1516,14 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                     "make the member required, remove the default, or register a BehaviorRegistration of kind 'initializer' or 'constructor' for it (normalized with a projection, or opaque)");
                 failed = true;
                 continue;
+            }
+
+            // null is one of the values of any JSON, so the type cannot leave it out; a server that respects nullable annotations refuses it
+            // (JsonPropertyInfo<T>.ReadJsonAndSetMember, dotnet/runtime v11.0.0). JsonElement holds a null as a value of its own
+            if (direction == WireDirection.ServerRead && profile.Options.RespectNullableAnnotations && !prop.IsSetNullable && (prop.PropertyType == typeof(object) || prop.PropertyType == typeof(JsonNode)))
+            {
+                bag.Warning(TisiliaCodes.NullabilityMismatch, "SV06", pPath, $"member '{type.Name}.{prop.Name}' takes any JSON value and is not nullable: the server refuses null for it (RespectNullableAnnotations), and the client, for which null is one of the values, sends it", [id],
+                    $"declare it '{(prop.PropertyType == typeof(object) ? "object" : nameof(JsonNode))}?' where null is a value the server takes, or JsonElement, which holds a null; else check the value before it is sent");
             }
 
             // What a hand-written setter stores cannot be read from metadata (auto-property accessors are
@@ -1662,14 +1682,15 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     /// <summary>
     /// The value System.Text.Json constructs for an empty JSON object — what the server holds for every omitted member — or null
-    /// when it cannot build one (required members, a constructor or callback that rejects it). The application's own code runs,
-    /// exactly as for a request with an empty body; any failure only means the effect cannot be observed.
+    /// when it cannot build one (a constructor or callback that rejects it). The object is read with options that require no member:
+    /// one that every request carries says nothing about those a request may leave out. The application's own code runs, exactly as
+    /// for a request with an empty body; any failure only means the effect cannot be observed.
     /// </summary>
     private object? ConstructFromEmpty(Type type)
     {
         try
         {
-            return JsonSerializer.Deserialize("{}", type, profile.Options);
+            return JsonSerializer.Deserialize("{}", type, _withoutRequired ??= WithoutRequired(profile.Options));
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -1677,17 +1698,50 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
     }
 
-    /// <summary>The member's value in the object constructed from {} as JSON, or null when it is null or cannot be read.</summary>
-    private string? ConstructedMemberValue(JsonPropertyInfo prop, object? constructed)
-    {
-        if (constructed is null || prop.Get is null)
-        {
-            return null;
-        }
+    private JsonSerializerOptions? _withoutRequired;
 
+    /// <summary>Whether System.Text.Json refuses an object without the member.</summary>
+    private bool HasToBeSent(JsonPropertyInfo prop) => prop.IsRequired || (profile.Options.RespectRequiredConstructorParameters && prop.AssociatedParameter is { HasDefaultValue: false });
+
+    /// <summary>Whether a request can leave the member out, for which the server then holds null.</summary>
+    internal bool IsNullWhenLeftOut(PropertyInfo member)
+    {
         try
         {
-            return prop.Get(constructed) is { } value ? Trimmed(JsonSerializer.Serialize(value, value.GetType(), profile.Options), 80) : null;
+            return member.ReflectedType is { } type && profile.Options.GetTypeInfo(type) is { Kind: JsonTypeInfoKind.Object } info
+                && !info.Properties.Any(p => (p.AttributeProvider as MemberInfo)?.Name == member.Name && HasToBeSent(p))
+                && ConstructFromEmpty(type) is { } empty && member.GetValue(empty) is null;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return false; // the effect cannot be observed
+        }
+    }
+
+    private static JsonSerializerOptions WithoutRequired(JsonSerializerOptions options)
+    {
+        var copy = new JsonSerializerOptions(options);
+        copy.TypeInfoResolver = (copy.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()).WithAddedModifier(static info =>
+        {
+            // also those of the constructor parameters that RespectRequiredConstructorParameters asks for
+            foreach (var member in info.Properties)
+            {
+                member.IsRequired = false;
+            }
+        });
+        return copy;
+    }
+
+    /// <summary>
+    /// The member's value in the object constructed from {} as JSON, or null when it is null or cannot be read. Where the constructor
+    /// takes no empty object (it refuses a null argument, say), the default of the parameter that the member is read into.
+    /// </summary>
+    private string? ConstructedMemberValue(JsonPropertyInfo prop, object? constructed)
+    {
+        try
+        {
+            var held = constructed is not null ? prop.Get?.Invoke(constructed) : prop.AssociatedParameter is { HasDefaultValue: true } parameter ? parameter.DefaultValue : null;
+            return held is { } value ? Trimmed(JsonSerializer.Serialize(value, value.GetType(), profile.Options), 80) : null;
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {

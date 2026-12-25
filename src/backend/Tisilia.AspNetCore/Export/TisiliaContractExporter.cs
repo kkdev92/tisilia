@@ -174,7 +174,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             var reader = new OperationReader(description, metadata, isMvc, mvcWrites, Profile, Mapper, ResponseProfile, ResponseMapper, EventProfile, EventMapper, opts.DateTimes, endpoint, services.GetRequiredService<ParameterPolicyFactory>(), services.GetService<Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider>(), opts.CustomBinding, builder, bag, opId, opPath, problemDetails, mapClientErrors, mvcParts, FormatterProfile, documentation, services, xml);
             var operation = reader.Read();
             undeclaredResponse |= reader.UndeclaredResponse;
-            undeclaredValidation |= diagnose && operation is not null && ValidationAnswer.IsUndeclared(reader.ProblemMedia, description, endpoint, HandlerMethod(description), services);
+            undeclaredValidation |= diagnose && operation is not null && ValidationAnswer.IsUndeclared(reader.ProblemMedia, reader.IsNullWhenLeftOut, description, endpoint, HandlerMethod(description), services);
             if (operation is not null && reader.NotGenerated is { } unread)
             {
                 if (!notGenerated.TryGetValue(unread, out var unreadOperations)) { notGenerated.Add(unread, unreadOperations = []); }
@@ -314,6 +314,9 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
         /// <summary>The media types of the 400 cases that read problem details with their errors.</summary>
         public HashSet<string> ProblemMedia { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Whether the body can leave a member out, for which the server then holds null; null without a body that the contract describes.</summary>
+        public Func<System.Reflection.PropertyInfo, bool>? IsNullWhenLeftOut { get; private set; }
 
         /// <summary>The assembly of an ActionResult&lt;T&gt; action whose other responses are unknown, because no source generator ran for it.</summary>
         public string? NotGenerated { get; private set; }
@@ -553,6 +556,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 if (xmlBody is not null)
                 {
                     _requestBody = new XmlRequestBody { MediaType = readable.Essence, Root = xmlBody.Root, Use = xmlBody.Use, Presence = presence, MaxDepth = maxDepth };
+                    IsNullWhenLeftOut = xml.IsNullWhenLeftOut;
                     _bodyParameter = (p.ParameterDescriptor as Microsoft.AspNetCore.Mvc.Infrastructure.IParameterInfoParameterDescriptor)?.ParameterInfo;
                     return;
                 }
@@ -590,6 +594,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             }
 
             _requestBody = new JsonRequestBody { MediaType = mediaType, ProfileId = bodyProfile.Profile.Id, Use = use, Presence = bodyPresence };
+            IsNullWhenLeftOut = bodyMapper.IsNullWhenLeftOut;
             _bodyParameter = (p.ParameterDescriptor as Microsoft.AspNetCore.Mvc.Infrastructure.IParameterInfoParameterDescriptor)?.ParameterInfo;
         }
 
@@ -996,7 +1001,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             responseTypes = [.. responseTypes.Select(r => AsWritten(r, apiController, r.Type == typeof(ProblemDetails) && declarations.Exists(d => d.Status == r.StatusCode && d.Type == typeof(void))))];
             // the value a handler returns (T, Task<T>, ActionResult<T>) and whether its nullable annotation lets it be null
             var returnedValue = handlerResult is null ? null : ReturnedValueType(handlerResult);
-            var returnedValueMayBeNull = returnedValue is not null && ReturnValueMayBeNull(handler!);
+            var returnedValueMayBeNull = returnedValue is not null && ReturnValueMayBeNull(handler!, ResponseInference.ReturnedNulls(opId, handler));
             var actionResultOfT = handlerResult is { IsGenericType: true } && handlerResult.GetGenericTypeDefinition() == typeof(ActionResult<>);
             var inferred = false;
             var withoutBody = new HashSet<int>();
@@ -1295,7 +1300,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                             "declare the event data type (SseItem<T> with a string or a JSON type) to have the client decode it");
                     }
                     var textEvents = dataType == typeof(string) || opaqueEvents;
-                    var eventUse = textEvents ? builder.Scalar("string") : eventMapper().MapBody(dataType, () => AnnotatedType.Response(handler, dataType), WireDirection.ServerWrite, rPath + "/body/use", nullableRoot: !dataType.IsValueType);
+                    var eventUse = textEvents ? builder.Scalar("string") : eventMapper().MapBody(dataType, () => AnnotatedType.Response(handler, ResponseInference.ReturnedNulls(opId, handler), dataType), WireDirection.ServerWrite, rPath + "/body/use", nullableRoot: !dataType.IsValueType);
                     if (eventUse is null) { continue; }
                     _responses.Add(new Response
                     {
@@ -1510,7 +1515,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
                 var mapped = nullIsNoContent ? Nullable.GetUnderlyingType(bodyType!) ?? bodyType!
                     : returnsValue && returnedValueMayBeNull && bodyType!.IsValueType && Nullable.GetUnderlyingType(bodyType) is null ? typeof(Nullable<>).MakeGenericType(bodyType) : bodyType!;
-                var use = jsonMapper.MapBody(mapped, () => AnnotatedType.Response(handler, bodyType!), WireDirection.ServerWrite, rPath, nullableRoot: returnsValue && returnedValueMayBeNull && !nullIsNoContent);
+                var use = jsonMapper.MapBody(mapped, () => AnnotatedType.Response(handler, ResponseInference.ReturnedNulls(opId, handler), bodyType!), WireDirection.ServerWrite, rPath, nullableRoot: returnsValue && returnedValueMayBeNull && !nullIsNoContent);
                 if (use is null)
                 {
                     continue;
@@ -1965,11 +1970,18 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
     /// <summary>
     /// Whether a handler's returned value may be null: a Nullable&lt;T&gt;, or a reference whose nullable annotation is nullable or oblivious
     /// (#nullable disable) — the awaited value of Task&lt;T&gt;/ValueTask&lt;T&gt;, the value of ActionResult&lt;T&gt;. A lambda whose return type
-    /// is inferred carries no annotation at all (the C# compiler emits none, observed with the .NET 11 SDK): its value counts as not null,
-    /// and a lambda that returns null declares it (<c>Item? (…) =&gt; …</c>).
+    /// is inferred carries no annotation at all (the C# compiler emits none, observed with the .NET 11 SDK), and neither does any lambda in
+    /// code without annotations: <paramref name="nulls"/> has what Tisilia's source generator read of it. Where it did not run, the value
+    /// counts as not null, and a lambda that returns null declares it (<c>Item? (…) =&gt; …</c>).
     /// </summary>
-    private static bool ReturnValueMayBeNull(System.Reflection.MethodInfo handler)
+    private static bool ReturnValueMayBeNull(System.Reflection.MethodInfo handler, string? nulls)
     {
+        if (nulls is not null)
+        {
+            // of a reference: a minimal API that returns a Nullable<T> has the response described with that type
+            return AnnotatedType.Returned(handler, nulls).Value().MayBeNull;
+        }
+
         System.Reflection.NullabilityInfo info;
         try
         {

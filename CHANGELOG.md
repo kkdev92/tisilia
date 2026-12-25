@@ -29,9 +29,17 @@ differences with `tisilia diff`, and generate the clients again.
   An output formatter for a media type such as `application/vnd.example+json` alone, placed first, writes it for every type that
   it takes, and the contract has it in the place of `application/json`.
 - A controller without `[ApiController]` takes an optional route value: it is a route parameter, and not one of the query string.
+- A lambda does not name its return type and may return null, as `(int id) => items.GetValueOrDefault(id)` does: its value is
+  `Item | null`. In code without annotations (`#nullable disable`) this is so for every lambda that returns a reference, as it
+  was for a method.
+- An enum has a converter with `allowIntegerValues: false` and is a `number` in the client: the contract has its names alone,
+  and the client no longer sends a value without one.
+- The JSON options disallow unknown members, and a type allows them with `[JsonUnmappedMemberHandling]`: the contract has the
+  word of the type.
 
 Export refuses an operation that declares only failures when neither the source nor the type of the handler says how it
-succeeds (SV34). Declare the success as well.
+succeeds (SV34). Declare the success as well. It also asks for a behavior (SV19) of a nullable member that has a value when a
+request leaves it out, in a type with `required` members too, where it did not see that value.
 
 An assembly that holds handlers has to be compiled with the source generator of this version. For one that was compiled with an
 earlier version, export says so (SV34).
@@ -44,6 +52,10 @@ earlier version, export says so (SV34).
   The ids of such cases end in `.empty` and `.problem`.
 - Export warns where a part that the application adds to MVC decides over a value: a model binder provider or a value provider
   factory (SV30), and an `IClientErrorFactory` (SV34). The warning says what to declare.
+- Export warns under `RespectNullableAnnotations` about a request member of type `object` or `JsonNode` without `?` (SV06): the
+  server refuses a null there, and the client can send one.
+- `tisilia doctor` also lists an operation (`validationGaps`) when a request may leave a member out and MVC then answers that it is
+  required, as it does for a `string Name`.
 - A value that a declared read (`WithTisiliaRequestReads`) and a parameter of the handler, or two declarations, have in common is
   one parameter, and a header that is a parameter may be among the ones of `WithTisiliaRequestHeaders`. Export refused both.
 - Export takes a `JsonNamingPolicy` of the application, and any encoder that `JavaScriptEncoder.Create` makes (SV16).
@@ -70,6 +82,9 @@ earlier version, export says so (SV34).
   anew, such as arrays and the members of a record.
 - Export failed for two types named `Response`, or `Request`, such as the records nested in the classes of two features. The
   second had the name `2Response`, which is no identifier.
+- The client read the null that a lambda returned as a `codec-failure`.
+- The client sent an enum value that no member defines, and took an integer from the server, where the converter reads and writes
+  names alone.
 
 ## [0.12.0-alpha] - 2026-12-24
 

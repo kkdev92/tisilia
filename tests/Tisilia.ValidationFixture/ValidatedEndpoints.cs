@@ -31,6 +31,10 @@ public static class ValidatedEndpoints
         app.MapPost("/nullable-count", (NeedsNullableCount value) => TypedResults.Ok(value.Count)).WithTisiliaOperation("nullableCount");
         app.MapPost("/values", (Dictionary<string, CheckedLine> lines) => TypedResults.Ok(lines.Count)).WithTisiliaOperation("values");
         app.MapPost("/unbreakable", (Unbreakable value) => TypedResults.Ok(value.Count)).WithTisiliaOperation("unbreakable");
+        app.MapPost("/left-out", (NeedsLine value) => TypedResults.Ok(value.Line.Count)).WithTisiliaOperation("leftOut");
+        app.MapPost("/left-out-argument", ([AsParameters] BodyArgument value) => TypedResults.Ok(value.Body.Line.Count)).WithTisiliaOperation("leftOutArgument");
+        app.MapPost("/defaulted", (NeedsLineOrDefault value) => TypedResults.Ok(value.Line.Count)).WithTisiliaOperation("defaulted");
+        app.MapPost("/argument", ([AsParameters] NamedArgument value) => TypedResults.Ok(value.Body.Count)).WithTisiliaOperation("argument");
         app.MapPost("/plain", (UncheckedLine line) => TypedResults.Ok(line.Count)).WithTisiliaOperation("plain");
         app.MapPost("/disabled", (CheckedLine line) => TypedResults.Ok(line.Count)).DisableValidation().WithTisiliaOperation("disabled");
         app.MapPost("/skipped", ([SkipValidation] CheckedLine line) => TypedResults.Ok(line.Count)).WithTisiliaOperation("skipped");
@@ -46,6 +50,11 @@ public static class ValidatedEndpoints
         app.MapGroup("/group").ProducesValidationProblem().MapPost("/", (CheckedLine line) => TypedResults.Ok(line.Count)).WithTisiliaOperation("group");
     }
 }
+
+public sealed record BodyArgument([FromBody] NeedsLine Body);
+
+/// <summary>A query value that the request always has.</summary>
+public sealed record NamedArgument([FromQuery, Required(AllowEmptyStrings = true)] string Name, [FromBody] UncheckedLine Body);
 
 [ApiController, Route("validated")]
 public sealed class ValidatedController : ControllerBase
@@ -75,7 +84,19 @@ public sealed class ValidatedController : ControllerBase
     public ActionResult<int> Base(CheckedLine line) => line.Count;
 
     [HttpPost("plain"), TisiliaOperation("plain")]
-    public ActionResult<int> Plain(UncheckedOrder order) => order.Line.Count;
+    public ActionResult<int> Plain(NeededOrder order) => order.Line.Count;
+
+    [HttpPost("left-out"), TisiliaOperation("leftOut")]
+    public ActionResult<int> LeftOut(UncheckedOrder order) => order.Line.Count;
+
+    [HttpPost("left-out-items"), TisiliaOperation("leftOutItems")]
+    public ActionResult<int> LeftOutItems(List<UncheckedOrder> orders) => orders.Count;
+
+    [HttpPost("defaulted"), TisiliaOperation("defaulted")]
+    public ActionResult<int> Defaulted(DefaultedOrder order) => order.Line.Count;
+
+    [HttpPost("defaulted-parameter"), TisiliaOperation("defaultedParameter")]
+    public ActionResult<int> DefaultedParameter(DefaultedName value) => value.Count;
 
     [HttpPost("never"), TisiliaOperation("never")]
     public ActionResult<int> Never(NeverChecked value) => value.Line.Count;
@@ -97,6 +118,17 @@ public sealed class ValidatedController : ControllerBase
 
     [HttpGet("service"), TisiliaOperation("service")]
     public ActionResult<int> Service(CheckedService service) => service.Count;
+}
+
+/// <summary>Bodies that XmlSerializer reads.</summary>
+[ApiController, Route("xml"), Consumes("application/xml")]
+public sealed class XmlController : ControllerBase
+{
+    [HttpPost("left-out"), TisiliaOperation("xmlLeftOut")]
+    public ActionResult<int> LeftOut(XmlOrder order) => order.Lines.Count;
+
+    [HttpPost("defaulted"), TisiliaOperation("xmlDefaulted")]
+    public ActionResult<int> Defaulted(XmlLines value) => value.Lines.Count;
 }
 
 [ApiController, Route("paged")]

@@ -402,7 +402,9 @@ public sealed class TsGenerator
                     var big = ScalarName(en.UnderlyingPrimitiveId) is "int64" or "uint64";
                     w.Line($"export type {name} = {(big ? "bigint" : "number")};");
                     // the const is a declaration of its own: a deprecated enum marks both
-                    JsDoc(w, $"Known members of {name}; the value domain is the full {ScalarName(en.UnderlyingPrimitiveId)} range unless allowUndefinedInteger is false.", Deprecated(docText));
+                    JsDoc(w, en.AllowUndefinedInteger
+                        ? $"Known members of {name}; the value domain is the full {ScalarName(en.UnderlyingPrimitiveId)} range unless allowUndefinedInteger is false."
+                        : $"Members of {name}; the server takes no value but these{(en.Flags ? " and their combinations" : "")}.", Deprecated(docText));
                     w.Open($"export const {name} = {{");
                     foreach (var m in en.Members)
                     {
@@ -556,7 +558,9 @@ public sealed class TsGenerator
                     break;
                 case EnumShape en:
                 {
-                    var stringForm = codec.Capabilities.Response is { } cap && _index.Wires[cap.Wire.WireId].Shape is TokenUnionWire;
+                    var written = codec.Capabilities.Response is { } cap ? _index.Wires[cap.Wire.WireId].Shape : null;
+                    var namesOnly = written is StringWire;
+                    var stringForm = namesOnly || written is TokenUnionWire;
                     w.Open($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}enumCodec({{");
                     w.Line($"id: {TsNames.Quote(codec.Id)},");
                     w.Line($"typeId: {TsNames.Quote(codec.TypeId)},");
@@ -564,6 +568,11 @@ public sealed class TsGenerator
                     w.Line($"flags: {(en.Flags ? "true" : "false")},");
                     w.Line($"allowUndefinedInteger: {(en.AllowUndefinedInteger ? "true" : "false")},");
                     w.Line($"stringForm: {(stringForm ? "true" : "false")},");
+                    if (namesOnly)
+                    {
+                        w.Line("namesOnly: true,");
+                    }
+
                     w.Line($"members: [{string.Join(", ", en.Members.Select(m => $"{{ name: {TsNames.Quote(m.Name)}, value: {m.Value}n{(m.SerializedName is null ? "" : ", serializedName: " + TsNames.Quote(m.SerializedName))} }}"))}],");
                     w.Close($"}}) as Codec<{TypeNameOf(codec.TypeId)}>;");
                     break;
