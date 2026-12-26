@@ -248,7 +248,8 @@ public sealed partial class SemanticValidator
 
         if (op.Method is HttpMethodKind.GET or HttpMethodKind.HEAD)
         {
-            Error(TisiliaCodes.BodyOnGetOrHead, "SV26", bp, $"operation '{op.Id}': {op.Method} requests cannot carry a body (Fetch throws TypeError; ASP.NET Core does not bind it implicitly)", [op.Id]);
+            Error(TisiliaCodes.BodyOnGetOrHead, "SV26", bp, $"operation '{op.Id}': {op.Method} requests cannot carry a body (Fetch throws TypeError; ASP.NET Core does not bind it implicitly)", [op.Id],
+                "take the values from the route, the query string or headers, or map the operation to POST");
         }
 
         if (op.RequestBody is BinaryRequestBody binary)
@@ -555,7 +556,11 @@ public sealed partial class SemanticValidator
                 {
                     var media = HttpRules.ParseMediaType(binary.MediaType);
                     caseKey = r.Status + "|" + (media?.Essence ?? binary.MediaType);
-                    possiblyEmpty.Add(r.Status);
+                    // the bytes of a JSON or XML body that another formatter writes are never empty either
+                    if (media is null || !(HttpRules.JsonMediaEssences.Contains(media.Essence) || HttpRules.IsXmlMediaType(media.Essence)))
+                    {
+                        possiblyEmpty.Add(r.Status);
+                    }
                     if (media is null || media.Type.Contains('*') || media.Subtype.Contains('*') || media.Essence == "text/event-stream")
                     {
                         Error(TisiliaCodes.MediaTypeInvalid, "SV29", rp + "/body/mediaType", "binary requires a concrete media type other than SSE", [op.Id, r.Id]);

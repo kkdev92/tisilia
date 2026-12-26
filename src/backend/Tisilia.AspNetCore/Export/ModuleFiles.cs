@@ -40,7 +40,8 @@ internal sealed class ModuleFiles(DiagnosticBag bag, bool read)
         string? digest = null;
         if (spec.Bytes is null)
         {
-            bag.Error(TisiliaCodes.ModuleArtifact, "SV44", path, $"module '{moduleId}' artifact '{spec.Path}' has neither a digest nor bytes; artifact digests bind the contract to the executing code", [moduleId]);
+            bag.Error(TisiliaCodes.ModuleArtifact, "SV44", path, $"module '{moduleId}' artifact '{spec.Path}' has neither a digest nor bytes; artifact digests bind the contract to the executing code", [moduleId],
+                "give the artifact its Bytes, or the Digest of them");
         }
         else if (!read)
         {

@@ -22,6 +22,13 @@ differences with `tisilia diff`, and generate the clients again.
 - Two types would have one TypeScript name, such as `Orders.Item` and `Billing.Item` in responses: both have a new name,
   `OrdersItemResponse` and `BillingItemResponse`. The second had a number, `Item2Response`.
 - A type holds a collection of itself: the collection is `TreeResponseArray` and not `ItemArray`.
+- A formatter other than System.Text.Json's reads or writes the JSON of the controllers, as after `AddNewtonsoftJson()`: the
+  contract has bytes in the place of the types, which described JSON that the server does not write. Export names the formatter
+  (SV29). To have the types, leave `application/json` to System.Text.Json.
+- MVC has a `SystemTextJsonInputFormatter` or `SystemTextJsonOutputFormatter` with options of its own: the bodies follow them.
+  An output formatter for a media type such as `application/vnd.example+json` alone, placed first, writes it for every type that
+  it takes, and the contract has it in the place of `application/json`.
+- A controller without `[ApiController]` takes an optional route value: it is a route parameter, and not one of the query string.
 
 Export refuses an operation that declares only failures when neither the source nor the type of the handler says how it
 succeeds (SV34). Declare the success as well.
@@ -35,6 +42,12 @@ earlier version, export says so (SV34).
   success. It also warns about the type of a `[ProducesDefaultResponseType]`, which no status code stands for.
 - Export takes a response without a body beside a JSON one of the same status code, such as an empty 404 and a ProblemDetails.
   The ids of such cases end in `.empty` and `.problem`.
+- Export warns where a part that the application adds to MVC decides over a value: a model binder provider or a value provider
+  factory (SV30), and an `IClientErrorFactory` (SV34). The warning says what to declare.
+- A value that a declared read (`WithTisiliaRequestReads`) and a parameter of the handler, or two declarations, have in common is
+  one parameter, and a header that is a parameter may be among the ones of `WithTisiliaRequestHeaders`. Export refused both.
+- Export takes a `JsonNamingPolicy` of the application, and any encoder that `JavaScriptEncoder.Create` makes (SV16).
+- A refusal of the export says what to do instead.
 - Types that would share a TypeScript name are all named with the part of their declaring type or namespace that tells them
   apart, and the order of the operations has no part in it. The number used to go to the type that export met second, so a
   new operation could make `ItemResponse` stand for another type.
@@ -50,6 +63,11 @@ earlier version, export says so (SV34).
 - Export refused an operation that declares a 400 of its own beside the validation problem of ASP.NET Core (SV28).
 - The client read the text of a controller action as `unexpected-response` when the operation has a JSON response too. It asked
   for JSON first, and MVC then writes a string as JSON.
+- Export described the JSON of controllers with the options of `AddJsonOptions` where another formatter reads or writes it.
+- The contract of a union of F# had its .NET properties, and a client could not read the JSON that System.Text.Json writes for
+  one. Export refuses it (SV03).
+- With `PreferredObjectCreationHandling` set to `Populate`, export asked for a behavior of members that System.Text.Json builds
+  anew, such as arrays and the members of a record.
 - Export failed for two types named `Response`, or `Request`, such as the records nested in the classes of two features. The
   second had the name `2Response`, which is no identifier.
 

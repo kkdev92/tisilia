@@ -97,15 +97,60 @@ public sealed class RequestReadsTests : IDisposable
     }
 
     [Fact]
-    public async Task A_read_that_is_not_a_scalar_or_repeats_a_parameter_is_reported()
+    public async Task A_read_that_is_not_a_scalar_or_is_another_parameter_is_reported()
     {
-        await using var app = await StartAsync(group => group.WithTisiliaRequestReads(reads => reads.Header<Uri[][]>("X-Links").Query<int>("page")));
+        // orders.list binds page itself: an int of the query string
+        await using var app = await StartAsync(group => group.WithTisiliaRequestReads(reads => reads.Header<Uri[][]>("X-Links").Query<Guid>("page").Header<int>("page", optional: true)));
         var export = Export(app);
-        Assert.Contains(export.Diagnostics.Items, d => d.Rule == "SV30" && d.Message.Contains("'X-Links' of the request pipeline (WithTisiliaRequestReads)", StringComparison.Ordinal));
-        // orders.list binds page itself
-        Assert.Contains(export.Diagnostics.Items, d => d.Rule == "SV30" && d.Message.Contains("'page' of the request pipeline (WithTisiliaRequestReads) is also another parameter", StringComparison.Ordinal));
+        (string Message, string Fix)[] expected =
+        [
+            ("'X-Links' of the request pipeline (WithTisiliaRequestReads) is a ", "declare a builtin scalar"),
+            ("'page' of the request pipeline (WithTisiliaRequestReads) is also another parameter of the operation, of another type", "or as a string"),
+            ("'page' of the request pipeline (WithTisiliaRequestReads) is also another parameter of the operation, a query parameter", "another name"),
+        ];
+        Assert.All(expected, e => Assert.Contains(export.Diagnostics.Items, d => d.Rule == "SV30" && d.Message.Contains(e.Message, StringComparison.Ordinal) && d.Fix!.Contains(e.Fix, StringComparison.Ordinal)));
         Assert.Throws<ArgumentException>(() => new RouteGroupBuilderStub().WithTisiliaRequestReads(reads => reads.NotFromRequest()));
         Assert.Throws<ArgumentException>(() => new RouteGroupBuilderStub().WithTisiliaRequestReads(reads => reads.Query<string>(RequestReads.ModelName)));
+    }
+
+    [Fact]
+    public async Task A_value_that_a_middleware_and_the_handler_read_is_one_parameter()
+    {
+        await using var app = await StartAsync(_ => { }, map =>
+        {
+            map.MapGet("/needed", (int? page) => page).WithTisiliaRequestReads(reads => reads.Query<int>("page")).WithTisiliaOperation("needed");
+            map.MapGet("/needed-text", (int page = 3) => page).WithTisiliaRequestReads(reads => reads.Query<string>("page")).WithTisiliaOperation("neededText");
+            map.MapGet("/left-out", (int page = 3) => page).WithTisiliaRequestReads(reads => reads.Query<string>("Page", optional: true)).WithTisiliaOperation("leftOut");
+            map.MapGet("/text", (string? page) => page).WithTisiliaRequestReads(reads => reads.Query<int?>("page")).WithTisiliaOperation("text");
+            map.MapGet("/both", (string page) => page).WithTisiliaRequestReads(reads => reads.Query<int>("page", optional: true)).WithTisiliaOperation("both");
+            map.MapGet("/list", (string[] tag) => tag.Length).WithTisiliaRequestReads(reads => reads.Query<int[]>("tag")).WithTisiliaOperation("list");
+            map.MapGet("/tenants/{tenant}", (string tenant) => tenant).WithTisiliaRequestReads(reads => reads.Route<int>("tenant")).WithTisiliaOperation("tenant");
+            map.MapGet("/twice", () => 1).WithTisiliaRequestReads(reads => reads.Header<string>("X-Key", optional: true)).WithTisiliaRequestReads(reads => reads.Header<Guid>("x-key")).WithTisiliaOperation("twice");
+            map.MapGet("/passed", ([FromHeader(Name = "X-Request-Id")] string id) => id).WithTisiliaRequestHeaders("X-Request-Id", "Accept-Language").WithTisiliaOperation("passed");
+        });
+        var export = Export(app);
+        Assert.Empty(export.Diagnostics.Items);
+        string Read(string operation)
+        {
+            var parameter = Assert.Single(export.Index!.Operations[operation].Parameters);
+            return $"{parameter.Name} {parameter.Location} {parameter.Presence} {parameter.Use.TypeId} {export.Index.Binders[parameter.BinderId].Cardinality}";
+        }
+
+        Assert.Equal("page Query Required std.int32 Single", Read("needed"));
+        // the middleware needs the text, so the default of the handler is never reached
+        Assert.Equal("page Query Required std.int32 Single", Read("neededText"));
+        Assert.Equal("page Query Optional std.int32 Single", Read("leftOut"));
+        Assert.Equal("page Query Optional std.int32 Single", Read("text"));
+        Assert.Equal("page Query Required std.int32 Single", Read("both"));
+        Assert.Equal("tag Query Optional std.int32 Repeated", Read("list"));
+        Assert.Equal("tenant Path Required std.int32 Single", Read("tenant"));
+        Assert.Equal("X-Key Header Required std.guid Single", Read("twice"));
+        Assert.Equal("X-Request-Id Header Required std.string Single", Read("passed"));
+        Assert.Equal(["accept-language"], export.Index!.Operations["passed"].Security.RequestHeaderAllowlist);
+
+        var sent = await InterpreterRequests.SendAsync(_dir, export.Text!, app.Urls.Single(),
+            [("needed", new { page = 2 }), ("leftOut", new { }), ("text", new { page = 2 }), ("list", new { tag = new[] { 1, 2 } }), ("tenant", new { tenant = 7 }), ("passed", new Dictionary<string, object> { ["X-Request-Id"] = "a" })]);
+        Assert.Equal(["200 2", "200 3", "200 2", "200 2", "200 7", "200 a"], sent);
     }
 
     [Theory]
@@ -127,7 +172,7 @@ public sealed class RequestReadsTests : IDisposable
         Assert.Contains(bag.Items, d => d.Rule == "SV32" && d.Severity == DiagnosticSeverity.Error && d.Message.Contains(message, StringComparison.Ordinal));
     }
 
-    internal static async Task<WebApplication> StartAsync(Action<RouteGroupBuilder> declare)
+    internal static async Task<WebApplication> StartAsync(Action<RouteGroupBuilder> declare, Action<WebApplication>? map = null)
     {
         var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
         builder.Services.AddTisilia(o => o.ApiId = "request-reads");
@@ -138,6 +183,7 @@ public sealed class RequestReadsTests : IDisposable
         orders.MapPost("/", (HttpContext context) => TypedResults.Ok(context.Request.Headers["Idempotency-Key"].ToString())).WithTisiliaOperation("orders.create");
         orders.MapGet("/", (int? page) => TypedResults.Ok(page ?? 0)).WithTisiliaOperation("orders.list");
         app.MapGet("/health", () => TypedResults.Ok("ok")).WithTisiliaOperation("health");
+        map?.Invoke(app);
         await app.StartAsync();
         return app;
     }

@@ -96,7 +96,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         var problemDetails = services.GetService<Microsoft.AspNetCore.Http.IProblemDetailsService>() is not null;
         // [ApiController] maps status code results of 400 and above to ProblemDetails unless ApiBehaviorOptions.SuppressMapClientErrors
         var mapClientErrors = services.GetService<IOptions<ApiBehaviorOptions>>()?.Value.SuppressMapClientErrors != true;
-        var nullAsNoContent = NullResultIsNoContent(services.GetService<IOptions<MvcOptions>>()?.Value);
+        var mvcParts = new MvcParts(services, mvcJson ?? minimalJson);
 
         ProfileContext ProfileFor(JsonSerializerOptions source, string suffix)
         {
@@ -113,6 +113,13 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             var ownScope = suffix.StartsWith("endpoint.", StringComparison.Ordinal) || !ReferenceEquals(source, minimalJson) && !ProfileContext.DescribeTypesAlike(source, minimalJson);
             mappers[ctx.Profile.Id] = new ClrTypeMapper(builder, ctx, opts, bag, adapters, ownScope ? ctx.Profile.Id : builder.ApiId) { Files = files, Names = names };
             return ctx;
+        }
+
+        (ProfileContext Profile, ClrTypeMapper Mapper) FormatterProfile(JsonSerializerOptions formatter)
+        {
+            var (source, suffix) = mvcParts.Json(formatter);
+            var formatterProfile = ProfileFor(source, suffix);
+            return (formatterProfile, mappers[formatterProfile.Profile.Id]);
         }
 
         List<ApiDescription> descriptions;
@@ -153,7 +160,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             var responseDeclaration = endpoint.Metadata.GetMetadata<TisiliaJsonOptionsMetadata>();
             if (isMvc && responseDeclaration is not null && services.GetService<Microsoft.AspNetCore.Mvc.Infrastructure.IActionResultExecutor<JsonResult>>()?.GetType().FullName != "Microsoft.AspNetCore.Mvc.Infrastructure.SystemTextJsonResultExecutor")
             {
-                bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath, "declared MVC JsonResult options require the standard System.Text.Json result executor", [opId]);
+                bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath, "declared MVC JsonResult options require the standard System.Text.Json result executor", [opId],
+                    "leave JsonResult to System.Text.Json (AddNewtonsoftJson() registers an executor of its own), or return ActionResult<T>");
                 continue;
             }
             ProfileContext ResponseProfile(int status) => responseDeclaration is null || status != responseDeclaration.StatusCode ? (mvcWrites == isMvc ? Profile() : EventProfile()) : ProfileFor(responseDeclaration.Options, "endpoint." + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(opId)))[..24]);
@@ -163,7 +171,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             ProfileContext EventProfile() => ProfileFor(minimalJson, "minimal");
             ClrTypeMapper EventMapper() => mappers[EventProfile().Profile.Id];
             var conflicts = builder.ProfileConflicts.Count;
-            var reader = new OperationReader(description, metadata, isMvc, mvcWrites, Profile, Mapper, ResponseProfile, ResponseMapper, EventProfile, EventMapper, opts.DateTimes, endpoint, services.GetRequiredService<ParameterPolicyFactory>(), services.GetService<Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider>(), opts.CustomBinding, builder, bag, opId, opPath, problemDetails, mapClientErrors, nullAsNoContent, documentation, services, xml);
+            var reader = new OperationReader(description, metadata, isMvc, mvcWrites, Profile, Mapper, ResponseProfile, ResponseMapper, EventProfile, EventMapper, opts.DateTimes, endpoint, services.GetRequiredService<ParameterPolicyFactory>(), services.GetService<Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider>(), opts.CustomBinding, builder, bag, opId, opPath, problemDetails, mapClientErrors, mvcParts, FormatterProfile, documentation, services, xml);
             var operation = reader.Read();
             undeclaredResponse |= reader.UndeclaredResponse;
             undeclaredValidation |= diagnose && operation is not null && ValidationAnswer.IsUndeclared(reader.ProblemMedia, description, endpoint, HandlerMethod(description), services);
@@ -187,6 +195,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             }
         }
 
+        mvcParts.Report(bag);
         foreach (var (assembly, unreadOperations) in notGenerated)
         {
             bag.Warning(TisiliaCodes.PipelineOrResultClosure, "SV34", "/operations", $"{assembly} has actions that return ActionResult<T> and declare no success, and Tisilia's source generator did not run for it: a response they write besides the T with 200, such as NotFound(), is in the contract only when it is declared, and the client reports any other as unexpected-response", unreadOperations,
@@ -195,7 +204,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
         if (count == 0 && !bag.HasErrors)
         {
-            bag.Error(TisiliaCodes.ConfigInvalid, "SV01", "/operations", "no endpoint is registered with WithTisiliaOperation/[TisiliaOperation]; Tisilia only exports explicit operations");
+            bag.Error(TisiliaCodes.ConfigInvalid, "SV01", "/operations", "no endpoint is registered with WithTisiliaOperation/[TisiliaOperation]; Tisilia only exports explicit operations", [],
+                "name each endpoint of the contract: .WithTisiliaOperation(\"orders.get\") on a minimal API, [TisiliaOperation(\"orders.get\")] on an action");
         }
 
         if (whole)
@@ -284,7 +294,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
     /// Reads one operation from its endpoint: the parameters and the request body, the response cases, then the pipeline and the
     /// documentation. <see cref="Read"/> runs the steps in the order their diagnostics are reported in.
     /// </summary>
-    private sealed class OperationReader(ApiDescription description, TisiliaOperationAttribute metadata, bool isMvc, bool mvcWrites, Func<ProfileContext> profile, Func<ClrTypeMapper> mapper, Func<int, ProfileContext> responseProfile, Func<int, ClrTypeMapper> responseMapper, Func<ProfileContext> eventProfile, Func<ClrTypeMapper> eventMapper, Bindings.DateTimeBindingCollection dateTimes, RouteEndpoint endpoint, ParameterPolicyFactory policyFactory, Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider? modelMetadata, Bindings.CustomBindingCollection customBinding, ContractBuilder builder, DiagnosticBag bag, string opId, string opPath, bool problemDetails, bool mapClientErrors, bool nullAsNoContent, ApiDocumentation documentation, IServiceProvider services, XmlTypeMapper xml)
+    private sealed class OperationReader(ApiDescription description, TisiliaOperationAttribute metadata, bool isMvc, bool mvcWrites, Func<ProfileContext> profile, Func<ClrTypeMapper> mapper, Func<int, ProfileContext> responseProfile, Func<int, ClrTypeMapper> responseMapper, Func<ProfileContext> eventProfile, Func<ClrTypeMapper> eventMapper, Bindings.DateTimeBindingCollection dateTimes, RouteEndpoint endpoint, ParameterPolicyFactory policyFactory, Microsoft.AspNetCore.Mvc.ModelBinding.IModelMetadataProvider? modelMetadata, Bindings.CustomBindingCollection customBinding, ContractBuilder builder, DiagnosticBag bag, string opId, string opPath, bool problemDetails, bool mapClientErrors, MvcParts mvc, Func<JsonSerializerOptions, (ProfileContext Profile, ClrTypeMapper Mapper)> formatterProfile, ApiDocumentation documentation, IServiceProvider services, XmlTypeMapper xml)
     {
         private readonly List<Parameter> _parameters = [];
         private readonly List<FormField> _formFields = [];
@@ -296,6 +306,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         private readonly List<(string Id, ApiParameterDescription Description, Type ValueType)> _documentedParameters = [];
         private readonly List<(int Case, string? Description, bool ReturnedValue)> _documentedResponses = [];
         private System.Reflection.ParameterInfo? _bodyParameter;
+        // the names of the parameters that a diagnostic refuses already
+        private readonly HashSet<string> _refused = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>One of the errors is a response that the endpoint's metadata does not describe.</summary>
         public bool UndeclaredResponse { get; private set; }
@@ -311,7 +323,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         {
             if (!Enum.TryParse<HttpMethodKind>(description.HttpMethod, ignoreCase: false, out var method))
             {
-                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath + "/method", $"operation '{opId}': HTTP method '{description.HttpMethod}' is not supported", [opId]);
+                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath + "/method", $"operation '{opId}': HTTP method '{description.HttpMethod}' is not supported", [opId],
+                    "map the endpoint with " + string.Join(", ", Enum.GetNames<HttpMethodKind>()));
                 return null;
             }
 
@@ -342,11 +355,24 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     "remove TisiliaEventResume, or return TypedResults.ServerSentEvents(...) (SseItem<T> events with ids)");
             }
 
+            var unread = endpoint.RoutePattern.Parameters.Where(part => !_parameters.Exists(p => p.Location == ParameterLocation.Path && p.Name.Equals(part.Name, StringComparison.OrdinalIgnoreCase))).ToList();
+            foreach (var part in unread.Where(part => !_refused.Contains(part.Name)))
+            {
+                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath + "/routePlan", $"operation '{opId}': no parameter reads the route value '{part.Name}', so the contract cannot say what a client sends for it", [opId],
+                    $"take it as a parameter ([FromRoute] on an action), or, where a middleware or a service reads it, declare that on the endpoint, its group or MapControllers(): WithTisiliaRequestReads(reads => reads.Route<string>(\"{part.Name}\"))");
+            }
+
+            if (unread.Count > 0)
+            {
+                return null;
+            }
+
             RoutePlan routePlan;
             try { routePlan = ResolvedRoutes.Build(endpoint.RoutePattern, _parameters, policyFactory); }
             catch (Exception e) when (e is NotSupportedException or InvalidOperationException or ArgumentException)
             {
-                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath + "/routePlan", $"operation '{opId}': {e.Message}", [opId]);
+                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath + "/routePlan", $"operation '{opId}': {e.Message}", [opId],
+                    "correct what the message names in the route of the endpoint");
                 return null;
             }
             return new Operation
@@ -366,8 +392,10 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     RequestExecution = RequestExecution.BrowserAllowed,
                     Redaction = new Redaction { Default = "mask", Rules = [] },
                     // headers a caller may pass through without a type, as declared on the endpoint or its group: read from the resolved
-                    // endpoint, since MVC's ApiExplorer leaves out the conventions of the builder MapControllers returns
-                    RequestHeaderAllowlist = [.. endpoint.Metadata.OfType<TisiliaRequestHeadersMetadata>().SelectMany(h => h.Names).Select(h => h.ToLowerInvariant()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+                    // endpoint, since MVC's ApiExplorer leaves out the conventions of the builder MapControllers returns. The client writes
+                    // the ones that are parameters from its arguments
+                    RequestHeaderAllowlist = [.. endpoint.Metadata.OfType<TisiliaRequestHeadersMetadata>().SelectMany(h => h.Names).Select(h => h.ToLowerInvariant()).Distinct(StringComparer.Ordinal)
+                        .Where(h => !_parameters.Exists(p => p.Location == ParameterLocation.Header && p.Name.Equals(h, StringComparison.OrdinalIgnoreCase))).Order(StringComparer.Ordinal)],
                     CsrfPolicyId = endpoint.Metadata.GetMetadata<IAntiforgeryMetadata>()?.RequiresValidation == true ? Builtins.CsrfAntiforgery : Builtins.CsrfNone,
                 },
             };
@@ -378,14 +406,32 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         {
             var pIndex = 0;
             var mvcFormModels = new HashSet<Microsoft.AspNetCore.Mvc.Abstractions.ParameterDescriptor>();
-            var models = isMvc && modelMetadata is not null ? new MvcModelParameters(description, modelMetadata, apiController) : null;
+            // a binder that a provider of the application supplies for a parameter reads it as one that [ModelBinder] names does; ApiExplorer
+            // does not know it, and describes a model by its members
+            var supplied = new HashSet<Microsoft.AspNetCore.Mvc.Abstractions.ParameterDescriptor>();
+            if (isMvc && modelMetadata is not null)
+            {
+                foreach (var parameter in MvcParts.Parameters(description.ActionDescriptor))
+                {
+                    if (DeclaredBinder(MvcModels.Metadata(parameter, modelMetadata), parameter) is { } binder)
+                    {
+                        supplied.Add(parameter);
+                        ReadThroughBinder(binder, parameter.BindingInfo?.BinderModelName ?? parameter.Name, opPath + "/parameters");
+                    }
+                }
+
+                mvc.NoteBinders(description.ActionDescriptor, binder => customBinding.ForModelBinder(binder) is not null, opId);
+            }
+
+            var described = description.ParameterDescriptions.Where(p => p.ParameterDescriptor is not { } parameter || !supplied.Contains(parameter)).ToList();
+            var models = isMvc && modelMetadata is not null ? new MvcModelParameters(described, modelMetadata, apiController) : null;
             foreach (var (model, names) in models?.Fallbacks ?? [])
             {
                 bag.Warning(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath + "/parameters", $"operation '{opId}': when a request has no value of the model '{model}', MVC reads the model without its prefix, and so takes {string.Join(", ", names.Select(n => $"'{n}'"))} of another parameter into it", [opId],
                     $"declare the prefix, which MVC then always reads the model under: [FromQuery(Name = \"{model}\")]");
             }
 
-            foreach (var p in description.ParameterDescriptions)
+            foreach (var p in described)
             {
                 var pPath = opPath + "/parameters/" + pIndex;
                 if (isMvc && p.ModelMetadata is null && p.Source == BindingSource.Path)
@@ -409,6 +455,11 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     continue;
                 }
 
+                if (isMvc)
+                {
+                    mvc.NoteValueProviders(source, opId);
+                }
+
                 if (source == BindingSource.Services || source == BindingSource.Special || source == BindingSource.FormFile || source == BindingSource.Form)
                 {
                     if (source == BindingSource.FormFile || source == BindingSource.Form)
@@ -426,11 +477,9 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 }
 
                 // an MVC model binder ([ModelBinder]) reads the request in its own code: the parameter is what its declaration says
-                if (isMvc && (p.BindingInfo?.BinderType ?? member?.Metadata.BinderType ?? p.ModelMetadata?.BinderType) is { } binderType)
+                if (isMvc && (p.BindingInfo?.BinderType ?? member?.Metadata.BinderType ?? p.ModelMetadata?.BinderType ?? DeclaredBinder(member?.Metadata, null)) is { } binderType)
                 {
-                    var modelName = member?.Name ?? p.BindingInfo?.BinderModelName ?? p.Name;
-                    AddDeclaredReads(customBinding.ForModelBinder(binderType), $"binds through the model binder {FriendlyName(binderType)}", modelName,
-                        $"options.CustomBinding.ModelBinder<{FriendlyName(binderType)}>(reads => reads.Query<string>(RequestReads.ModelName))", pPath, $"parameter '{modelName}'");
+                    ReadThroughBinder(binderType, member?.Name ?? p.BindingInfo?.BinderModelName ?? p.Name, pPath);
                     continue;
                 }
 
@@ -438,15 +487,28 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 {
                     pIndex++;
                 }
+                else
+                {
+                    _refused.Add(member?.Name ?? p.Name);
+                }
             }
         }
+
+        /// <summary>The binder that a provider of the application supplies for a value, once the application declares what that binder reads.</summary>
+        private Type? DeclaredBinder(Microsoft.AspNetCore.Mvc.ModelBinding.ModelMetadata? value, Microsoft.AspNetCore.Mvc.Abstractions.ParameterDescriptor? parameter) =>
+            value is not null && MvcParts.SuppliedBinder(services, value, parameter)?.GetType() is { } binder && customBinding.ForModelBinder(binder) is not null ? binder : null;
+
+        private void ReadThroughBinder(Type binder, string modelName, string at) =>
+            AddDeclaredReads(customBinding.ForModelBinder(binder), $"binds through the model binder {FriendlyName(binder)}", modelName,
+                $"options.CustomBinding.ModelBinder<{FriendlyName(binder)}>(reads => reads.Query<string>(RequestReads.ModelName))", at, $"parameter '{modelName}'");
 
         /// <summary>The body parameter: a raw upload, a JSON body, or the body an MVC input formatter reads in another media type.</summary>
         private void ReadBodyParameter(ApiParameterDescription p, Type type, string pPath)
         {
             if (_requestBody is not NoRequestBody)
             {
-                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': more than one body parameter", [opId]);
+                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': more than one body parameter", [opId],
+                    "take one type that has the others as members, or take them from the route, the query string or headers");
                 return;
             }
 
@@ -511,19 +573,23 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 return;
             }
 
-            var use = mapper().MapBody(type, () => ParameterAnnotations(p.ParameterDescriptor), WireDirection.ServerRead, pPath);
+            var bodyPresence = p.IsRequired || !IsNullableType(type) ? Presence.Required : Presence.Optional;
+            var reader = isMvc ? description.SupportedRequestFormats.FirstOrDefault(f => HttpRules.ParseMediaType(f.MediaType)?.Essence == mediaType)?.Formatter : null;
+            if (reader is not (null or Microsoft.AspNetCore.Mvc.Formatters.SystemTextJsonInputFormatter))
+            {
+                mvc.NoteReader(reader, opId);
+                _requestBody = new BinaryRequestBody { MediaType = mediaType, Presence = bodyPresence };
+                return;
+            }
+
+            var (bodyProfile, bodyMapper) = reader is Microsoft.AspNetCore.Mvc.Formatters.SystemTextJsonInputFormatter own ? formatterProfile(own.SerializerOptions) : (profile(), mapper());
+            var use = bodyMapper.MapBody(type, () => ParameterAnnotations(p.ParameterDescriptor), WireDirection.ServerRead, pPath);
             if (use is null)
             {
                 return;
             }
 
-            _requestBody = new JsonRequestBody
-            {
-                MediaType = mediaType,
-                ProfileId = profile().Profile.Id,
-                Use = use,
-                Presence = p.IsRequired || !IsNullableType(type) ? Presence.Required : Presence.Optional,
-            };
+            _requestBody = new JsonRequestBody { MediaType = mediaType, ProfileId = bodyProfile.Profile.Id, Use = use, Presence = bodyPresence };
             _bodyParameter = (p.ParameterDescriptor as Microsoft.AspNetCore.Mvc.Infrastructure.IParameterInfoParameterDescriptor)?.ParameterInfo;
         }
 
@@ -561,8 +627,10 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             var name = member?.Name ?? p.Name;
             var metadata = member?.Metadata ?? p.ModelMetadata;
             ParameterLocation location;
-            if (source == BindingSource.Path)
+            if (source == BindingSource.Path || (source == BindingSource.ModelBinding && endpoint.RoutePattern.GetParameter(name) is not null))
             {
+                // without [FromRoute], ApiExplorer leaves the source of an optional route value open, for the query string can have it as well
+                // (DefaultApiDescriptionProvider.ProcessRouteParameters, aspnetcore v11.0.0)
                 location = ParameterLocation.Path;
             }
             else if (source == BindingSource.Query || source == BindingSource.ModelBinding)
@@ -593,8 +661,10 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             var parameterInfo = (p.ParameterDescriptor as Microsoft.AspNetCore.Mvc.Infrastructure.IParameterInfoParameterDescriptor)?.ParameterInfo;
             // MVC's ApiExplorer sets IsRequired only for [BindRequired] and route values (DefaultApiDescriptionProvider.ProcessIsRequired,
             // aspnetcore v11.0.0). What is validated as required it leaves out, and under [ApiController] an invalid model is an automatic 400
-            // (ModelStateInvalidFilter)
-            var omission = !isMvc || metadata is null ? (Omission?)null
+            // (ModelStateInvalidFilter). A declared read of the request pipeline that needs the value comes before the handler's own default
+            var omission = location != ParameterLocation.Path && endpoint.Metadata.OfType<TisiliaRequestReadsMetadata>().SelectMany(m => m.Reads.Values)
+                    .Any(read => read.Location == location && !read.IsOptional && read.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ? Omission.Refused
+                : !isMvc || metadata is null ? (Omission?)null
                 : member?.Omission ?? MvcModels.OfParameter(metadata, repeated ? elementType : null, parameterInfo?.HasDefaultValue == true, apiController);
             // a default that the server never gets to is none
             var hasServerDefault = omission != Omission.Refused && (member is not null ? member.Default is not null : parameterInfo?.HasDefaultValue == true);
@@ -630,7 +700,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 // ParameterBindingMethodCache, DateTimeModelBinderProvider): "Z" stays Utc and a zone-less value stays Unspecified,
                 // but an offset is converted to UTC — a Local wire cannot travel in a route, query or header value
                 bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath,
-                    $"operation '{opId}': DateTime parameter '{name}' is declared Local, but ASP.NET Core binds DateTime parameters with DateTimeStyles.AdjustToUniversal (an offset becomes UTC); use Mixed, Utc, Unspecified, or DateTimeOffset", [opId]);
+                    $"operation '{opId}': DateTime parameter '{name}' is declared Local, but ASP.NET Core binds DateTime parameters with DateTimeStyles.AdjustToUniversal (an offset becomes UTC)", [opId],
+                    "declare it Mixed, Utc or Unspecified, or take a DateTimeOffset");
                 return false;
             }
 
@@ -640,7 +711,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 // only defined values (EnumTypeModelBinder.CheckModel), so its parameters refuse the others before sending
                 if (location == ParameterLocation.Path && repeated)
                 {
-                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': path parameter '{name}' cannot be a collection", [opId]);
+                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': path parameter '{name}' cannot be a collection", [opId],
+                        "take the values from the query string, or the route value as one string");
                     return false;
                 }
 
@@ -672,7 +744,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 // a module type (an additional codec): the client writes its request codec's canonical text, which the server's TryParse reads
                 if (location == ParameterLocation.Path && repeated)
                 {
-                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': path parameter '{name}' cannot be a collection", [opId]);
+                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': path parameter '{name}' cannot be a collection", [opId],
+                        "take the values from the query string, or the route value as one string");
                     return false;
                 }
 
@@ -698,7 +771,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 // through its TypeConverter or TryParse): the client sends it as a string the contract does not check.
                 if (location == ParameterLocation.Path && repeated)
                 {
-                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': path parameter '{name}' cannot be a collection", [opId]);
+                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': path parameter '{name}' cannot be a collection", [opId],
+                        "take the values from the query string, or the route value as one string");
                     return false;
                 }
 
@@ -722,13 +796,15 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
             if (scalar is null || scalar is "bytes" or "json-value" or "datetime-local-wire")
             {
-                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': parameter '{name}' of type '{elementType}' has no standard HTTP string binder; TryParse/BindAsync types need a registered binder binding", [opId]);
+                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': parameter '{name}' of type '{elementType}' has no standard HTTP string binder", [opId],
+                    "take a builtin scalar, an enum or a type with a TryParse method; what a type's BindAsync or a model binder reads is declared with TisiliaOptions.CustomBinding");
                 return false;
             }
 
             if (location == ParameterLocation.Path && repeated)
             {
-                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': path parameter '{name}' cannot be a collection", [opId]);
+                bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", pPath, $"operation '{opId}': path parameter '{name}' cannot be a collection", [opId],
+                    "take the values from the query string, or the route value as one string");
                 return false;
             }
 
@@ -810,32 +886,61 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     $"declare what it reads — {declaration}, or reads.NotFromRequest() for a value of claims or features — or bind request data with [FromRoute], [FromQuery], [FromHeader], [FromBody] or [FromForm]");
                 return;
             }
-            foreach (var read in reads.Values)
+            foreach (var declared in reads.Values)
             {
-                var name = read.Name.Replace(Bindings.RequestReads.ModelName, modelName, StringComparison.Ordinal);
+                var name = declared.Name.Replace(Bindings.RequestReads.ModelName, modelName, StringComparison.Ordinal);
+                // a model binder asks for the value of its model's name, which the route has before the query string (MvcCoreMvcOptionsSetup,
+                // aspnetcore v11.0.0): one declaration serves the binder in both places
+                var read = isMvc && declared.Location == ParameterLocation.Query && name != declared.Name && endpoint.RoutePattern.GetParameter(name) is not null
+                    ? declared with { Location = ParameterLocation.Path } : declared;
                 var (readElement, readRepeated) = UnwrapCollection(read.Type);
-                var readType = Nullable.GetUnderlyingType(readElement) ?? readElement;
-                var readScalar = readType == typeof(DateTime) ? "datetime" : ClrTypeMapper.ScalarNameOf(readType);
+                var readClr = Nullable.GetUnderlyingType(readElement) ?? readElement;
+                var readScalar = readClr == typeof(DateTime) ? "datetime" : ClrTypeMapper.ScalarNameOf(readClr);
                 if (readScalar is null or "bytes" or "json-value" or "datetime-local-wire")
                 {
-                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", at, $"operation '{opId}': the declared read '{name}' of {reader} is a {FriendlyName(read.Type)}; declare a builtin scalar, or an array or list of one", [opId]);
+                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", at, $"operation '{opId}': the declared read '{name}' of {reader} is a {FriendlyName(read.Type)}", [opId],
+                        "declare a builtin scalar, or an array or list of one; string is the text as it was sent");
+                    _refused.Add(name);
                     continue;
                 }
                 if (read.Location == ParameterLocation.Path && (readRepeated || endpoint.RoutePattern.GetParameter(name) is null))
                 {
-                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", at, $"operation '{opId}': the declared route value '{name}' of {reader} is not a single parameter of the route '{endpoint.RoutePattern.RawText}'", [opId]);
+                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", at, $"operation '{opId}': the declared route value '{name}' of {reader} is not a single parameter of the route '{endpoint.RoutePattern.RawText}'", [opId],
+                        "name a parameter of the route, with a type that is no collection");
+                    _refused.Add(name);
                     continue;
                 }
-                if (_parameters.Any(other => string.Equals(other.Name, name, StringComparison.OrdinalIgnoreCase)))
+
+                // a middleware and the handler, or two declarations, that read one value: the client sends it once, in the form both read (a
+                // string is the text as it was sent), and always where one of them needs it
+                var optionalRead = read.Location != ParameterLocation.Path && read.IsOptional && !readRepeated;
+                var index = _parameters.FindIndex(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                var other = index < 0 ? null : _parameters[index];
+                if (other is not null)
                 {
-                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", at, $"operation '{opId}': the declared read '{name}' of {reader} is also another parameter of the operation", [opId]);
-                    continue;
+                    const string text = ContractBuilder.StdPrefix + "string";
+                    var (otherType, readType) = (other.Use.TypeId, ContractBuilder.StdPrefix + readScalar);
+                    var alike = other.Location == read.Location && (builder.GetBinder(other.BinderId)?.Cardinality == Cardinality.Repeated) == readRepeated;
+                    if (alike && (readType == text || readType == otherType) && (optionalRead || readRepeated || read.Location == ParameterLocation.Path || other.Presence == Presence.Required))
+                    {
+                        continue;
+                    }
+
+                    if (!alike || (otherType != text && otherType != readType))
+                    {
+                        bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", at, $"operation '{opId}': the declared read '{name}' of {reader} is also another parameter of the operation, {(other.Location == read.Location ? "of another type" : $"a {LocationName(other.Location)}")}", [opId],
+                            other.Location == read.Location ? "declare the read as that parameter has it, or as a string: the two are one parameter then" : "give one of the two another name: the arguments of the client have one key for it");
+                        continue;
+                    }
+
+                    optionalRead &= other.Presence == Presence.Optional;
+                    _parameters.RemoveAt(index);
                 }
-                var optionalRead = read.Location != ParameterLocation.Path && !readRepeated && (read.Optional || Nullable.GetUnderlyingType(readElement) is not null);
-                _parameters.Add(new Parameter
+
+                _parameters.Insert(index < 0 ? _parameters.Count : index, new Parameter
                 {
-                    Id = ParameterId(opId, name),
-                    Name = name,
+                    Id = other?.Id ?? ParameterId(opId, name),
+                    Name = other?.Name ?? name,
                     HasServerDefault = false,
                     Location = read.Location,
                     // the application's code gets the text as it was sent
@@ -863,7 +968,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                         && handlerResult.GetGenericArguments()[0] == jsonDeclaration.ValueType;
                 if (endpoint.Metadata.OfType<TisiliaJsonOptionsMetadata>().Count() != 1 || !matchingReturn)
                 {
-                    bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", "WithTisiliaJsonOptions<T> requires one declaration and a handler returning JsonHttpResult<T>, or JsonResult in MVC (optionally Task/ValueTask wrapped)", [opId]);
+                    bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", "WithTisiliaJsonOptions<T> requires one declaration and a handler returning JsonHttpResult<T>, or JsonResult in MVC (optionally Task/ValueTask wrapped)", [opId],
+                        "return TypedResults.Json(value, options) as JsonHttpResult<T> itself, or a JsonResult from an action, and declare its T, options and status code once");
                     return null;
                 }
                 if (isMvc)
@@ -871,7 +977,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     // MVC ApiExplorer predates endpoint conventions. Read the explicit convention from the resolved endpoint.
                     if (responseTypes.Any(r => r.StatusCode == jsonDeclaration.StatusCode && r.Type is not null && r.Type != typeof(void) && r.Type != jsonDeclaration.ValueType))
                     {
-                        bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", "MVC JSON declaration conflicts with the produced response type", [opId]);
+                        bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", opPath + "/responses", "MVC JSON declaration conflicts with the produced response type", [opId],
+                            "leave out the [ProducesResponseType] of that status code, or give both the same type");
                         return null;
                     }
                     responseTypes.RemoveAll(r => r.StatusCode == jsonDeclaration.StatusCode);
@@ -886,7 +993,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     $"declare each status code that is answered with it: [ProducesResponseType<{FriendlyName(type)}>(status)]");
             }
 
-            responseTypes = [.. responseTypes.Select(r => AsWritten(r, apiController))];
+            responseTypes = [.. responseTypes.Select(r => AsWritten(r, apiController, r.Type == typeof(ProblemDetails) && declarations.Exists(d => d.Status == r.StatusCode && d.Type == typeof(void))))];
             // the value a handler returns (T, Task<T>, ActionResult<T>) and whether its nullable annotation lets it be null
             var returnedValue = handlerResult is null ? null : ReturnedValueType(handlerResult);
             var returnedValueMayBeNull = returnedValue is not null && ReturnValueMayBeNull(handler!);
@@ -1043,12 +1150,37 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
         /// <summary>
         /// Under [ApiController] ClientErrorResultFilter turns every status code result of 400 and above (NotFound(), StatusCode(500))
-        /// into a ProblemDetails (ProblemDetailsClientErrorFactory, aspnetcore v11.0.0); ApiExplorer types a bare
-        /// [ProducesResponseType(404)] that way already, but not an explicit typeof(void) or a 5xx status.
+        /// into what IClientErrorFactory makes of it: a ProblemDetails (ProblemDetailsClientErrorFactory, aspnetcore v11.0.0), or, from a
+        /// factory of the application, the type that a declaration names. <paramref name="untyped"/>: ApiExplorer gave a bare
+        /// [ProducesResponseType(404)] the first already, which it does not do for an explicit typeof(void) or a 5xx status.
         /// </summary>
-        private ApiResponseType AsWritten(ApiResponseType response, bool apiController) =>
-            mvcWrites && apiController && mapClientErrors && response.StatusCode >= 400 && !HasBody(response) && !HttpRules.IsBodylessStatus(response.StatusCode)
-                ? ResponseOf(response.StatusCode, typeof(ProblemDetails), [], response.Description) : response;
+        private ApiResponseType AsWritten(ApiResponseType response, bool apiController, bool untyped = false)
+        {
+            if (!mvcWrites || !apiController || !mapClientErrors || response.StatusCode < 400 || (HasBody(response) && !untyped) || HttpRules.IsBodylessStatus(response.StatusCode))
+            {
+                return response;
+            }
+
+            var problem = ResponseOf(response.StatusCode, typeof(ProblemDetails), [], response.Description);
+            if (mvc.ClientErrorFactory is null || description.ActionDescriptor is not ControllerActionDescriptor action)
+            {
+                return problem;
+            }
+
+            // the last declaration is the nearest: the method's own comes after its controller's
+            var named = ResponseDeclarations(description).LastOrDefault(d => d.Status == response.StatusCode && !d.IsDefault && d.Type != typeof(void)).Type
+                ?? (action.EndpointMetadata.OfType<ProducesErrorResponseTypeAttribute>().LastOrDefault()
+                    ?? System.Reflection.CustomAttributeExtensions.GetCustomAttribute<ProducesErrorResponseTypeAttribute>(action.ControllerTypeInfo.Assembly))?.Type;
+            if (named is null)
+            {
+                mvc.NoteClientErrors(opId);
+                return problem;
+            }
+
+            var written = ResponseInference.Formatted(response.StatusCode, named, action, services);
+            written.Description = response.Description;
+            return written;
+        }
 
         /// <summary>The 200 of the value a handler returns, in the media types ApiExplorer gives it.</summary>
         private ApiResponseType ReturnedResponse(Type value) => description.ActionDescriptor is ControllerActionDescriptor action
@@ -1083,7 +1215,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                 }
                 if (_requestBody is not NoRequestBody)
                 {
-                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath + "/requestBody", "form fields cannot share a request with a JSON or raw body", [opId]);
+                    bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", opPath + "/requestBody", "form fields cannot share a request with a JSON or raw body", [opId],
+                        "take the values of the body as fields of the form ([FromForm]), or the form in an operation of its own");
                 }
                 // Routing answers another media type than the endpoint's with 415 (AcceptsMatcherPolicy, aspnetcore v11.0.0): those of [Consumes]
                 // or Accepts<T>, and both forms of a minimal API that declares none. A controller without [Consumes] reads both.
@@ -1194,19 +1327,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     }
                     foreach (var format in parsedFormats.DistinctBy(m => m.Essence))
                     {
-                        // Media tokens contain punctuation outside the identifier alphabet; replacing it loses distinctions
-                        // such as application/a+b versus application/a.b. Hash the complete selector into a bounded stable id.
-                        var binaryId = "binary." + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(caseId + "\n" + format.Essence)));
-                        _responses.Add(new Response
-                        {
-                            Id = binaryId,
-                            Status = status,
-                            Body = new BinaryResponseBody { MediaType = format.Essence },
-                            ResultAdapterId = builder.StandardResultAdapter(ResultAdapterKind.Binary),
-                            Hydration = Hydration.ServerOnly,
-                            ExposedHeaders = status == 206 ? ["content-disposition", "content-range"] : ["content-disposition"]
-                        });
-                        _documentedResponses.Add((_responses.Count - 1, r.Description, false));
+                        AddBytes(caseId, status, format.Essence, status == 206 ? ["content-disposition", "content-range"] : ["content-disposition"], r.Description);
                     }
                     continue;
                 }
@@ -1267,11 +1388,24 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
                 // MVC writes every ProblemDetails value as application/problem+json, whatever the Accept header or the declared formats say
                 // (ObjectResultExecutor.InferContentTypes puts application/problem+json and application/problem+xml first, aspnetcore v11.0.0)
-                var mvcProblem = mvcWrites && jsonDeclaration?.StatusCode != status && typeof(ProblemDetails).IsAssignableFrom(bodyType);
+                var formatted = mvcWrites && jsonDeclaration?.StatusCode != status;
+                var mvcProblem = formatted && typeof(ProblemDetails).IsAssignableFrom(bodyType);
                 // a null return value: minimal APIs write the JSON null (RequestDelegateFactory → WriteAsJsonAsync), MVC writes 204 while
-                // HttpNoContentOutputFormatter (TreatNullValueAsNoContent) comes before the JSON formatter, else the JSON null (aspnetcore v11.0.0)
+                // HttpNoContentOutputFormatter (TreatNullValueAsNoContent) comes before the formatter of the body, else the JSON null (aspnetcore v11.0.0)
                 var returnsValue = status == 200 && returnedValue is not null && (Nullable.GetUnderlyingType(returnedValue) ?? returnedValue) == (Nullable.GetUnderlyingType(bodyType!) ?? bodyType);
-                var nullIsNoContent = mvcWrites && jsonDeclaration?.StatusCode != status && nullAsNoContent && !responseTypes.Any(x => x.StatusCode == 204) && (returnsValue ? returnedValueMayBeNull : status == 200 && !bodyType!.IsValueType);
+                // A minimal API writes a ProblemDetails value as application/problem+json when a Results or TypedResults helper writes it,
+                // whatever the endpoint declares (HttpResultsHelper.WriteResultAsJsonAsync, aspnetcore v11.0.0: Produces<ProblemDetails>(404)
+                // declares application/json), and as application/json when the handler returns the value itself, which
+                // RequestDelegateFactory writes like any other value although its metadata names application/problem+json
+                // (ProducesResponseTypeMetadata.CreateUnvalidated). Both observed on ASP.NET Core 11. For every other body only the declared
+                // formats are trusted.
+                var minimalProblem = !mvcWrites && typeof(ProblemDetails).IsAssignableFrom(bodyType);
+                var media = mvcProblem || (minimalProblem && !returnsValue) ? "application/problem+json"
+                    : minimalProblem ? "application/json"
+                    : jsonFormats.FirstOrDefault()?.Essence ?? "application/json";
+                var otherFormat = mvcProblem || jsonFormats.Count > 0 ? null : parsedFormats.FirstOrDefault()?.Essence;
+                var (writer, written) = formatted ? mvc.Writer(otherFormat ?? media, bodyType!) : (null, media);
+                var nullIsNoContent = formatted && mvc.NullIsNoContent(writer) && !responseTypes.Any(x => x.StatusCode == 204) && (returnsValue ? returnedValueMayBeNull : status == 200 && !bodyType!.IsValueType);
                 // An MVC output formatter writes the body in a declared media type that is not JSON (XmlSerializerOutputFormatter, a custom
                 // formatter), and a minimal API string goes out as the declared media type it was given (TypedResults.Content): the client
                 // receives the bytes, whose shape the contract does not describe. A minimal API writes any other body as JSON, whatever the
@@ -1316,18 +1450,9 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                         _documentedResponses.Add((_responses.Count - 1, r.Description, returnsValue));
                     }
 
-                    if (xmlCases.Count > 0 && nullIsNoContent)
+                    if (nullIsNoContent)
                     {
-                        _responses.Add(new Response
-                        {
-                            Id = opId + ".no-content",
-                            Status = 204,
-                            Body = new NoResponseBody(),
-                            ResultAdapterId = builder.StandardResultAdapter(ResultAdapterKind.Xml),
-                            // no body: hydrated in the browser like the 204 of a JSON operation
-                            Hydration = Hydration.BrowserSafe,
-                            ExposedHeaders = [],
-                        });
+                        AddNoContent(builder.StandardResultAdapter(xmlCases.Count > 0 ? ResultAdapterKind.Xml : ResultAdapterKind.Bodyless));
                     }
 
                     if (opaqueFormats.Count == 0)
@@ -1339,17 +1464,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                         xmlReason is null ? "declare a JSON media type (Produces<T>() defaults to application/json) to have the client decode the value" : "declare a JSON media type, or keep the type to what XmlSerializer writes without xsi:type, choices or xs:any, to have the client decode the value");
                     foreach (var format in opaqueFormats)
                     {
-                        var opaqueId = "binary." + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(caseId + "\n" + format.Essence)));
-                        _responses.Add(new Response
-                        {
-                            Id = opaqueId,
-                            Status = status,
-                            Body = new BinaryResponseBody { MediaType = format.Essence },
-                            ResultAdapterId = builder.StandardResultAdapter(ResultAdapterKind.Binary),
-                            Hydration = Hydration.ServerOnly,
-                            ExposedHeaders = [],
-                        });
-                        _documentedResponses.Add((_responses.Count - 1, r.Description, false));
+                        AddBytes(caseId, status, format.Essence, [], r.Description);
                     }
                     continue;
                 }
@@ -1363,11 +1478,29 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
                     continue;
                 }
 
+                if (writer is not null && (writer is not Microsoft.AspNetCore.Mvc.Formatters.SystemTextJsonOutputFormatter || !HttpRules.JsonMediaEssences.Contains(written)))
+                {
+                    mvc.NoteWriter(writer, written, opId);
+                    AddBytes(caseId, status, written, [], r.Description);
+                    if (status == 400 && mvcProblem)
+                    {
+                        ProblemMedia.Add(written);
+                    }
+
+                    if (nullIsNoContent)
+                    {
+                        AddNoContent(builder.StandardResultAdapter(ResultAdapterKind.Bodyless));
+                    }
+
+                    continue;
+                }
+
+                var (jsonProfile, jsonMapper) = writer is Microsoft.AspNetCore.Mvc.Formatters.SystemTextJsonOutputFormatter own ? formatterProfile(own.SerializerOptions) : (responseProfile(status), responseMapper(status));
                 // MVC writes a value passed to Ok(value), Created…(value), StatusCode(status, value) … with the value's own type, whatever the
                 // action declares (ObjectResult has no DeclaredType: ObjectResultExecutor, aspnetcore v11.0.0): a derived value of a polymorphic
                 // type goes out without the discriminator its union requires, where returning the value itself from ActionResult<T> keeps it.
                 // The source shows which statuses such helpers write.
-                if (mvcWrites && PolymorphicJson(responseProfile(status).Options, bodyType!)
+                if (mvcWrites && PolymorphicJson(jsonProfile.Options, bodyType!)
                     && (helperWrites ??= ResponseInference.HelperWrites(opId, handler) ?? []).FirstOrDefault(w => w.Status is null || w.Status == status) is { } write)
                 {
                     bag.Error(TisiliaCodes.PipelineOrResultClosure, "SV34", rPath, $"operation '{opId}': status {status} is written by {write.Helper}(value), which MVC writes with the value's own type, so a value of a type derived from {FriendlyName(bodyType!)} has no discriminator", [opId],
@@ -1377,54 +1510,64 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
 
                 var mapped = nullIsNoContent ? Nullable.GetUnderlyingType(bodyType!) ?? bodyType!
                     : returnsValue && returnedValueMayBeNull && bodyType!.IsValueType && Nullable.GetUnderlyingType(bodyType) is null ? typeof(Nullable<>).MakeGenericType(bodyType) : bodyType!;
-                var use = responseMapper(status).MapBody(mapped, () => AnnotatedType.Response(handler, bodyType!), WireDirection.ServerWrite, rPath, nullableRoot: returnsValue && returnedValueMayBeNull && !nullIsNoContent);
+                var use = jsonMapper.MapBody(mapped, () => AnnotatedType.Response(handler, bodyType!), WireDirection.ServerWrite, rPath, nullableRoot: returnsValue && returnedValueMayBeNull && !nullIsNoContent);
                 if (use is null)
                 {
                     continue;
                 }
 
-                // A minimal API writes a ProblemDetails value as application/problem+json when a Results or TypedResults helper writes it,
-                // whatever the endpoint declares (HttpResultsHelper.WriteResultAsJsonAsync, aspnetcore v11.0.0: Produces<ProblemDetails>(404)
-                // declares application/json), and as application/json when the handler returns the value itself, which
-                // RequestDelegateFactory writes like any other value although its metadata names application/problem+json
-                // (ProducesResponseTypeMetadata.CreateUnvalidated). Both observed on ASP.NET Core 11. For every other body only the declared
-                // formats are trusted.
-                var minimalProblem = !mvcWrites && typeof(ProblemDetails).IsAssignableFrom(bodyType);
-                var media = mvcProblem || (minimalProblem && !returnsValue) ? "application/problem+json"
-                    : minimalProblem ? "application/json"
-                    : jsonFormats.FirstOrDefault()?.Essence ?? "application/json";
                 var adapterKind = mvcWrites ? ResultAdapterKind.MvcObject : (inferred || description.ActionDescriptor.EndpointMetadata.OfType<IProducesResponseTypeMetadata>().Any() ? ResultAdapterKind.MinimalResult : ResultAdapterKind.MinimalJson);
                 _responses.Add(new Response
                 {
                     Id = caseId,
                     Status = status,
-                    Body = new JsonResponseBody { MediaType = media, ProfileId = responseProfile(status).Profile.Id, Use = use },
-                    ResultAdapterId = builder.StandardResultAdapter(adapterKind, [responseProfile(status).Profile.Id]),
+                    Body = new JsonResponseBody { MediaType = written, ProfileId = jsonProfile.Profile.Id, Use = use },
+                    ResultAdapterId = builder.StandardResultAdapter(adapterKind, [jsonProfile.Profile.Id]),
                     Hydration = status < 400 ? Hydration.BrowserSafe : Hydration.ServerOnly,
                     ExposedHeaders = [],
                 });
                 _documentedResponses.Add((_responses.Count - 1, r.Description, returnsValue));
-                if (status == 400 && (typeof(ProblemDetails).IsAssignableFrom(bodyType) || JsonMember(responseProfile(status).Options, bodyType!, "errors")))
+                if (status == 400 && (typeof(ProblemDetails).IsAssignableFrom(bodyType) || JsonMember(jsonProfile.Options, bodyType!, "errors")))
                 {
-                    ProblemMedia.Add(media);
+                    ProblemMedia.Add(written);
                 }
 
                 // MVC HttpNoContentOutputFormatter: a null result becomes 204 (observed) — a returned value only when its annotation
                 // lets it be null, an untyped one (IActionResult with [ProducesResponseType(typeof(T), 200)]) whenever it is a reference
                 if (nullIsNoContent)
                 {
-                    _responses.Add(new Response
-                    {
-                        Id = opId + ".no-content",
-                        Status = 204,
-                        Body = new NoResponseBody(),
-                        ResultAdapterId = builder.StandardResultAdapter(ResultAdapterKind.MvcObject, [responseProfile(status).Profile.Id]),
-                        Hydration = Hydration.BrowserSafe,
-                        ExposedHeaders = [],
-                    });
+                    AddNoContent(builder.StandardResultAdapter(ResultAdapterKind.MvcObject, [jsonProfile.Profile.Id]));
                 }
             }
         }
+
+        /// <summary>A body whose bytes the client receives: a file, or what the contract does not describe.</summary>
+        private void AddBytes(string caseId, int status, string media, IReadOnlyList<string> exposedHeaders, string? documentation)
+        {
+            _responses.Add(new Response
+            {
+                // Media tokens contain punctuation outside the identifier alphabet; replacing it loses distinctions
+                // such as application/a+b versus application/a.b. Hash the complete selector into a bounded stable id.
+                Id = "binary." + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(caseId + "\n" + media))),
+                Status = status,
+                Body = new BinaryResponseBody { MediaType = media },
+                ResultAdapterId = builder.StandardResultAdapter(ResultAdapterKind.Binary),
+                Hydration = Hydration.ServerOnly,
+                ExposedHeaders = exposedHeaders,
+            });
+            _documentedResponses.Add((_responses.Count - 1, documentation, false));
+        }
+
+        /// <summary>The 204 that HttpNoContentOutputFormatter answers a null value with; the browser hydrates it, whatever writes the value.</summary>
+        private void AddNoContent(string resultAdapterId) => _responses.Add(new Response
+        {
+            Id = opId + ".no-content",
+            Status = 204,
+            Body = new NoResponseBody(),
+            ResultAdapterId = resultAdapterId,
+            Hydration = Hydration.BrowserSafe,
+            ExposedHeaders = [],
+        });
 
         /// <summary>
         /// A case is named after its status code. Where a status code has more than one (Item or nothing, the application's own 400 beside
@@ -1800,28 +1943,6 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         }
     }
 
-    /// <summary>
-    /// Whether MVC writes a null object result as 204: the first output formatter that accepts a null value is HttpNoContentOutputFormatter
-    /// with TreatNullValueAsNoContent (its default, first in MvcCoreMvcOptionsSetup) rather than the JSON formatter (aspnetcore v11.0.0).
-    /// </summary>
-    private static bool NullResultIsNoContent(MvcOptions? mvc)
-    {
-        foreach (var formatter in mvc?.OutputFormatters ?? [])
-        {
-            if (formatter is Microsoft.AspNetCore.Mvc.Formatters.HttpNoContentOutputFormatter { TreatNullValueAsNoContent: true })
-            {
-                return true;
-            }
-
-            if (formatter is Microsoft.AspNetCore.Mvc.Formatters.SystemTextJsonOutputFormatter)
-            {
-                return false;
-            }
-        }
-
-        return false;
-    }
-
     /// <summary>The type of a body as the handler's parameter, or the controller's bound property, writes it; null for a body that only metadata names.</summary>
     private static AnnotatedType? ParameterAnnotations(Microsoft.AspNetCore.Mvc.Abstractions.ParameterDescriptor? descriptor) => descriptor switch
     {
@@ -1973,7 +2094,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         declared ?? (type.IsValueType && Nullable.GetUnderlyingType(type) is null ? System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type) : null);
 
     /// <summary>C#-like type names for diagnostics (<c>Results&lt;Ok&lt;Item&gt;, NotFound&gt;</c> instead of <c>Results`2</c>).</summary>
-    private static string FriendlyName(Type type)
+    internal static string FriendlyName(Type type)
     {
         if (!type.IsGenericType)
         {

@@ -219,6 +219,7 @@ public sealed class ContractBuilder
     public bool HasCodec(string id) => _codecs.ContainsKey(id);
     public Model? GetType(string id) => _types.GetValueOrDefault(id);
     public Codec? GetCodec(string id) => _codecs.GetValueOrDefault(id);
+    public Binder? GetBinder(string id) => _binders.GetValueOrDefault(id);
     public Equivalence? GetEquivalence(string id) => _equivalences.GetValueOrDefault(id);
     public IEnumerable<Profile> Profiles => _profiles.Values;
 

@@ -212,12 +212,15 @@ as part of development and CI. It generates clients for ASP.NET Core APIs and re
   --allow-execute-binders` calls the declared code with a request that records the query values, headers, cookies, body
   and form it reads, and reports reads outside the declaration; route values are not recorded. Export does not see what a
   middleware or an endpoint filter reads outside the endpoint's parameters: `WithTisiliaRequestReads` declares those
-  values, and `WithTisiliaRequestHeaders` the headers a caller passes through without a type.
+  values, and `WithTisiliaRequestHeaders` the headers a caller passes through without a type. A model binder or a value
+  provider that the application adds to MVC for every action is a warning (SV30).
 - **Enums.** An enum is a number in TypeScript, because `JsonStringEnumConverter` also reads integers and writes a value
   no member defines as an integer. Only an enum the server reads and writes by name alone (`allowIntegerValues: false`)
   can be held by its names (`TisiliaOptions.Enums`, or a [paired codec](docs/paired-codecs.md#an-enum-held-by-name) for a
   converter of your own); one whose converter reads integers and a `[Flags]` enum keep their
   integers, with a warning (SV49).
+- **Unions.** The derived types of a class are described by its `[JsonDerivedType]` declarations. A C# `union`, and the
+  unions and options of F#, which System.Text.Json writes in forms of its own, are refused (SV03).
 - **Null items.** System.Text.Json reads and writes a null item of a `List<string>` whatever the annotation says, so the
   items of collections and the values of dictionaries may be null in the client. `TisiliaOptions.Collections` takes them as
   the C# code annotates them: that is the application's word, and a null that arrives all the same is a `codec-failure`.
@@ -230,8 +233,9 @@ as part of development and CI. It generates clients for ASP.NET Core APIs and re
   XmlSerializer formatters read and write, described with XmlSerializer's own mapping. A type with a form the client
   does not write or read — such as `xsi:type` (derived types, `object` members), a choice of elements, `xs:any`, mixed
   content or `IXmlSerializable` ([the full list](docs/getting-started.md#xml-bodies)) — and a body that another
-  formatter (DataContractSerializer, a custom one) reads or writes travel as bytes the contract does not describe, with
-  a warning that names the reason. A minimal API reads and writes models as JSON only, so declaring another format for
+  formatter (DataContractSerializer, a custom one, the JSON ones of `AddNewtonsoftJson()`) reads or writes travel as bytes
+  the contract does not describe, with a warning that names the reason. Export does not see what a result filter, an
+  endpoint filter or a middleware makes of a response. A minimal API reads and writes models as JSON only, so declaring another format for
   one there is diagnosed. Uploads are bounded in memory, except that Node sends a `ReadableStream` body as it is read;
   browsers never get one, because they send a stream as text or as nothing, or refuse it.
 - **Server-sent events** are exported for minimal API endpoints and controller actions, with text or JSON data; `byte[]`

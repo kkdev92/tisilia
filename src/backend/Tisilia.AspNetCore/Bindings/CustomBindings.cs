@@ -81,4 +81,8 @@ public sealed class RequestReads
     }
 }
 
-internal sealed record RequestRead(ParameterLocation Location, string Name, Type Type, bool Optional);
+internal sealed record RequestRead(ParameterLocation Location, string Name, Type Type, bool Optional)
+{
+    /// <summary>Whether a request may leave the value out: as declared, or by a type that has null or no value for it.</summary>
+    public bool IsOptional => Optional || Nullable.GetUnderlyingType(Type) is not null || (Type != typeof(string) && typeof(System.Collections.IEnumerable).IsAssignableFrom(Type));
+}

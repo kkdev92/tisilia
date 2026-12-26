@@ -11,6 +11,8 @@
     <RootNamespace>Tisilia.Contract.Tests</RootNamespace>
     <!-- DocumentationTests read the ids the compiler writes into this file -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- a JavaScriptEncoder is written with pointers (SerializerSettingsTests) -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

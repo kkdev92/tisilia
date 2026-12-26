@@ -374,6 +374,7 @@ public sealed partial class TisiliaContractExporter
         }
 
         void Unsupported(string reason) => bag.Error(TisiliaCodes.ParameterRouteMismatch, "SV30", path,
-            $"operation '{operationId}': form parameter '{parameter.Name}': {reason}", [operationId]);
+            $"operation '{operationId}': form parameter '{parameter.Name}': {reason}", [operationId],
+            "take the form as builtin scalars, enums, Guids, dates, IFormFile, and models and lists of them, or take the value as JSON ([FromBody])");
     }
 }
