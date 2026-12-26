@@ -25,8 +25,9 @@ internal sealed partial class ContractComparison
     /// <summary>
     /// Two wires compared by what they are, not by their ids: the JSON a value is read or written as, at a place and, below a place
     /// no type owns, along a path from it. <paramref name="nullSaid"/>: the type said the value may now, or may no longer, be null.
+    /// <paramref name="of"/>: the two versions of the enum the forms are of, whose integers the rules about an enum compare.
     /// </summary>
-    private void Form(Walk walk, string oldId, string newId, string place, string path, bool nullSaid)
+    private void Form(Walk walk, string oldId, string newId, string place, string path, bool nullSaid, (EnumShape Old, EnumShape New)? of = null)
     {
         var at = path.Length == 0 ? place : At(place, path);
         // the forms below a place no type owns are counted: forms that share their parts in many ways are not followed without end
@@ -39,7 +40,7 @@ internal sealed partial class ContractComparison
         {
             if (old.Index.Wires.TryGetValue(oldId, out var a) && @new.Index.Wires.TryGetValue(newId, out var b))
             {
-                CompareForms(walk, (oldId, a.Shape), (newId, b.Shape), place, path, at, nullSaid);
+                CompareForms(walk, (oldId, a.Shape), (newId, b.Shape), place, path, at, nullSaid, of);
             }
         }
         finally
@@ -48,29 +49,27 @@ internal sealed partial class ContractComparison
         }
     }
 
-    private void CompareForms(Walk walk, (string Id, WireShape Shape) a, (string Id, WireShape Shape) b, string place, string path, string at, bool nullSaid)
+    private void CompareForms(Walk walk, (string Id, WireShape Shape) a, (string Id, WireShape Shape) b, string place, string path, string at, bool nullSaid, (EnumShape Old, EnumShape New)? of)
     {
         // one of several forms by the first JSON token: a form on its own is the one for its token
         if ((a.Shape is TokenUnionWire || b.Shape is TokenUnionWire) && Branches(a) is { } before && Branches(b) is { } after)
         {
-            var gone = before.Where(o => after.All(n => n.Token != o.Token) && !(nullSaid && o.Token == JsonToken.Null)).Select(o => Lower(o.Token)).ToList();
-            var came = after.Where(n => before.All(o => o.Token != n.Token) && !(nullSaid && n.Token == JsonToken.Null)).Select(n => Lower(n.Token)).ToList();
-            // a request loses a form the server read; a response gains a form the server writes: either is unknown to an old client
-            if (gone.Count > 0)
-            {
-                walk.Add(breaking: walk.Reads, At(at, $"no longer {walk.Verb} as {string.Join(", ", gone)}"));
-            }
-
-            if (came.Count > 0)
-            {
-                walk.Add(breaking: !walk.Reads, At(at, $"now also {walk.Verb} as {string.Join(", ", came)}"));
-            }
-
+            var gone = before.Where(o => after.All(n => n.Token != o.Token) && !(nullSaid && o.Token == JsonToken.Null)).ToList();
+            var came = after.Where(n => before.All(o => o.Token != n.Token) && !(nullSaid && n.Token == JsonToken.Null)).ToList();
+            // a request loses a form the server read; a response gains a form the server writes: either is unknown to the other side
+            Tokens(gone, "no longer", walk.Reads ? before : null);
+            Tokens(came, "now also", walk.Reads ? null : after);
             foreach (var branch in before)
             {
                 foreach (var match in after.Where(n => n.Token == branch.Token))
                 {
-                    Form(walk, branch.WireId, match.WireId, place, path, nullSaid: false);
+                    var findings = walk.Findings.Count;
+                    Form(walk, branch.WireId, match.WireId, place, path, nullSaid: false, of);
+                    if (gone.Count + came.Count > 0 && branch.Token == JsonToken.Number && of is not null)
+                    {
+                        // that the forms of the enum changed is said: the integer is compared by the rules about the enum
+                        walk.Findings.RemoveRange(findings, walk.Findings.Count - findings);
+                    }
                 }
             }
 
@@ -82,21 +81,39 @@ internal sealed partial class ContractComparison
             return;
         }
 
+        var changed = At(at, $"{walk.Verb} as {Describe(b.Shape)}, was {Describe(a.Shape)}");
         if (a.Shape.Kind != b.Shape.Kind)
         {
-            walk.Breaking(At(at, $"{walk.Verb} as {Describe(b.Shape)}, was {Describe(a.Shape)}"));
+            // whoever reads any JSON value reads the other form as well
+            walk.Add((walk.Reads ? b.Shape : a.Shape) is LosslessJsonWire ? Fit.Read : Fit.Refused, changed, "");
             return;
         }
 
         switch (a.Shape, b.Shape)
         {
+            case (StringWire sa, StringWire sb) when sa.GrammarId != sb.GrammarId:
+                Grammars(sa.GrammarId, sb.GrammarId);
+                break;
+            case (NumberWire na, NumberWire nb) when na.GrammarId != nb.GrammarId:
+                if (of is { } e && Integer(na, e.Old) is { } before1 && Integer(nb, e.New) is { } after1 && before1 == Name(e.Old.UnderlyingPrimitiveId) && after1 == Name(e.New.UnderlyingPrimitiveId))
+                {
+                    // the integers of the enum on both sides: another type of them is said with the enum
+                    if (before1 == after1)
+                    {
+                        walk.Compatible($"{changed}; both are the integers of the enum");
+                    }
+                }
+                else
+                {
+                    Grammars(na.GrammarId, nb.GrammarId);
+                }
+
+                break;
             case (LiteralWire, LiteralWire):
-            case (StringWire, StringWire):
-            case (NumberWire, NumberWire):
             case (LosslessJsonWire, LosslessJsonWire):
                 if (Describe(a.Shape) != Describe(b.Shape))
                 {
-                    walk.Breaking(At(at, $"{walk.Verb} as {Describe(b.Shape)}, was {Describe(a.Shape)}"));
+                    walk.Breaking(changed);
                 }
 
                 break;
@@ -113,7 +130,54 @@ internal sealed partial class ContractComparison
         }
 
         Leftovers(walk, a.Id, b.Id, at);
+
+        void Tokens(List<(JsonToken Token, string WireId)> forms, string what, List<(JsonToken Token, string WireId)>? written)
+        {
+            var index = walk.Reads ? old.Index : @new.Index;
+            var seldom = written is null ? [] : forms.Select(f => (f.Token, Why: Seldom(index, written, f, walk.Reads, of is not null))).Where(f => f.Why is not null).ToList();
+            var others = forms.Where(f => !seldom.Any(s => s.Token == f.Token)).ToList();
+            if (others.Count > 0)
+            {
+                walk.Add(breaking: written is not null, At(at, $"{what} {walk.Verb} as {string.Join(", ", others.Select(f => Lower(f.Token)))}"));
+            }
+
+            foreach (var (token, why) in seldom)
+            {
+                walk.Review(At(at, $"{what} {walk.Verb} as {Lower(token)}, {why}"));
+            }
+        }
+
+        void Grammars(string before, string after)
+        {
+            var (from, to) = walk.Reads ? (Name(before), Name(after)) : (Name(after), Name(before));
+            var (fit, how) = from is null || to is null ? (Fit.Refused, "") : ScalarFit.Of(from, to, walk.Reads);
+            if (fit == Fit.Refused && walk.Reads && from is not null && ScalarFit.Number(from) is not null)
+            {
+                walk.Review($"{changed}; {NumbersAreNumbers}");
+            }
+            else
+            {
+                walk.Add(fit, changed, how);
+            }
+        }
+
+        static string? Integer(NumberWire wire, EnumShape shape) => Name(wire.GrammarId) is { } name && name != "enum-number" ? name : Name(shape.UnderlyingPrimitiveId);
     }
+
+    private const string NumbersAreNumbers = "a client generated from the old contract writes a number as a number";
+
+    /// <summary>
+    /// Why one of the forms a value is written in is not one a reader has to count on: an enum written by name is a number only for
+    /// a value without a member, and a client writes a number as a number, also where the server reads one from a string. Null for
+    /// any other form.
+    /// </summary>
+    private static string? Seldom(ContractIndex index, List<(JsonToken Token, string WireId)> written, (JsonToken Token, string WireId) form, bool request, bool isEnum)
+        => index.Wires[form.WireId].Shape switch
+        {
+            NumberWire when isEnum && written.Any(f => f.Token == JsonToken.String) => "which stands for a value without a member",
+            StringWire s when request && Name(s.GrammarId) is { } name && ScalarFit.Number(name) is not null && written.Any(f => f.Token == JsonToken.Number) => "and " + NumbersAreNumbers,
+            _ => null,
+        };
 
     /// <summary>The forms a wire takes by first JSON token; null for one that has no single first token (any JSON value).</summary>
     private static List<(JsonToken Token, string WireId)>? Branches((string Id, WireShape Shape) wire)
@@ -196,7 +260,7 @@ internal sealed partial class ContractComparison
 
                 if (!walk.Reads)
                 {
-                    walk.Breaking(At(at, $"JSON property '{pa.Name}' removed"));
+                    walk.Add(breaking: pa.Presence == Presence.Required, At(at, $"{(pa.Presence == Presence.Required ? "" : "optional ")}JSON property '{pa.Name}' removed"));
                 }
                 else if (b.Additional is RejectAdditional)
                 {
@@ -262,7 +326,7 @@ internal sealed partial class ContractComparison
             {
                 if (!Is(said, tag, Said.Removed))
                 {
-                    walk.Breaking(At(at, $"JSON variant '{tag}' removed"));
+                    walk.Add(breaking: walk.Reads, At(at, $"JSON variant '{tag}' removed"));
                 }
 
                 continue;
@@ -284,19 +348,25 @@ internal sealed partial class ContractComparison
         {
             if (!Is(said, Tag(y.Tag), Said.Added))
             {
-                walk.Breaking(At(at, $"JSON variant '{Tag(y.Tag)}' added"));
+                walk.Add(breaking: !walk.Reads, At(at, $"JSON variant '{Tag(y.Tag)}' added"));
             }
         }
     }
 
     /// <summary>What two wires of one kind say apart from what the rules read: the policies of an object, the lengths of a string, a member the contract gained later.</summary>
-    private void Leftovers(Walk walk, string oldId, string newId, string at)
+    private void Leftovers(Walk walk, string oldId, string newId, string at, bool additionalSaid = false)
     {
         foreach (var change in WireLeftovers(oldId, newId))
         {
-            walk.Review(At(at, "JSON form " + change));
+            // that the type keeps the properties it does not declare, or no longer does, was said
+            if (!additionalSaid || !change.StartsWith(AdditionalProperties, StringComparison.Ordinal))
+            {
+                walk.Review(At(at, "JSON form " + change));
+            }
         }
     }
+
+    private const string AdditionalProperties = "additional properties ";
 
     private List<string> WireLeftovers(string oldId, string newId)
     {
@@ -317,7 +387,7 @@ internal sealed partial class ContractComparison
         else if (WireRead.TryGetValue(Text(sa["kind"]), out var read))
         {
             changes.AddRange(Remainder.Differences(Remainder.Without(sa, read), Remainder.Without(sb, read)));
-            changes.AddRange(Remainder.Differences(Remainder.Without(sa["additional"] as JsonObject ?? [], "wire"), Remainder.Without(sb["additional"] as JsonObject ?? [], "wire")).Select(c => "additional properties " + c));
+            changes.AddRange(Remainder.Differences(Remainder.Without(sa["additional"] as JsonObject ?? [], "wire"), Remainder.Without(sb["additional"] as JsonObject ?? [], "wire")).Select(c => AdditionalProperties + c));
             changes.AddRange(ItemDifferences(sa["properties"], sb["properties"], "name", "property", ["name", "wire", "presence"]));
             changes.AddRange(ItemDifferences(sa["branches"], sb["branches"], "token", "branch", ["token", "wire"]));
             changes.AddRange(ItemDifferences(sa["variants"], sb["variants"], "tag", "variant", ["tag", "wire"]));

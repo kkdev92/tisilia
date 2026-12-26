@@ -14,8 +14,31 @@ internal sealed partial class ContractComparison
         NowOptional,
     }
 
-    /// <summary>One walk from a value an operation carries, in one direction.</summary>
-    private sealed class Walk(WireDirection direction)
+    /// <summary>What carries the values of a walk: what a difference in a type means depends on how its values are written.</summary>
+    private enum Carrier
+    {
+        /// <summary>JSON. The walk has the wires of a place where the JSON follows the type; elsewhere a converter writes a form of its own.</summary>
+        Json,
+
+        /// <summary>An XML document, which is compared whole beside the types.</summary>
+        Xml,
+
+        /// <summary>The text of a URL, a header or a form field.</summary>
+        Text,
+    }
+
+    private const string OldClient = "a client of the old contract";
+    private const string NewCodeOnly = "only code generated from the new contract has it";
+
+    /// <summary>That the values the writing side of the walk may write are all read, and by whom.</summary>
+    private static string EveryValue(Walk walk) => walk.Reads ? "the server reads every value of the old one" : OldClient + " reads every value of the new one";
+
+    /// <summary>
+    /// One walk from a value an operation carries, in one direction. In a request a client generated from the old contract writes the
+    /// value and the new server reads it; in a response the new server writes it and that client reads it. A difference breaks when
+    /// the reading side refuses a value the writing side may write.
+    /// </summary>
+    private sealed class Walk(WireDirection direction, Carrier carrier)
     {
         /// <summary>The JSON forms compared at places no type owns. A contract an exporter writes stays far below it.</summary>
         private int _budget = 20_000;
@@ -26,6 +49,14 @@ internal sealed partial class ContractComparison
         public bool Reads => direction == WireDirection.ServerRead;
 
         public string Verb => Reads ? "read" : "written";
+
+        public Carrier Carrier => carrier;
+
+        /// <summary>The server refuses an enum value without a member (MVC, for a value that is not JSON).</summary>
+        public bool DefinedOnly { get; init; }
+
+        /// <summary>What is said of the value being left out covers what null means: a client leaves a value of a URL or a header out for null.</summary>
+        public bool PresenceSaid { get; init; }
 
         public List<Finding> Findings { get; } = [];
 
@@ -47,6 +78,23 @@ internal sealed partial class ContractComparison
 
         public void Add(bool breaking, string cause) => Findings.Add(new Finding(breaking ? DiffSeverity.Breaking : DiffSeverity.Compatible, cause));
 
+        /// <summary>A difference that counts as the reading side takes the values: <paramref name="how"/> says what it makes of the altered ones.</summary>
+        public void Add(Fit fit, string cause, string how)
+        {
+            switch (fit)
+            {
+                case Fit.Read:
+                    Compatible($"{cause}; {EveryValue(this)}");
+                    break;
+                case Fit.Altered:
+                    Review($"{cause}; {EveryValue(this)}, {how}");
+                    break;
+                default:
+                    Breaking(cause);
+                    break;
+            }
+        }
+
         /// <summary>False once the walk has compared as many forms as it will: what is left is for a reader, and is said so.</summary>
         public bool Spend(string place)
         {
@@ -62,8 +110,8 @@ internal sealed partial class ContractComparison
     }
 
     // What two records say apart from what the walk follows depends on the two records alone: kept for the next place that uses them.
-    private readonly Dictionary<(string Old, string New, bool Reads, bool Key), List<Finding>> _codecChanges = [];
-    private readonly Dictionary<(string Old, string New), List<string>> _modelChanges = [];
+    private readonly Dictionary<(string Old, string New, bool Reads, bool Key, bool NullSaid), List<Finding>> _codecChanges = [];
+    private readonly Dictionary<(string Old, string New), List<Finding>> _modelChanges = [];
     private readonly Dictionary<(string Old, string New), List<string>> _wireLeftovers = [];
 
     private static string At(string site, string what) => site.Length == 0 ? what : site + ": " + what;
@@ -78,9 +126,29 @@ internal sealed partial class ContractComparison
     /// </summary>
     private List<Finding> CompareUse(TypeUse a, TypeUse b, WireDirection direction, string site)
     {
-        var walk = new Walk(direction);
+        var walk = new Walk(direction, Carrier.Json);
         Value(walk, a, b, site, key: false, CodecWires(a, b, direction));
         return Distinct(walk.Findings);
+    }
+
+    /// <summary>
+    /// The same for a value a request carries as text, in its URL, a header or a form field. A builtin type is written there in its
+    /// invariant text and an enum by the names of its members in C#, whatever their JSON is. A value of a module's type is written
+    /// as the text its JSON holds, so it is compared as JSON is.
+    /// </summary>
+    private List<Finding> CompareText(TypeUse a, TypeUse b, string site, bool definedOnly = false, bool presenceSaid = false)
+    {
+        if (!Builtin(old, a) || !Builtin(@new, b))
+        {
+            return CompareUse(a, b, WireDirection.ServerRead, site);
+        }
+
+        var walk = new Walk(WireDirection.ServerRead, Carrier.Text) { DefinedOnly = definedOnly, PresenceSaid = presenceSaid };
+        Value(walk, a, b, site, key: false, CodecWires(a, b, WireDirection.ServerRead));
+        return Distinct(walk.Findings);
+
+        static bool Builtin(ContractSide side, TypeUse use)
+            => side.Index.Types[use.TypeId].Shape is PrimitiveShape or EnumShape && side.Index.Codecs[use.CodecId].Origin == CodecOrigin.Builtin;
     }
 
     /// <summary>
@@ -89,7 +157,7 @@ internal sealed partial class ContractComparison
     /// </summary>
     private List<Finding> CompareXmlUse(TypeUse a, TypeUse b, WireDirection direction, string site)
     {
-        var walk = new Walk(direction);
+        var walk = new Walk(direction, Carrier.Xml);
         // the document is compared first, as it is written: the forms of the members inside it are then not compared again
         var written = CodecWires(a, b, direction) is { } w ? WrittenDifference(walk, w.Old, w.New) : null;
         Value(walk, a, b, site, key: false, wires: null, formCompared: true);
@@ -142,19 +210,30 @@ internal sealed partial class ContractComparison
         var nullSaid = a.SemanticNullable != b.SemanticNullable;
         if (nullSaid)
         {
-            walk.Breaking(At(site, b.SemanticNullable ? "may now be null" : "may no longer be null"));
+            var cause = At(site, b.SemanticNullable ? "may now be null" : "may no longer be null");
+            if (walk.Carrier != Carrier.Text)
+            {
+                // a request that may now be null is read as before; a response that may now be null is not
+                walk.Add(breaking: walk.Reads != b.SemanticNullable, cause);
+            }
+            else if (!walk.PresenceSaid)
+            {
+                walk.Compatible($"{cause}; {OldClient} leaves the value out for null");
+            }
         }
 
-        // another type altogether: there is nothing of the old one to compare it with
+        // another type altogether: there is nothing of the old one left to compare it with, and what counts is the values it has
         if (ta.Shape.Kind != tb.Shape.Kind)
         {
-            walk.Breaking(At(site, $"type changed ({ta.Shape.Kind} {a.TypeId} → {tb.Shape.Kind} {b.TypeId})"));
+            var (fit, how) = TypeFit(walk, (a, ta), (b, tb), key, wires, nullSaid);
+            walk.Add(fit, At(site, $"type changed ({ta.Shape.Kind} {a.TypeId} → {tb.Shape.Kind} {b.TypeId})"), how);
             return;
         }
 
         if (ta.Shape is PrimitiveShape pa && tb.Shape is PrimitiveShape pb && pa.PrimitiveId != pb.PrimitiveId)
         {
-            walk.Breaking(At(site, $"type changed ({pa.PrimitiveId} → {pb.PrimitiveId})"));
+            var (fit, how) = TypeFit(walk, (a, ta), (b, tb), key, wires, nullSaid);
+            walk.Add(fit, At(site, $"type changed ({pa.PrimitiveId} → {pb.PrimitiveId})"), how);
             return;
         }
 
@@ -176,7 +255,7 @@ internal sealed partial class ContractComparison
             return;
         }
 
-        foreach (var change in converted ? [] : CodecChanges(ca, cb, walk.Reads, key))
+        foreach (var change in converted ? [] : CodecChanges(ca, cb, walk.Reads, key, nullSaid))
         {
             walk.Findings.Add(change with { Cause = At(label, change.Cause) });
         }
@@ -190,7 +269,7 @@ internal sealed partial class ContractComparison
 
         foreach (var change in ModelChanges(ta, tb))
         {
-            walk.Review($"{type}: {change}");
+            walk.Findings.Add(change with { Cause = $"{type}: {change.Cause}" });
         }
 
         switch (ta.Shape, tb.Shape)
@@ -199,12 +278,8 @@ internal sealed partial class ContractComparison
                 Json(walk, wires, site, nullSaid);
                 break;
             case (EnumShape ea, EnumShape eb):
-                // an enum whose values differ in a breaking way is written differently for that reason
-                if (!CompareEnums(walk, type, ea, eb))
-                {
-                    Json(walk, wires, site, nullSaid);
-                }
-
+                CompareEnums(walk, type, ea, eb, EnumTextOf(walk, key, wires), walk.DefinedOnly);
+                Json(walk, wires, site, nullSaid, (ea, eb));
                 break;
             case (BrandShape ba, BrandShape bb):
             {
@@ -240,11 +315,127 @@ internal sealed partial class ContractComparison
         }
     }
 
-    private void Json(Walk walk, (string Old, string New)? wires, string place, bool nullSaid)
+    /// <summary>
+    /// What the reading side makes of the values of another type. Where the form a value is written in is not known (a converter of
+    /// the application or of a module, or a form such a converter writes around it), it is taken for one the other side refuses.
+    /// </summary>
+    private (Fit Fit, string How) TypeFit(Walk walk, (TypeUse Use, Model Type) a, (TypeUse Use, Model Type) b, bool key, (string Old, string New)? wires, bool nullSaid)
     {
-        if (wires is { } w)
+        if (old.Index.Codecs[a.Use.CodecId].Origin != CodecOrigin.Builtin || @new.Index.Codecs[b.Use.CodecId].Origin != CodecOrigin.Builtin)
         {
-            Form(walk, w.Old, w.New, place, "", nullSaid);
+            return (Fit.Refused, "");
+        }
+
+        var (written, read) = walk.Reads ? (a.Type.Shape, b.Type.Shape) : (b.Type.Shape, a.Type.Shape);
+        if (key || walk.Carrier != Carrier.Json)
+        {
+            return TextFit(written, read, walk.Reads, walk.DefinedOnly);
+        }
+
+        if (wires is not { } w)
+        {
+            return (Fit.Refused, "");
+        }
+
+        var (before, after) = (Forms(old, w.Old, a.Type.Shape), Forms(@new, w.New, b.Type.Shape));
+        var (from, to) = walk.Reads ? (before, after) : (after, before);
+        return FormsFit([.. from.Where(f => !(nullSaid && f.Token == JsonToken.Null))], to, written, read, walk.Reads);
+    }
+
+    /// <summary>Two types whose values are both texts: in a URL, a header or a form field, as the key of a dictionary, and in XML.</summary>
+    private static (Fit Fit, string How) TextFit(DomainShape written, DomainShape read, bool server, bool definedOnly)
+        => (written, read) switch
+        {
+            (PrimitiveShape w, PrimitiveShape r) when Name(w.PrimitiveId) is { } from && Name(r.PrimitiveId) is { } to => ScalarFit.Of(from, to, server),
+            (EnumShape, PrimitiveShape r) when Name(r.PrimitiveId) == "string" => (Fit.Read, ""),
+            // an enum is written by the names of its members, and read from its integers as well
+            (PrimitiveShape w, EnumShape { AllowUndefinedInteger: true } r) when !definedOnly && Name(w.PrimitiveId) is { } from && Name(r.UnderlyingPrimitiveId) is { } to => ScalarFit.Of(from, to, server),
+            _ => (Fit.Refused, ""),
+        };
+
+    /// <summary>
+    /// The forms a value is written or read in: the first JSON token of each, null for any JSON value, and the builtin name of the
+    /// grammar of a single value, which is empty for an object, an array and a grammar of a module. The integer of an enum is that of its type.
+    /// </summary>
+    private static List<(JsonToken? Token, string Grammar)> Forms(ContractSide side, string wireId, DomainShape type)
+    {
+        var shape = side.Index.Wires[wireId].Shape;
+        return shape is TokenUnionWire union ? [.. union.Branches.Select(b => One(side.Index.Wires[b.Wire.WireId].Shape))] : [One(shape)];
+
+        (JsonToken? Token, string Grammar) One(WireShape form) => (RootToken(form), form switch
+        {
+            StringWire s => Name(s.GrammarId) ?? "",
+            NumberWire n => Name(n.GrammarId) is { } name && name != "enum-number" ? name : type is EnumShape of ? Name(of.UnderlyingPrimitiveId) ?? "" : "",
+            _ => "",
+        });
+    }
+
+    private static (Fit Fit, string How) FormsFit(List<(JsonToken? Token, string Grammar)> written, List<(JsonToken? Token, string Grammar)> read, DomainShape writer, DomainShape reader, bool server)
+    {
+        var result = (Fit: Fit.Read, How: "");
+        foreach (var form in written)
+        {
+            var (fit, how) = One(form);
+            if (fit == Fit.Refused && form.Token == JsonToken.Number && writer is EnumShape && written.Any(f => f.Token == JsonToken.String))
+            {
+                (fit, how) = (Fit.Altered, "except one without a member, which is written as a number");
+            }
+            else if (fit == Fit.Refused && server && form.Token == JsonToken.String && ScalarFit.Number(form.Grammar) is not null && written.Any(f => f.Token == JsonToken.Number))
+            {
+                (fit, how) = (Fit.Altered, "but no longer from a string, which a client generated from the old contract does not write");
+            }
+
+            if (fit > result.Fit)
+            {
+                result = (fit, how);
+            }
+        }
+
+        return result;
+
+        (Fit Fit, string How) One((JsonToken? Token, string Grammar) form)
+        {
+            foreach (var (token, grammar) in read)
+            {
+                if (token is null)
+                {
+                    return (Fit.Read, "");
+                }
+
+                if (token != form.Token)
+                {
+                    continue;
+                }
+
+                // null is null; two objects or two arrays of different kinds of types are not the same one
+                return token == JsonToken.Null ? (Fit.Read, "")
+                    : form.Grammar.Length == 0 || grammar.Length == 0 || (reader is EnumShape { AllowUndefinedInteger: false } && token == JsonToken.Number) ? (Fit.Refused, "")
+                    : ScalarFit.Of(form.Grammar, grammar, server);
+            }
+
+            return (Fit.Refused, "");
+        }
+    }
+
+    private void Json(Walk walk, (string Old, string New)? wires, string place, bool nullSaid, (EnumShape Old, EnumShape New)? of = null)
+    {
+        if (wires is not { } w)
+        {
+            return;
+        }
+
+        if (walk.Carrier != Carrier.Text)
+        {
+            Form(walk, w.Old, w.New, place, "", nullSaid, of);
+            return;
+        }
+
+        // the JSON of its type, which is not how the value is written here
+        var json = new Walk(walk.Direction, Carrier.Json);
+        Form(json, w.Old, w.New, place, "", nullSaid, of);
+        if (json.Findings.Count > 0)
+        {
+            walk.Compatible(At(place, "the JSON of its type changed, which is not how it is written here"));
         }
     }
 
@@ -279,9 +470,9 @@ internal sealed partial class ContractComparison
     }
 
     /// <summary>The members of a codec that say how it converts in this direction, other than its wire: compared as written.</summary>
-    private List<Finding> CodecChanges(Codec ca, Codec cb, bool reads, bool key)
+    private List<Finding> CodecChanges(Codec ca, Codec cb, bool reads, bool key, bool nullSaid)
     {
-        if (_codecChanges.TryGetValue((ca.Id, cb.Id, reads, key), out var known))
+        if (_codecChanges.TryGetValue((ca.Id, cb.Id, reads, key, nullSaid), out var known))
         {
             return known;
         }
@@ -289,19 +480,34 @@ internal sealed partial class ContractComparison
         var changes = new List<Finding>();
         var a = CodecView(old.Record("codecs", ca.Id), reads, key);
         var b = CodecView(@new.Record("codecs", cb.Id), reads, key);
+        var name = (reads ? "request" : "response") + (key ? "Key" : "");
+        var capabilityA = a["capabilities"]?[name] as JsonObject ?? [];
+        var capabilityB = b["capabilities"]?[name] as JsonObject ?? [];
         if (key)
         {
-            // the text a key is written as: another grammar is another key
-            var name = reads ? "requestKey" : "responseKey";
-            var ga = a["capabilities"]?[name]?["grammarId"];
-            var gb = b["capabilities"]?[name]?["grammarId"];
+            // the text a key is written as: another grammar is another key, unless it reads every text of the other
+            var ga = capabilityA["grammarId"];
+            var gb = capabilityB["grammarId"];
             if (!Remainder.Same(ga, gb))
             {
-                changes.Add(new Finding(DiffSeverity.Breaking, $"{(reads ? "read" : "written")} as {Text(gb)}, was {Text(ga)}"));
+                var (written, read) = reads ? (ga, gb) : (gb, ga);
+                var fits = Name(Text(written)) is { } from && Name(Text(read)) is { } to && ScalarFit.Of(from, to, server: reads).Fit == Fit.Read;
+                changes.Add(new Finding(fits ? DiffSeverity.Compatible : DiffSeverity.Breaking, $"{(reads ? "read" : "written")} as {Text(gb)}, was {Text(ga)}"));
             }
 
-            (a["capabilities"]?[name] as JsonObject)?.Remove("grammarId");
-            (b["capabilities"]?[name] as JsonObject)?.Remove("grammarId");
+            capabilityA.Remove("grammarId");
+            capabilityB.Remove("grammarId");
+        }
+
+        // what is equal of two values is named by an id that carries the type's: what the two records say of it is compared
+        changes.AddRange(EquivalenceChanges(capabilityA["equivalenceId"], capabilityB["equivalenceId"]).Select(c => new Finding(DiffSeverity.Review, "equivalence " + c)));
+        capabilityA.Remove("equivalenceId");
+        capabilityB.Remove("equivalenceId");
+        if (nullSaid)
+        {
+            // a codec that lets null through goes with a value that may be null
+            capabilityA.Remove("nullBehavior");
+            capabilityB.Remove("nullBehavior");
         }
 
         changes.AddRange(Remainder.Differences(a, b).Select(c => new Finding(DiffSeverity.Review, "codec " + c)));
@@ -313,9 +519,13 @@ internal sealed partial class ContractComparison
             changes.Add(new Finding(DiffSeverity.Review, $"codec dependencies other than its members' codecs: [{string.Join(", ", builtOnA)}] → [{string.Join(", ", builtOnB)}]"));
         }
 
-        _codecChanges[(ca.Id, cb.Id, reads, key)] = changes;
+        _codecChanges[(ca.Id, cb.Id, reads, key, nullSaid)] = changes;
         return changes;
     }
+
+    /// <summary>What two equivalences say differently, apart from their ids and the type each is for.</summary>
+    private IEnumerable<string> EquivalenceChanges(JsonNode? a, JsonNode? b)
+        => Remainder.Same(a, b) ? [] : Remainder.Differences(Remainder.Without(old.Record("equivalences", Text(a)), "id", "domainTypeId"), Remainder.Without(@new.Record("equivalences", Text(b)), "id", "domainTypeId"));
 
     /// <summary>The dependencies a codec declares beyond the codecs of the members of its type.</summary>
     private static List<string> BuiltOn(ContractSide side, Codec codec)
@@ -334,8 +544,9 @@ internal sealed partial class ContractComparison
 
     private static JsonObject CodecView(JsonObject record, bool reads, bool key)
     {
-        // its id and type are the ones walked; origin and binding have a rule, and so have the dependencies
-        var view = Remainder.Without(record, "id", "typeId", "origin", "bindingId", "dependencies");
+        // its id and type are the ones walked; origin and binding have a rule, and so have the dependencies. The profiles are
+        // those of every use of the codec in the contract, and say nothing about this one
+        var view = Remainder.Without(record, "id", "typeId", "origin", "bindingId", "dependencies", "profileIds");
         if (view["capabilities"] is JsonObject capabilities)
         {
             // the capabilities of the other direction and of the other position say nothing about this use
@@ -416,7 +627,7 @@ internal sealed partial class ContractComparison
         {
             if (b.Variants.FirstOrDefault(x => x.Tag == v.Tag) is not { } next)
             {
-                walk.Breaking($"{type}: variant '{v.Tag}' removed");
+                walk.Add(breaking: walk.Reads, $"{type}: variant '{v.Tag}' removed");
                 said[v.Tag] = Said.Removed;
                 continue;
             }
@@ -436,7 +647,7 @@ internal sealed partial class ContractComparison
 
         foreach (var v in b.Variants.Where(v => !a.Variants.Any(x => x.Tag == v.Tag)))
         {
-            walk.Breaking($"{type}: variant '{v.Tag}' added");
+            walk.Add(breaking: !walk.Reads, $"{type}: variant '{v.Tag}' added");
             said[v.Tag] = Said.Added;
         }
 
@@ -449,66 +660,6 @@ internal sealed partial class ContractComparison
         {
             Json(walk, wires, type, nullSaid);
         }
-    }
-
-    /// <summary>True when a difference breaks: the enum's JSON form then differs for that reason, and is not compared again.</summary>
-    private static bool CompareEnums(Walk walk, string type, EnumShape a, EnumShape b)
-    {
-        var before = walk.Findings.Count;
-        if (a.UnderlyingPrimitiveId != b.UnderlyingPrimitiveId)
-        {
-            walk.Breaking($"{type}: underlying type {a.UnderlyingPrimitiveId} → {b.UnderlyingPrimitiveId}");
-        }
-
-        if (a.Flags != b.Flags)
-        {
-            walk.Breaking($"{type}: {(b.Flags ? "now" : "no longer")} a flags enum");
-        }
-
-        if (a.AllowUndefinedInteger != b.AllowUndefinedInteger)
-        {
-            walk.Breaking($"{type}: integers without a member are {(b.AllowUndefinedInteger ? "now" : "no longer")} values");
-        }
-
-        // the domain is the integers or the names: a client holding one never holds the other
-        if ((a.NameDomain == true) != (b.NameDomain == true))
-        {
-            walk.Breaking($"{type}: its values are now {(b.NameDomain == true ? "the names" : "the integers")}");
-        }
-
-        foreach (var m in a.Members)
-        {
-            var n = b.Members.FirstOrDefault(x => x.Name == m.Name);
-            if (n is null)
-            {
-                walk.Breaking($"{type}: member '{m.Name}' removed");
-            }
-            else if (n.Value != m.Value)
-            {
-                walk.Breaking($"{type}: member '{m.Name}' value {m.Value} → {n.Value}");
-            }
-            else if (n.SerializedName != m.SerializedName)
-            {
-                walk.Breaking($"{type}: member '{m.Name}' is written as '{n.SerializedName ?? n.Name}', was '{m.SerializedName ?? m.Name}'");
-            }
-        }
-
-        var breaks = walk.Findings.Count > before;
-        foreach (var n in b.Members.Where(n => !a.Members.Any(m => m.Name == n.Name)))
-        {
-            // a client that takes any integer of the underlying type already holds the new member's value
-            if (a.AllowUndefinedInteger)
-            {
-                walk.Compatible($"{type}: member '{n.Name}' added");
-            }
-            else
-            {
-                walk.Breaking($"{type}: member '{n.Name}' added");
-                breaks = true;
-            }
-        }
-
-        return breaks;
     }
 
     private void CompareObjects(Walk walk, string type, ObjectShape a, ObjectShape b, (string Old, string New)? wires, bool nullSaid)
@@ -527,7 +678,14 @@ internal sealed partial class ContractComparison
                 said[pa.Name] = Said.Removed;
                 if (!walk.Reads)
                 {
-                    walk.Breaking($"{type}: property '{pa.Name}' removed");
+                    if (pa.Presence == Presence.Optional)
+                    {
+                        walk.Compatible($"{type}: optional property '{pa.Name}' removed; {OldClient} reads a value without it");
+                    }
+                    else
+                    {
+                        walk.Breaking($"{type}: property '{pa.Name}' removed");
+                    }
                 }
                 else if (!known)
                 {
@@ -536,6 +694,10 @@ internal sealed partial class ContractComparison
                 else if (wb!.Additional is RejectAdditional)
                 {
                     walk.Breaking($"{type}: property '{pa.Name}' removed, and the server refuses a property it does not read");
+                }
+                else if (wb.Additional is CaptureAdditional)
+                {
+                    walk.Review($"{type}: property '{pa.Name}' removed; the server keeps it among the additional properties when a client still sends it");
                 }
                 else
                 {
@@ -570,7 +732,11 @@ internal sealed partial class ContractComparison
         {
             said[pb.Name] = Said.Added;
             var required = pb.Presence == Presence.Required;
-            if (walk.Reads)
+            if (walk.Reads && !required && a.Extension is CaptureExtension)
+            {
+                walk.Review($"{type}: optional property '{pb.Name}' added; {OldClient} may already send one as an additional property, with a value the server now refuses");
+            }
+            else if (walk.Reads)
             {
                 walk.Add(breaking: required, $"{type}: {(required ? "required" : "optional")} property '{pb.Name}' added");
             }
@@ -595,18 +761,51 @@ internal sealed partial class ContractComparison
         }
         else if (ea is not null || eb is not null)
         {
-            walk.Breaking($"{type}: additional properties are {(eb is null ? "no longer" : "now")} kept");
+            ExtensionChanged(walk, type, now: eb is not null, known ? walk.Reads ? wb!.Additional : wa!.Additional : null);
         }
 
         if (known)
         {
             ObjectForm(walk, type, "", wa!, wb!, said, followed, additionalFollowed);
-            Leftovers(walk, wires!.Value.Old, wires.Value.New, type);
+            Leftovers(walk, wires!.Value.Old, wires.Value.New, type, additionalSaid: (ea is null) != (eb is null));
         }
         else
         {
             // a converter that writes the type as something else than an object of its properties
             Json(walk, wires, type, nullSaid);
+        }
+    }
+
+    /// <summary>
+    /// A type that keeps the properties it does not declare, or no longer does. <paramref name="reader"/> is what the reading side
+    /// does with a property it does not know; null where the JSON is a converter's own.
+    /// </summary>
+    private static void ExtensionChanged(Walk walk, string type, bool now, AdditionalPolicy? reader)
+    {
+        var cause = $"{type}: additional properties are {(now ? "now" : "no longer")} kept";
+        if (reader is null)
+        {
+            walk.Breaking(cause);
+        }
+        else if (now != walk.Reads)
+        {
+            // the server no longer reads them, or now writes them: whoever does not keep them refuses or ignores them
+            if (reader is RejectAdditional)
+            {
+                walk.Breaking($"{cause}, and {(walk.Reads ? "the server" : OldClient)} refuses a property it does not know");
+            }
+            else if (walk.Reads)
+            {
+                walk.Review($"{cause}; the server ignores the ones a client still sends");
+            }
+            else
+            {
+                walk.Compatible($"{cause}; {OldClient} ignores the ones it does not know");
+            }
+        }
+        else
+        {
+            walk.Compatible($"{cause}; {(walk.Reads ? OldClient + " sends none" : OldClient + " reads a value without them")}");
         }
     }
 
@@ -622,8 +821,11 @@ internal sealed partial class ContractComparison
         ["union"] = ["kind", "variants"],
     };
 
-    /// <summary>The members of a type no rule reads (its names, a map's comparer, how captured properties collide): compared as written.</summary>
-    private List<string> ModelChanges(Model ta, Model tb)
+    /// <summary>
+    /// The names of a type, which nothing a client sends or receives carries, and the members no rule reads (a map's comparer, how
+    /// captured properties collide), compared as written.
+    /// </summary>
+    private List<Finding> ModelChanges(Model ta, Model tb)
     {
         if (_modelChanges.TryGetValue((ta.Id, tb.Id), out var known))
         {
@@ -639,17 +841,48 @@ internal sealed partial class ContractComparison
         var eb = sb["extension"] as JsonObject ?? [];
         // an extension that came or went was said by the rule; one that stayed is compared without the value the walk follows
         var extension = Remainder.Same(ea["kind"], eb["kind"]) ? Remainder.Differences(Remainder.Without(ea, "kind", "value"), Remainder.Without(eb, "kind", "value")).Select(c => "additional properties " + c) : [];
-        List<string> changes =
+        List<Finding> changes = [];
+        if (ta.TsName != tb.TsName)
+        {
+            changes.Add(new Finding(DiffSeverity.Compatible, $"named {tb.TsName} in TypeScript, was {ta.TsName}; {NewCodeOnly}"));
+        }
+
+        if (ta.ClrIdentity != tb.ClrIdentity)
+        {
+            changes.Add(new Finding(DiffSeverity.Compatible, $"the C# type is {tb.ClrIdentity}, was {ta.ClrIdentity}; what is sent and received does not name it"));
+        }
+
+        if (ta.Shape is MapShape ma && tb.Shape is MapShape mb && SameComparer(ma, mb))
+        {
+            sa = Remainder.Without(sa, "comparerId");
+            sb = Remainder.Without(sb, "comparerId");
+        }
+
+        IEnumerable<string> asWritten =
         [
-            .. Remainder.Differences(Remainder.Without(a, "id", "shape"), Remainder.Without(b, "id", "shape")),
+            .. Remainder.Differences(Remainder.Without(a, "id", "shape", "tsName", "clrIdentity"), Remainder.Without(b, "id", "shape", "tsName", "clrIdentity")),
             .. Remainder.Differences(Remainder.Without(sa, read), Remainder.Without(sb, read)),
             .. extension,
             .. ItemDifferences(sa["properties"], sb["properties"], "name", "property", ["name", "use", "presence"]),
             .. ItemDifferences(sa["members"], sb["members"], "name", "member", ["name", "value", "serializedName"]),
             .. ItemDifferences(sa["variants"], sb["variants"], "tag", "variant", ["tag", "use"]),
         ];
+        changes.AddRange(asWritten.Select(c => new Finding(DiffSeverity.Review, c)));
         _modelChanges[(ta.Id, tb.Id)] = changes;
         return changes;
+    }
+
+    /// <summary>The comparer of a dictionary goes with the type of its key: another key has another, and one under another id may say the same.</summary>
+    private bool SameComparer(MapShape a, MapShape b)
+    {
+        if (a.ComparerId == b.ComparerId || a.Key.TypeId != b.Key.TypeId)
+        {
+            return true;
+        }
+
+        var ca = old.Record("comparers", a.ComparerId);
+        var cb = @new.Record("comparers", b.ComparerId);
+        return Remainder.Same(Remainder.Without(ca, "id", "equivalenceId"), Remainder.Without(cb, "id", "equivalenceId")) && !EquivalenceChanges(ca["equivalenceId"], cb["equivalenceId"]).Any();
     }
 
     /// <summary>For the items both lists have (by the member that names them): the members of each that no rule reads, compared as written.</summary>

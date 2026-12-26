@@ -206,7 +206,7 @@ public sealed class XmlValidationTests
     }
 
     [Fact]
-    public async Task Another_XML_name_is_a_breaking_change_of_the_body()
+    public async Task An_XML_body_with_another_name_or_a_lower_depth_is_a_breaking_change()
     {
         var oldRoot = await ContractAsync();
         Tisilia.Generator.Diff.DiffResult Compare(Action<JsonObject> change)
@@ -241,6 +241,14 @@ public sealed class XmlValidationTests
         Assert.Contains(Compare(root => Member(OrderWire(root, "server-read"), "Customer")["name"] = "Client").Breaking, d => d.Kind == "body-changed" && d.Id == "xml.orders.echo");
         Assert.Contains(Compare(root => Member(OrderWire(root, "server-write"), "Customer")["namespace"] = "urn:other").Breaking, d => d.Kind == "response-changed" && d.Id == "xml.orders.echo");
         Assert.Contains(Compare(root => Echo(root)["requestBody"]!["root"]!["name"] = "Order").Breaking, d => d.Kind == "body-changed");
+
+        // the client nests a body as deep as the contract it was generated from says the server reads
+        var depth = Echo(oldRoot)["requestBody"]!["maxDepth"]!.GetValue<int>();
+        var lower = Compare(root => Echo(root)["requestBody"]!["maxDepth"] = depth - 1);
+        Assert.Equal($"XML request body depth the server reads {depth} → {depth - 1}", Assert.Single(lower.Breaking).Message);
+        var higher = Compare(root => Echo(root)["requestBody"]!["maxDepth"] = depth + 1);
+        Assert.Equal($"XML request body depth the server reads {depth} → {depth + 1}", Assert.Single(higher.Compatible).Message);
+        Assert.Empty(higher.Breaking);
     }
 
     private sealed class OnlyController(Type controller) : IApplicationFeatureProvider<ControllerFeature>
