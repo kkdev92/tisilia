@@ -8,10 +8,23 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.13.0-alpha] - 2026-12-26
+
+Contracts describe the responses and the JSON of more applications as the server writes them: the successes beside declared
+failures, the paths of an `ActionResult<T>`, the formatters and options that MVC has, the null that a lambda may return, and
+enums that are read by name alone. Types that would share a TypeScript name are named after what tells them apart. With Nuxt, a
+page behind a proxy keeps the answers that the server already has. The Explorer can be used with the keyboard and a screen
+reader. `conformance` runs on more types and builds of applications, and `tisilia diff` judges each change by the side that
+reads the value. The contract guard can take the hash of a server from the exported contract, also in an application that is
+published trimmed or with Native AOT.
+
 ### Compatibility
 
+The contract format, Codec ABI, portable codec DSL and conformance protocol stay at 0.1.
+
 The contract changes, and with it its hash, for an application that has one of the following. Export it again, look at the
-differences with `tisilia diff`, and generate the clients again.
+differences with `tisilia diff`, and generate the clients again. Where evidence is kept, run `conformance` again as well: evidence
+for the former contract does not qualify an operation of the new one.
 
 - An operation declares failures and no success, for example with the `ProducesProblem` of its group or a filter for every
   controller, and returns `IResult`, `IActionResult` or nothing: the contract has its successes too.
@@ -41,6 +54,11 @@ differences with `tisilia diff`, and generate the clients again.
   the address has a required member.
 - A member of a model that a controller action takes from the query string, headers, the route or a form has
   `[ValidateNever]`: it may be left out.
+
+Three forms of a contract are new in this version: a `JsonNamingPolicy` of the application, a response without a body beside a
+JSON one of the same status code, and an enum that has its names alone. The tools of earlier versions refuse a contract with one
+of the first two (SV23, SV28), and generate a client that refuses every name of the third. Update the CLI, the NuGet packages and
+the npm packages together.
 
 Export refuses an operation that declares only failures when neither the source nor the type of the handler says how it
 succeeds (SV34). Declare the success as well. It also asks for a behavior (SV19) of a nullable member that has a value when a
@@ -1326,7 +1344,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.12.0-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.13.0-alpha...HEAD
+[0.13.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.13.0-alpha
 [0.12.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.12.0-alpha
 [0.11.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.11.0-alpha
 [0.10.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.10.0-alpha
