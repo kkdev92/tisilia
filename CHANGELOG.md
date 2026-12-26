@@ -8,7 +8,17 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.14.0-alpha] - 2026-12-26
+
+Export takes a C# `union` whose cases are JSON of different kinds. In the client it is the union of its cases, the Explorer has a
+form for each case, and `conformance` and `tisilia diff` judge the cases one by one. `conformance` passes for more applications:
+with types that hold each other, with members that the server reads and never writes, such as a password, and with a
+source-generated `JsonSerializerContext` alone, as with Native AOT. The Explorer sends `NaN` and the infinities in a JSON body
+where the application reads them.
+
 ### Compatibility
+
+The contract format, Codec ABI, portable codec DSL and conformance protocol stay at 0.1.
 
 A contract with a C# `union` needs the tools and the runtime of this version. The CLI of an earlier version generates no client
 from it (SV13), and an earlier `@kkdev92/tisilia-runtime` has no codec for it. Update the CLI, the NuGet packages and the npm
@@ -1393,7 +1403,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.13.0-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.14.0-alpha...HEAD
+[0.14.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.14.0-alpha
 [0.13.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.13.0-alpha
 [0.12.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.12.0-alpha
 [0.11.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.11.0-alpha
