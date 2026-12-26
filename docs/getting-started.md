@@ -493,9 +493,19 @@ null has the intended application meaning; in a PATCH, clearing a value and leav
 
 **Controllers and minimal APIs.** Controllers serialize with MVC's options (`AddJsonOptions`), minimal APIs with
 `ConfigureHttpJsonOptions`. When the two describe types otherwise — another naming policy, other converters — a type both
-serve is a model on each side, and its TypeScript name gets a number on one of them. One converter type with other
-settings on each side (two `JsonStringEnumConverter`s with different naming policies) is reported (SV16): give both sides
-the same converter settings.
+serve is a model on each side, and the TypeScript name of MVC's has a number (`Order2Response`). One converter type with
+other settings on each side (two `JsonStringEnumConverter`s with different naming policies) is reported (SV16): give both
+sides the same converter settings.
+
+**Names.** A model is named after its C# type and the direction it travels in: `OrderRequest` is what the server reads,
+`OrderResponse` what it writes. An enum has one name for both. Types that would share a name are all named with the part of
+their declaring type or namespace that tells them apart: `Orders.Item` and `Billing.Item` are `OrdersItemResponse` and
+`BillingItemResponse`, and the `Response` records nested in the classes `CreateOrder` and `GetOrder` are
+`CreateOrderResponse` and `GetOrderResponse`. Where no part does, one of them has a number: a type `Order` next to a type
+`OrderResponse` is `Order2Response`. The order of the operations has no part in these names, so a new operation cannot make
+one stand for another type. When it brings the second type of one name, both names change, and the compiler shows where the
+client used the old one. The aliases of collections are named after the items (`OrderResponseArray`); several of the same
+items, such as a `List<Order>` and an `Order[]`, are numbered in the order of their use.
 
 **Enums.** An enum is a `number` in TypeScript (a `bigint` for a 64-bit base) with a const object of its members, whether
 the server writes integers or names: `JsonStringEnumConverter` also reads integers and writes a value no member defines as

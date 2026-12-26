@@ -516,18 +516,24 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
         await using var app = builder.Build();
         app.MapPost("/named", (SharedNames.All value) => TypedResults.Ok(value)).WithTisiliaOperation("names.send");
         app.MapPost("/extra", (ExtensionDataTests.WithNamedMember value) => TypedResults.Ok(value)).WithTisiliaOperation("extra.send");
+        app.MapPost("/orders", (NamedTypes.CreateOrder.Request value) => TypedResults.Ok(new NamedTypes.CreateOrder.Response(value.Sku.Length))).WithTisiliaOperation("orders.create");
+        app.MapGet("/orders", () => TypedResults.Ok(new NamedTypes.GetOrder.Response([1]))).WithTisiliaOperation("orders.get");
         await app.StartAsync();
         var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
         Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
         // the codec of an enum Map would be mapCodec, which the codecs import from the runtime
         await CompileAsync(export.Index!, """
             import { TisiliaMap } from "@kkdev92/tisilia-runtime";
-            import { createSharedNamesClient } from "./generated/index.js";
+            import { createSharedNamesClient, type CreateOrderResponse, type GetOrderResponse, type Request } from "./generated/index.js";
             const client = createSharedNamesClient({ baseUrl: "http://localhost" });
             export const sent = client.namesSend({ body: { map: 1, brand: 0, scalar: 1, nullable: 0, enumName: 1, taggedUnion: 0, xmlText: null, map2: 1, maps: TisiliaMap.of([["a", 1]]) } });
             export const extra = client.extraSend({ body: { extensions: "declared", extensions2: TisiliaMap.of([["x", { kind: "number", text: "1" }]]) } });
             // @ts-expect-error the declared member keeps its name and its type
             export const taken = client.extraSend({ body: { extensions: TisiliaMap.of([["x", { kind: "number", text: "1" }]]) } });
+            // two records Response, each nested in the class of its feature, and one Request
+            const request: Request = { sku: "a" };
+            export const created: Promise<CreateOrderResponse | undefined> = client.ordersCreate({ body: request }).then(result => result.kind === "response" ? result.data : undefined);
+            export const found: Promise<GetOrderResponse | undefined> = client.ordersGet().then(result => result.kind === "response" ? result.data : undefined);
             """);
     }
 

@@ -91,7 +91,8 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
         var adapters = new Conformance.RunnerAdapterTable();
         var files = new ModuleFiles(bag, readModuleFiles);
         var documentation = new ApiDocumentation();
-        var xml = new XmlTypeMapper(builder, opts);
+        var names = new TypeNames(builder);
+        var xml = new XmlTypeMapper(builder, opts, names);
         var problemDetails = services.GetService<Microsoft.AspNetCore.Http.IProblemDetailsService>() is not null;
         // [ApiController] maps status code results of 400 and above to ProblemDetails unless ApiBehaviorOptions.SuppressMapClientErrors
         var mapClientErrors = services.GetService<IOptions<ApiBehaviorOptions>>()?.Value.SuppressMapClientErrors != true;
@@ -110,7 +111,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             // naming policy, converters …) or an endpoint's own options get their own model scope, so neither profile's description
             // replaces the other's
             var ownScope = suffix.StartsWith("endpoint.", StringComparison.Ordinal) || !ReferenceEquals(source, minimalJson) && !ProfileContext.DescribeTypesAlike(source, minimalJson);
-            mappers[ctx.Profile.Id] = new ClrTypeMapper(builder, ctx, opts, bag, adapters, ownScope ? ctx.Profile.Id : builder.ApiId) { Files = files };
+            mappers[ctx.Profile.Id] = new ClrTypeMapper(builder, ctx, opts, bag, adapters, ownScope ? ctx.Profile.Id : builder.ApiId) { Files = files, Names = names };
             return ctx;
         }
 
@@ -240,6 +241,7 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             };
         }
 
+        names.Name();
         var root = builder.BuildJson();
         if (readModuleFiles)
         {
