@@ -284,6 +284,25 @@ public sealed class PortableProjectTests : IDisposable
         await ServesAsync([project], ["Shop.Orders.Order"]);
     }
 
+    [Fact]
+    public async Task A_member_of_one_direction_may_hold_a_model_of_that_direction_alone()
+    {
+        // the contract was refused (SV05): the codec of such a member was asked for in both directions, also behind the null of an order that may be missing
+        var project = _projects.Write("shop.orders",
+        [
+            ObjectModel("shop.orders.Gift", ("note", "std.string")), ObjectModel("shop.orders.Audit", ("by", "std.string")), ArrayModel("shop.orders.Audits", "shop.orders.Audit"),
+            ObjectModel("shop.orders.Order", ("sku", "std.string"), ("gift?", "shop.orders.Gift"), ("audit?", "shop.orders.Audit"), ("history?", "shop.orders.Audits")),
+            ObjectModel("shop.orders.Basket", ("last", "shop.orders.Order?")),
+        ],
+        [
+            Define("shop.orders.order", "Shop.Orders.Order", "shop.orders.Order",
+                Members(("sku", Native("string")), ("gift?", Members(("note", Native("string"))))),
+                Members(("sku", Native("string")), ("audit?", Members(("by", Native("string")))), ("history?", Items(Members(("by", Native("string"))))))),
+            Define("shop.orders.basket", "Shop.Orders.Basket", "shop.orders.Basket", Members(("last", OrNull(Ref("shop.orders.order"))))),
+        ]);
+        await ServesAsync([project], ["Shop.Orders.Order", "Shop.Orders.Basket"]);
+    }
+
     // ------------------------------------------------------------------ unions
 
     [Fact]

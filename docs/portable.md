@@ -69,7 +69,7 @@ scalars), `ref`, `nullable`, `array`, `object`, `token-union` (request side only
   the model or has a `nullable` op. The record has one `null` for a member that is null and for one that is absent. A
   definition is never nullable by itself: it is where a program refers to it, with `nullable(ref …)`.
 - Each **direction** carries the members that its program names. A member that only one of them has is optional in the
-  model, and a definition with one direction has a codec for that direction only.
+  model, and a definition with one direction has a codec for that direction only: such a member may refer to it.
 - `ref` positions, including `nullable(ref …)` and arrays of refs, call the referenced definition's converter. Recursion
   through refs must be **productive**: every cycle passes a nullable, an array element or an optional member;
   a required direct self reference is rejected.

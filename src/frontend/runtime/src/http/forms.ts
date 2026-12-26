@@ -148,6 +148,8 @@ export function encodeFormRequest({ fields, mediaType }: Pick<FormRequestBodyDes
             const pair = `${encodeQueryComponent(wireName)}=${encodeQueryComponent(text)}`;
             reserve(pair.length + (pairs.length > 0 ? 1 : 0)); pairs.push(pair); continue;
           }
+          // ASP.NET Core reads the text of a part with a StreamReader that looks for a byte order mark (MultipartSectionStreamExtensions)
+          if (text.charCodeAt(0) === 0xfeff) { throw new CodecError("grammar", itemContext.path, "a multipart form value cannot begin with U+FEFF, which the server reads as a byte order mark and drops"); }
           bytes = textBytes(text);
         }
         reserve(encoder.encode(headers).byteLength + 4);
