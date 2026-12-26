@@ -68,6 +68,9 @@ builder.Services.AddTisilia(o =>
 });
 ```
 
+The path of the assembly names a build, and export takes the digest from the one it runs: with `bin/Release` in the path, run
+`export` and `conformance` with `--configuration Release`. Both take Debug by default.
+
 The module is an ES module that imports nothing, with one export per role the registration names — the shape of each is
 in [the TypeScript side of the additional codecs](../src/backend/Tisilia.Generator/Additional/tisilia-additional.d.ts):
 

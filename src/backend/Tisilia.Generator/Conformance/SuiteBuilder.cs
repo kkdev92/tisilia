@@ -49,6 +49,12 @@ public sealed record ResponseRoundTripCase : ConformanceCase
 /// <summary>A codec whose equivalence makes no round-trip claim (G1, an opaque behavior on its path): recorded so that the absence of cases is visible, never a hidden skip.</summary>
 public sealed record NotApplicableEntry(string CodecId, string EquivalenceId, string Reason);
 
+/// <summary>
+/// Cases of one codec that the run leaves out because of what the server's types do (<see cref="ConformanceExecutor.FilterAsync"/>), with the id the .NET runner answered:
+/// a constructor or an accessor that refuses a value, or a body without a known discriminator that is read as the base type.
+/// </summary>
+public sealed record LeftOutEntry(string CodecId, string Reason, int Cases);
+
 /// <summary>A behavior projection to apply to the expected value at a path of member names (<c>*</c> = every array item; empty = root).</summary>
 public sealed record ProjectionStep(string Path, string ProjectionId);
 
@@ -118,6 +124,10 @@ public sealed record ConformanceSuite
 
     /// <summary>Round trips the suite does not claim (G1 equivalences); listed, not silently skipped.</summary>
     public IReadOnlyList<NotApplicableEntry> NotApplicable { get; init; } = [];
+
+    /// <summary>What <see cref="ConformanceExecutor.FilterAsync"/> left out for the types of the server; null when it left nothing out.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<LeftOutEntry>? LeftOut { get; init; }
 
     public string Digest()
     {
@@ -372,6 +382,13 @@ public sealed class SuiteBuilder
             // A codec only reached from parameters, form fields or text bodies never meets the server's JSON converters, and the
             // .NET runner has no profile adapter for it: only its domain validation applies.
             var caps = _closure.JsonCodecIds.Contains(codecId) ? codec.Capabilities : new Capabilities();
+            // A collection has the capabilities of its items, also where System.Text.Json writes it and does not read it (a read-only
+            // collection, a query, …): one that is in no request body is nothing the server has to read.
+            if (codec.Origin == CodecOrigin.Builtin && model.Shape is ArrayShape or MapShape && !_closure.HasJson(codecId, WireDirection.ServerRead))
+            {
+                caps = caps with { Request = null };
+            }
+
             // The runner does not observe XML bodies (MVC's XmlSerializer formatters): an XML codec gets domain validation only, and the
             // round trips it would need are listed rather than left out silently
             if (codec.BindingId == Builtins.BindingXmlSerializer)
@@ -390,12 +407,21 @@ public sealed class SuiteBuilder
                 {
                     var samples = new List<JsonValue>();
                     var responseProjections = ProjectionSteps(use);
-                    for (var i = 0; i < _options.CasesPerCodec; i++)
+                    void AddResponse(string name, JsonValue domain)
                     {
-                        var domain = Generate(use, GenMode.Response, i, 0, responseProfileId);
                         var expected = ExpectedAfterWrite(domain, use, responseProfileId);
                         samples.Add(expected);
-                        Add(new ResponseRoundTripCase { Id = $"response.{codecId}.{i}", Category = (responseProjections is null ? "response-round-trip:" : "response-round-trip-projected:") + tag, ProfileId = responseProfileId, CodecId = codecId, EquivalenceId = response.EquivalenceId, Domain = domain, Expected = expected, Projections = responseProjections });
+                        Add(new ResponseRoundTripCase { Id = $"response.{codecId}.{name}", Category = (responseProjections is null ? "response-round-trip:" : "response-round-trip-projected:") + tag, ProfileId = responseProfileId, CodecId = codecId, EquivalenceId = response.EquivalenceId, Domain = domain, Expected = expected, Projections = responseProjections });
+                    }
+
+                    for (var i = 0; i < _options.CasesPerCodec; i++)
+                    {
+                        AddResponse(i.ToString(CultureInfo.InvariantCulture), Generate(use, GenMode.Response, i, 0, responseProfileId));
+                    }
+
+                    if (model.Shape is not (PrimitiveShape or EnumShape or BrandShape))
+                    {
+                        AddResponse("plain", PlainValue(use, responseProfileId));
                     }
 
                     AddDiscrimination(response.EquivalenceId, responseProfileId, tag, samples);
@@ -567,9 +593,31 @@ public sealed class SuiteBuilder
         Key,
     }
 
+    // whether the value being generated is the plain one
+    private bool _plain;
+
+    /// <summary>
+    /// A response value like those an application has: nothing in it is null, empty, zero or negative, and of two members the later one is the larger. The types of
+    /// a server may refuse the others — a constructor that takes no blank name, a period that ends after it starts — and most of them take this one.
+    /// </summary>
+    private JsonValue PlainValue(TypeUse use, string profileId)
+    {
+        // the samples of the other cases do not depend on what this one draws
+        var stream = _rng;
+        (_rng, _plain) = (new SplitMix64(_options.Seed), true);
+        try
+        {
+            return Generate(use, GenMode.Response, 2, 0, profileId);
+        }
+        finally
+        {
+            (_rng, _plain) = (stream, false);
+        }
+    }
+
     private JsonValue Generate(TypeUse use, GenMode mode, int index, int depth, string profileId)
     {
-        if (use.SemanticNullable && mode != GenMode.Key && (index == 1 || (index > 1 && _rng.Chance(20))))
+        if (use.SemanticNullable && mode != GenMode.Key && !_plain && (index == 1 || (index > 1 && _rng.Chance(20))))
         {
             return DomainAst.Null;
         }
@@ -578,15 +626,15 @@ public sealed class SuiteBuilder
         switch (model.Shape)
         {
             case PrimitiveShape p:
-                return Scalar(ScalarName(p), index, mode);
+                return _plain ? PlainScalar(ScalarName(p), index) : Scalar(ScalarName(p), index, mode);
             case EnumShape e:
                 return EnumValue(e, index);
             case ObjectShape o:
                 return ObjectValue(model, o, use.CodecId, mode, index, depth, profileId);
             case ArrayShape a:
             {
-                var count = depth > 3 ? 0 : index == 0 ? 2 : index == 1 ? 0 : _rng.Next(5);
-                if (ReadNormalizesItems(use.CodecId))
+                var count = depth > 3 ? 0 : index == 0 || _plain ? 2 : index == 1 ? 0 : _rng.Next(5);
+                if (ReadNormalizesItems(use.TypeId))
                 {
                     count = Math.Min(count, 1);
                 }
@@ -658,15 +706,16 @@ public sealed class SuiteBuilder
         return binding.Context.Where(e => !e.Confidential).GroupBy(e => e.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Value, StringComparer.Ordinal);
     }
 
+    private HashSet<string>? _normalizedOnRead;
+
     /// <summary>
-    /// The server's read of this collection drops duplicates or reorders its items (sets, stacks: the codec's request equivalence lists
-    /// them as notPreserved). The runner builds response values through that read, so generated values keep at most one item.
+    /// The server's read of this collection drops duplicates or reorders its items (sets, stacks: the type's equivalence for requests lists
+    /// them as notPreserved, also where the type is in responses alone and no codec of it names that equivalence). The runner builds
+    /// response values through that read, so generated values keep at most one item.
     /// </summary>
-    private bool ReadNormalizesItems(string codecId)
-        => _index.Codecs.TryGetValue(codecId, out var codec)
-            && codec.Capabilities.Request is { } request
-            && _index.Equivalences.TryGetValue(request.EquivalenceId, out var eq)
-            && eq.NotPreserved.Any(n => n is "duplicates" or "order");
+    private bool ReadNormalizesItems(string typeId)
+        => (_normalizedOnRead ??= _index.Equivalences.Values.Where(e => e.Scope == EquivalenceScope.Request && e.NotPreserved.Any(n => n is "duplicates" or "order"))
+            .Select(e => e.DomainTypeId).ToHashSet(StringComparer.Ordinal)).Contains(typeId);
 
     /// <summary>
     /// Members whose wire is a literal — the discriminator a polymorphic variant carries: the domain value is that
@@ -727,7 +776,7 @@ public sealed class SuiteBuilder
                 // request: the server reads a missing optional member as its CLR default; only nullable members have a
                 // representable expectation (null), so only those are omitted — and, in both directions, members a presence wrapper
                 // holds, whose absent state the server keeps and leaves out
-                omit = (KeepsAbsence(model, prop.Name, profileId) || (mode == GenMode.Request && prop.Use.SemanticNullable)) && (index == 1 || (index > 1 && _rng.Chance(30)));
+                omit = (KeepsAbsence(model, prop.Name, profileId) || (mode == GenMode.Request && prop.Use.SemanticNullable)) && !_plain && (index == 1 || (index > 1 && _rng.Chance(30)));
                 // recursion terminates through optional members
                 if (depth > 4 && prop.Use.SemanticNullable)
                 {
@@ -759,7 +808,7 @@ public sealed class SuiteBuilder
             i++;
         }
 
-        if (shape.Extension is CaptureExtension capture && index % 3 == 2 && depth < 3)
+        if (shape.Extension is CaptureExtension capture && index % 3 == 2 && depth < 3 && !_plain)
         {
             var count = 1 + _rng.Next(2);
             var ext = new List<(string, JsonValue)>();
@@ -814,7 +863,7 @@ public sealed class SuiteBuilder
         var keyPolicy = keyModel.Shape is not EnumShape && _index.Profiles.TryGetValue(profileId, out var prof) && prof.Options.DictionaryKeyPolicyId != Builtins.NamingNone;
         var mixedDateTimeKeys = keyModel.Shape is PrimitiveShape primitive && ScalarName(primitive) == "datetime";
         var localWireKeys = keyModel.Shape is PrimitiveShape localPrimitive && ScalarName(localPrimitive) == "datetime-local-wire";
-        var count = depth > 3 || keyPolicy ? 0 : index == 0 ? 2 : index == 1 ? 0 : index == 2 && mixedDateTimeKeys ? 1 : _rng.Next(4);
+        var count = depth > 3 || keyPolicy ? 0 : _plain ? 1 : index == 0 ? 2 : index == 1 ? 0 : index == 2 && mixedDateTimeKeys ? 1 : _rng.Next(4);
         var entries = new List<(string, JsonValue)>();
         var seen = new HashSet<string>(ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var instants = new List<long>();
@@ -862,11 +911,18 @@ public sealed class SuiteBuilder
     private JsonValue EnumValue(EnumShape e, int index)
     {
         var members = e.Members;
+        // a type may refuse the 0 that an enum has when nobody sets it
+        var plain = _plain ? members.FirstOrDefault(m => m.Value != "0") ?? members[0] : null;
         if (e.NameDomain == true)
         {
             // the client holds the names the server writes
-            var named = members[index < members.Count ? index : _rng.Next(members.Count)];
+            var named = plain ?? members[index < members.Count ? index : _rng.Next(members.Count)];
             return DomainAst.String(named.SerializedName ?? named.Name);
+        }
+
+        if (plain is not null)
+        {
+            return DomainAst.Number(plain.Value);
         }
 
         if (e.Flags && index >= members.Count && members.Count > 1)
@@ -898,6 +954,29 @@ public sealed class SuiteBuilder
         }
 
         return value.IsZero;
+    }
+
+    /// <summary>The scalars of a plain value: they grow with the index, so a later member has a larger one.</summary>
+    private static JsonValue PlainScalar(string name, int index)
+    {
+        var n = 1 + (index % 100);
+        var day = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc).AddDays(n);
+        return name switch
+        {
+            "string" => DomainAst.String("text" + n.ToString(CultureInfo.InvariantCulture)),
+            "char" => DomainAst.String(((char)('a' + (n % 26))).ToString()),
+            "boolean" => DomainAst.Boolean(true),
+            "guid" => DomainAst.String("550e8400-e29b-41d4-a716-446655440" + n.ToString("D3", CultureInfo.InvariantCulture)),
+            "bytes" => DomainAst.String(Convert.ToBase64String([(byte)n])),
+            "json-value" => DomainAst.Object(("a", DomainAst.Number(DomainAst.FormatInteger(n)))),
+            "date-only" => DomainAst.String(DomainAst.StjText(DateOnly.FromDateTime(day))),
+            "time-only" => DomainAst.String(DomainAst.StjText(new TimeOnly(12, 0).AddMinutes(n))),
+            "datetime" or "datetime-utc" => DomainAst.String(DomainAst.StjText(day)),
+            "datetime-unspecified" => DomainAst.String(DomainAst.StjText(DateTime.SpecifyKind(day, DateTimeKind.Unspecified))),
+            "datetime-local-wire" or "datetime-offset" => DomainAst.String(DomainAst.StjText(new DateTimeOffset(day))),
+            "duration" => DomainAst.String(DomainAst.StjText(TimeSpan.FromMinutes(n))),
+            _ => DomainAst.Number(DomainAst.FormatInteger(n)),
+        };
     }
 
     private static readonly string[] StringCorpus =
@@ -1700,6 +1779,8 @@ public sealed class SuiteBuilder
             }
 
             case TaggedUnionWire tg:
+                yield return (DomainAst.Array([]), "array-token");
+                yield return (DomainAst.String("x"), "string-token");
                 yield return (DomainAst.Object((tg.Discriminator, DomainAst.String("tisilia-unknown-variant"))), "unknown-tag");
                 yield return (DomainAst.Object(), "missing-discriminator");
                 break;

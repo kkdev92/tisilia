@@ -26,6 +26,19 @@ public static class RunnerProtocol
 
     public const long DefaultMaxRecordBytes = 16L * 1024 * 1024;
 
+    /// <summary>
+    /// The .NET runner's failure ids for what a type of the application does, which the orchestrator acts on or explains. The first two end with
+    /// <c>&lt;exception&gt;@&lt;type&gt;</c>: a constructor or an accessor threw as the runner made a value, or as the server read a body.
+    /// </summary>
+    public const string RefusedValue = "factory.refused.";
+    public const string RefusedBody = "codec.read-refused.";
+
+    /// <summary>Ends with <c>@&lt;type&gt;</c> where the runner knows the type: it has no way to make a value of it.</summary>
+    public const string UnsupportedType = "factory.unsupported-clr-type";
+
+    /// <summary>The body names no derived type that the server knows, and System.Text.Json read it as the base type.</summary>
+    public const string ReadAsBaseType = "codec.read-as-base-type";
+
     public static int InputArity(RunnerAction action) => action is RunnerAction.Compare or RunnerAction.TsProject or RunnerAction.DotnetProject ? 2 : 1;
 
     public const int OutputArity = 1;

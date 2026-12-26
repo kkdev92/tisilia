@@ -98,9 +98,9 @@ static int Help()
           export    --project <dir> --allow-execute-project [--output <file> --check --configuration <c> --environment <e> --no-build --timeout <s>]
                                                                build, then run the application's export host (executes user code; 120 s by default);
                                                                --check compares the file with what the application exports instead of writing it (exit 4)
-          doctor    --project <dir> --allow-execute-project [--allow-execute-binders --format json --output <report.json> --no-build --timeout <s>]
+          doctor    --project <dir> --allow-execute-project [--allow-execute-binders --format json --output <report.json> --configuration <c> --environment <e> --no-build --timeout <s>]
                                                                aggregate adoption diagnostics; startup executes user code; no handler probing and no sandbox
-          conformance --config <file> --project <dir> --allow-execute-adapters [--client <dir> --output <evidence.json> --report <file> --suite-output <file> --issuer <id> --seed <n> --cases <n> --operation a,b --environment <e> --no-build]
+          conformance --config <file> --project <dir> --allow-execute-adapters [--client <dir> --output <evidence.json> --report <file> --suite-output <file> --issuer <id> --seed <n> --cases <n> --operation a,b --configuration <c> --environment <e> --no-build]
                                                                run the standard suite through the C# and TypeScript runners and write evidence;
                                                                generated TypeScript that is not compiled is compiled for the run
           codec generate --project <file> [--content-root <dir> --force]

@@ -82,7 +82,8 @@ body that carries the dictionary, never under `ReferenceHandler.Preserve`, which
 For the same reason a structured response round trip runs under another profile of the codec, or not at all: the expected
 wire of a round trip does not model reference metadata (Kestrel tests cover Preserve responses). Request round trips run
 under Preserve with generated values, which are trees and so carry no metadata; shared and cyclic values are covered by the
-Kestrel tests. A codec reached only from route, query or header parameters, form
+Kestrel tests. A collection that no request body has gets no request cases: its codec has the request capability of its items,
+and System.Text.Json writes collections that it does not read. A codec reached only from route, query or header parameters, form
 fields or text bodies travels through a binder or as plain text, never through the server's JSON converters, so it gets
 `domain-validation` cases only.
 
@@ -136,6 +137,12 @@ The suite also derives these from the contract rather than from the code:
   the discriminator of a polymorphic variant is the literal on the variant's wire (the server reads variants only through
   the base type). The .NET runner projects `Memory<T>`/`ReadOnlyMemory<T>` and `IAsyncEnumerable<T>` as arrays and writes
   `IAsyncEnumerable<T>` with the asynchronous serializer, as ASP.NET Core does.
+- **Types the server writes and does not read**, such as `ReadOnlyCollection<T>`, a frozen or an ordered collection, a query, or a
+  type of the application whose constructor takes something else than its members. The runner makes a collection from the generated
+  items, with the constructor or the `[CollectionBuilder]` method that takes them or with `Add`, and fills in what else a
+  constructor asks for: its default value, 1 or an empty string. It makes an object without its constructor. The comparison sees
+  what the type then holds, so a collection that changes its items fails. A type the runner finds no way to make fails with
+  its name (`factory.unsupported-clr-type`): return one that System.Text.Json also reads, such as `List<T>`.
 
 Boundary corpora come first (int64 around 2^53 and the limits, decimal scale 28 and the 96-bit limits, float
 `-0`/`5e-324`/`1e17`, dates at the range limits and ±14:00 offsets, 100 ns ticks, strings with escapes, emoji and
@@ -146,9 +153,22 @@ member type's own equivalence, so a paired member such as `Money` is compared by
 scale beyond 4 decimals is honoured by the oracle, not by the suite).
 
 Generated values cannot anticipate module domain rules; candidates that the registered TypeScript domain rule rejects
-are dropped before the run (builtin codecs are never filtered). Binding context entries whose name matches a string
-member (`currency=JPY`) fix that member's generated value. The `requiredTests` categories are derived from the closure
-before filtering, so a codec without a surviving sample cannot be claimed.
+are dropped before the run (builtin codecs are never filtered). The server decides about two more kinds of cases, which the suite
+and the report list under `leftOut` with the codec, the reason and their number:
+
+- A response value that a type of the application refuses, because a constructor or a setter throws for it, is none the server
+  writes. The last value of each codec is a plain one, without a null, an empty string, a zero or a negative number, which most
+  types take. A codec of which the server refuses every value keeps that case, and it fails with the exception and the type.
+- A body that names no derived type is invalid to the contract, but where the base type can be created System.Text.Json reads it
+  as the base type instead of refusing it: a body without a discriminator, and under `IgnoreUnrecognizedTypeDiscriminators` one
+  with an unknown discriminator. The client never sends such a body.
+
+A request value that a type of the application refuses is not left out. The contract lets the client send it and the server
+fails the request, so the case fails (`codec.read-refused`). A [paired codec](paired-codecs.md) can carry the rule to the client.
+
+Binding context entries whose name matches a string member (`currency=JPY`) fix that member's generated value. The
+`requiredTests` categories are derived from the closure before filtering, so a codec without a surviving sample cannot be
+claimed.
 
 The brands of the additional codec module (`tisilia-additional.*`) are narrower than their base scalars (an Int128 is not
 any string), so they have their own sample source (`AdditionalModule.Sample`): the edges of each domain first — the
@@ -195,7 +215,10 @@ dotnet tisilia generate --config tisilia.json --evidence src/Api/tisilia.evidenc
 ```
 
 `conformance` runs the generated client under Node as the TypeScript runner, builds and starts the application as the .NET
-runner (its startup code runs, as it does for `export`), runs the suite and writes the evidence. `generate --evidence` then
+runner (its startup code runs, as it does for `export`), runs the suite and writes the evidence. Both commands build the Debug
+configuration unless `--configuration` names another one, and need the same one when a registration names an assembly of the
+application: the evidence names that file, and `conformance` refuses an application that runs another (SV44). For a path such as
+`bin/Release/net11.0/Shop.Api.dll`, give both `--configuration Release`. `generate --evidence` then
 marks the operations the evidence covers as qualified. `TisiliaRunnerHostedService.IsRunnerMode` is true in the application
 the command started, for [startup work it leaves out of such a run](getting-started.md#3-export-the-contract).
 
@@ -215,8 +238,9 @@ The evidence of a run stands for all of its operations together: a case that fai
 (`evidence-failed`), also those that do not use the codec. While that codec waits for its fix, run the others by themselves with
 `--operation a,b`, and give their evidence to `generate`.
 
-Exit codes: 0 the evidence qualifies the client, 2 no TypeScript 6 or later, 3 the output is not the client of the contract, 5
-verdict failed, 6 the client does not compile or a runner could not be started, 7 without `--allow-execute-adapters`.
+Exit codes: 0 the evidence qualifies the client, 2 no TypeScript 6 or later, 3 the output is not the client of the contract or the
+application is not the one the contract was exported from, 5 verdict failed, 6 the client does not compile or a runner could not
+be started, 7 without `--allow-execute-adapters`.
 
 ## A client the bundler compiles
 

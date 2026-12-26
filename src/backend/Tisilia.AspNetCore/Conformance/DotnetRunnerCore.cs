@@ -41,6 +41,11 @@ public sealed class DotnetRunnerCore
             {
                 var (adapter, use) = Adapter(request);
                 var value = Read(DomainAst.ToJsonText(request.Inputs[0]), adapter.ClrType, OptionsOf(adapter));
+                if (value is not null && ReadAsBaseType(request.Inputs[0], value, adapter))
+                {
+                    throw new RunnerFailureException(RunnerFailureCode.Codec, RunnerProtocol.ReadAsBaseType);
+                }
+
                 return _projector.Project(value, use, adapter.Options, adapter.ProfileId);
             }
 
@@ -378,6 +383,20 @@ public sealed class DotnetRunnerCore
         });
     }
 
+    /// <summary>
+    /// Whether the server read a body that names none of its derived types as the base type. System.Text.Json does so for a body without a discriminator where the base type
+    /// can be created, and with IgnoreUnrecognizedTypeDiscriminators for one it does not know (PolymorphicTypeResolver and
+    /// JsonConverter.ResolvePolymorphicConverter, v11.0.0). To the contract neither body is a value.
+    /// </summary>
+    private static bool ReadAsBaseType(JsonValue wire, object value, RunnerAdapter adapter)
+        => value.GetType() == adapter.ClrType && adapter.Options.GetTypeInfo(adapter.ClrType).PolymorphismOptions is { } polymorphism
+            && !(wire is JsonObjectValue body && DomainAst.Entry(body, polymorphism.TypeDiscriminatorPropertyName) is { } tag && polymorphism.DerivedTypes.Any(derived => derived.TypeDiscriminator switch
+            {
+                string name => tag is JsonStringValue text && text.Value == name,
+                int number => tag is JsonNumberValue text && text.Text == number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                _ => false,
+            }));
+
     private static object? Read(string json, Type type, JsonSerializerOptions options)
     {
         try
@@ -387,6 +406,11 @@ public sealed class DotnetRunnerCore
         catch (JsonException e)
         {
             throw new RunnerFailureException(RunnerFailureCode.Codec, "codec.read", e.Path ?? "");
+        }
+        catch (Exception e) when (TypeRefusal.Of(e) is { } refusal)
+        {
+            // not a refusal of the serializer, which a server answers as an invalid body: what a type throws fails the request
+            throw new RunnerFailureException(RunnerFailureCode.Internal, RunnerProtocol.RefusedBody + refusal);
         }
         catch (NotSupportedException)
         {

@@ -16,8 +16,8 @@ namespace Tisilia.AspNetCore.Conformance;
 /// Trusted factory that builds CLR values from projected domain ASTs. It is deliberately not the
 /// HTTP body reader: the AST is rewritten by the contract model (extension entries inlined, discriminators first, the names a name-domain
 /// enum holds as their values) and deserialized with a copy of the profile options in which paired types are constructed by their
-/// registration's <c>Construct</c> delegate, enums are read from their integers whatever their converter reads, and numbers/named
-/// literals are accepted in their canonical AST forms.
+/// registration's <c>Construct</c> delegate, enums are read from their integers whatever their converter reads, numbers/named
+/// literals are accepted in their canonical AST forms, and the types System.Text.Json only writes are made too (<see cref="WrittenTypes"/>).
 /// </summary>
 public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<PairedCodecRegistration> paired)
 {
@@ -37,14 +37,28 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
         {
             throw new RunnerFailureException(RunnerFailureCode.InvalidInput, "factory.construct", e.Path ?? "");
         }
-        catch (NotSupportedException)
+        catch (Exception e) when (TypeRefusal.Of(e) is { } refusal)
         {
-            throw new RunnerFailureException(RunnerFailureCode.Contract, "factory.unsupported-clr-type");
+            // the server has no such value: its own code does not take it
+            throw new RunnerFailureException(RunnerFailureCode.InvalidInput, RunnerProtocol.RefusedValue + refusal);
+        }
+        catch (NotSupportedException e)
+        {
+            throw new RunnerFailureException(RunnerFailureCode.Contract, RunnerProtocol.UnsupportedType + (NamedType(e.Message) is { } type ? "@" + type : ""));
         }
         catch (InvalidOperationException)
         {
             throw new RunnerFailureException(RunnerFailureCode.Contract, "factory.invalid-metadata");
         }
+    }
+
+    /// <summary>The type that a message of System.Text.Json names: "… Type 'Shop.Order'. Path: …", "The collection type 'Shop.Lines' is abstract, …".</summary>
+    private static string? NamedType(string message)
+    {
+        const string Before = "ype '";
+        var start = message.IndexOf(Before, StringComparison.Ordinal);
+        var end = start < 0 ? -1 : message.IndexOf('\'', start + Before.Length);
+        return end < 0 ? null : message[(start + Before.Length)..end];
     }
 
     /// <summary>
@@ -148,6 +162,8 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
         {
             NumberHandling = source.NumberHandling | JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.AllowNamedFloatingPointLiterals,
         };
+        var written = new WrittenTypes(source);
+        o.Converters.Insert(0, written);
         var typeLevel = paired.Where(p => IsTypeLevel(source, p)).ToList();
         // before the application's own converters, which may read names alone; after the paired ones, which are inserted before it
         o.Converters.Insert(0, new EnumDomainConverterFactory(typeLevel.Select(p => p.ClrType).ToHashSet()));
@@ -165,7 +181,7 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
             o.Converters.Insert(0, new PairedDomainConverterFactory(root));
         }
 
-        o.TypeInfoResolver = (source.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()).WithAddedModifier(SwapMemberConverters);
+        o.TypeInfoResolver = (source.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()).WithAddedModifier(SwapMemberConverters).WithAddedModifier(written.Modify);
         o.MakeReadOnly(populateMissingResolver: true);
         return o;
     }
@@ -266,8 +282,9 @@ public sealed class PairedDomainConverter<T>(PairedCodecRegistration registratio
         {
             return (T)registration.Construct!(ast);
         }
-        catch (Exception e) when (e is InvalidCastException or FormatException or OverflowException or ArgumentException or InvalidOperationException)
+        catch (Exception e)
         {
+            // the registration takes less than the TypeScript domain rule of its module, whatever it throws: a finding, and not a value to leave out
             throw new JsonException("paired domain factory rejected the value: " + e.GetType().Name);
         }
     }

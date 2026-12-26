@@ -51,6 +51,15 @@ request leaves it out, in a type with `required` members too, where it did not s
 An assembly that holds handlers has to be compiled with the source generator of this version. For one that was compiled with an
 earlier version, export says so (SV34).
 
+`conformance` builds and starts the Debug configuration, as `export` does, or the one `--configuration` names. It took the one
+that the project or a `Configuration` variable sets: pass that one now. `export` and `doctor` exit with 3 for an application
+that cannot be exported, also when its `Main` returns 0.
+
+### Added
+
+- `conformance` takes `--configuration`, as `export` does. A registration that names an assembly of the application below
+  `bin/Release` needs it on both commands.
+
 ### Changed
 
 - Export warns about a response that the source of a handler shows and its declarations lack (SV34), when they declare a
@@ -111,6 +120,13 @@ earlier version, export says so (SV34).
 - The client read the null that a lambda returned as a `codec-failure`.
 - The client sent an enum value that no member defines, and took an integer from the server, where the converter reads and writes
   names alone.
+- `conformance` reported failures for applications that agree with their contract: with a base type that can be created, which
+  System.Text.Json reads from a body without a discriminator, a set or a stack of objects in a response, a type whose
+  constructor or setter refuses a null or another value, and a collection in a response that System.Text.Json writes and does
+  not read, such as `ReadOnlyCollection<T>`. A failure that a type of the application causes names the exception and the type.
+- `conformance` did not find the application of a project that names its framework in `TargetFrameworks`.
+- When the `Main` of an application returns an exit code of its own, `export` asked whether an application with errors calls
+  `AddTisilia`, and `doctor` exited with 0 although it reported blockers.
 
 ## [0.12.0-alpha] - 2026-12-24
 

@@ -413,6 +413,79 @@ public sealed class CliTests : IDisposable
         Assert.Contains("before it wrote diagnostics", result.Stderr, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// An application as far as <c>dotnet run --no-build</c> sees one, in the folder app: a project with a command to run. Node plays the application, and does what
+    /// <paramref name="script"/> says.
+    /// </summary>
+    private void PlaceApplication(string script)
+    {
+        var app = Path.Combine(_dir, "app");
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(app, "app.proj"), """
+            <Project>
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <RunCommand>node</RunCommand>
+                <RunArguments>"$(MSBuildProjectDirectory)/app.mjs"</RunArguments>
+              </PropertyGroup>
+              <Target Name="ComputeRunArguments" />
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(app, "app.mjs"), "import { writeFileSync } from 'node:fs';\n" + script);
+    }
+
+    /// <summary>The export host sets the exit code 3, and a Main that ends with <c>return 0</c> replaces it.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public void Export_reports_the_errors_of_the_application_whatever_its_Main_returns(int returned)
+    {
+        PlaceApplication($$"""
+            writeFileSync(process.env.TISILIA_EXPORT_DIAGNOSTICS, '[{"code":"TIS3005","severity":"warning","message":"w"},{"code":"TIS3005","severity":"error","message":"e"}]');
+            process.exit({{returned}});
+            """);
+        var contract = Path.Combine(_dir, "app", "tisilia.contract.json");
+        File.WriteAllText(contract, "{}");
+        var result = Run("export", "--project", "app", "--allow-execute-project", "--no-build");
+        Assert.Equal(ExitCodes.SemanticOrUnsupported, result.ExitCode);
+        Assert.Contains("the application was not exported: 1 error(s), see ", result.Stderr, StringComparison.Ordinal);
+        Assert.Contains("tisilia.contract.json.diagnostics.json", result.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("AddTisilia", result.Stderr, StringComparison.Ordinal);
+        Assert.Equal("{}", File.ReadAllText(contract));
+    }
+
+    [Theory]
+    // what fails as the application stops, or a Main with an exit code of its own, says nothing about the contract
+    [InlineData("""writeFileSync(process.env.TISILIA_EXPORT_DIAGNOSTICS, '[]'); writeFileSync(process.env.TISILIA_EXPORT_OUTPUT, '{"format":"x"}'); process.exit(1);""", ExitCodes.Success, "after that the application exited with 1")]
+    // a write that ended early, such as on a full disk: the export host sets 6, and Main returns 0
+    [InlineData("""writeFileSync(process.env.TISILIA_EXPORT_DIAGNOSTICS, '[]'); writeFileSync(process.env.TISILIA_EXPORT_OUTPUT, '{"format":'); process.exit(0);""", ExitCodes.ExternalProcessFailed, "did not write the contract, in which it found no error")]
+    // a Main that catches what ends it, or an application without Tisilia that ends by itself
+    [InlineData("process.exit(0);", ExitCodes.ExternalProcessFailed, "It ended before it had started, or it does not call AddTisilia")]
+    [InlineData("process.exit(1);", ExitCodes.ExternalProcessFailed, "export host exited with 1 before it wrote diagnostics; the application's output above says why")]
+    public void Export_ends_by_what_the_application_wrote(string script, int exitCode, string said)
+    {
+        PlaceApplication(script);
+        var result = Run("export", "--project", "app", "--allow-execute-project", "--no-build");
+        Assert.Equal(exitCode, result.ExitCode);
+        Assert.Contains(said, result.Stderr, StringComparison.Ordinal);
+        Assert.Equal(exitCode == ExitCodes.Success, File.Exists(Path.Combine(_dir, "app", "tisilia.contract.json")));
+        Assert.Empty(Directory.GetFiles(Path.Combine(_dir, "app"), "*.exporting"));
+    }
+
+    [Theory]
+    [InlineData(0, ExitCodes.SemanticOrUnsupported)]
+    [InlineData(1, ExitCodes.Success)]
+    public void Doctor_exits_by_its_report_whatever_the_Main_of_the_application_returns(int returned, int reported)
+    {
+        PlaceApplication($$"""
+            writeFileSync(process.env.TISILIA_DOCTOR_OUTPUT, JSON.stringify({ format: 'tisilia.doctor-report', version: '{{TisiliaJson.DraftVersion}}', exitCode: {{reported}} }));
+            process.exit({{returned}});
+            """);
+        var result = Run("doctor", "--project", "app", "--allow-execute-project", "--no-build", "--format", "json");
+        Assert.Equal(reported, result.ExitCode);
+        Assert.Equal(reported, JsonNode.Parse(result.Stdout)!["exitCode"]!.GetValue<int>());
+    }
+
     [Theory]
     [InlineData(0xF8)]
     [InlineData(0x8A2D, 0x5B9A)]
@@ -438,12 +511,8 @@ public sealed class CliTests : IDisposable
     [InlineData(true)]
     public void Conformance_finds_an_application_under_a_folder_named_outside_ASCII(bool byProjectFile)
     {
-        InitFixtureProject();
-        PlaceModuleAssemblies();
-        // the files of a compiled client, and an application as far as this goes: a project whose TargetPath is a file that exists
-        Directory.CreateDirectory(Path.Combine(_dir, "web", "generated"));
-        File.WriteAllText(Path.Combine(_dir, "web", "generated", "index.js"), "");
-        File.WriteAllText(Path.Combine(_dir, "web", "generated", "registry.js"), "");
+        PlaceCompiledClient();
+        // an application as far as this goes: a project whose TargetPath is a file that exists
         var word = string.Concat(new[] { 0x8A2D, 0x5B9A }.Select(char.ConvertFromUtf32));
         var app = Path.Combine(_dir, word);
         Directory.CreateDirectory(app);
@@ -458,6 +527,65 @@ public sealed class CliTests : IDisposable
         Assert.Equal(ExitCodes.ExternalProcessFailed, result.ExitCode);
         Assert.DoesNotContain("could not resolve the application's TargetPath", result.Stderr, StringComparison.Ordinal);
         Assert.Contains("tisilia conformance: session ", result.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>The evidence names the assemblies the contract names: conformance has to run the configuration that export ran, and both take Debug by default.</summary>
+    [Theory]
+    [InlineData(null, "Debug")]
+    [InlineData("Release", "Release")]
+    public void Conformance_builds_and_starts_the_application_in_the_configuration_it_is_given(string? given, string used)
+    {
+        PlaceCompiledClient();
+        Directory.CreateDirectory(Path.Combine(_dir, "app"));
+        File.WriteAllText(Path.Combine(_dir, "app", "app.proj"), """
+            <Project DefaultTargets="Build">
+              <PropertyGroup><TargetPath>$([System.IO.Path]::Combine($(MSBuildProjectDirectory), 'bin', $(Configuration), 'app.dll'))</TargetPath></PropertyGroup>
+              <Target Name="Restore" />
+              <Target Name="Build"><WriteLinesToFile File="$(TargetPath)" Lines="not an assembly" /></Target>
+            </Project>
+            """);
+        (int ExitCode, string Stdout, string Stderr) Conformance(params string[] more)
+            => Run(["conformance", "--config", "tisilia.json", "--project", "app", "--allow-execute-adapters", "--operation", "users.get", .. given is null ? [] : new[] { "--configuration", given }, .. more]);
+        var before = Conformance("--no-build");
+        Assert.Equal(ExitCodes.ExternalProcessFailed, before.ExitCode);
+        Assert.Contains($"the application is not built in configuration '{used}': there is no ", before.Stderr, StringComparison.Ordinal);
+
+        // nothing here is an application, so neither runner starts: the command gets to them once it has found the file
+        var result = Conformance();
+        Assert.Contains("tisilia conformance: session ", result.Stderr, StringComparison.Ordinal);
+        Assert.Equal([used], Directory.GetDirectories(Path.Combine(_dir, "app", "bin")).Select(Path.GetFileName));
+    }
+
+    /// <summary><c>dotnet run</c>, and with it export, starts a project that lists one framework, whose TargetPath MSBuild gives for that framework only.</summary>
+    [Theory]
+    [InlineData(" net11.0 ", "tisilia conformance: session ")]
+    [InlineData("net10.0;net11.0", "the project has several target frameworks (net10.0, net11.0)")]
+    [InlineData("", "could not resolve the application's TargetPath: the project has none")]
+    public void Conformance_takes_a_project_that_lists_one_target_framework(string frameworks, string said)
+    {
+        PlaceCompiledClient();
+        var app = Path.Combine(_dir, "app");
+        Directory.CreateDirectory(app);
+        File.WriteAllText(Path.Combine(app, "app.proj"), $$"""
+            <Project>
+              <PropertyGroup><TargetFrameworks>{{frameworks}}</TargetFrameworks></PropertyGroup>
+              <PropertyGroup Condition="'$(TargetFramework)' != ''"><TargetPath>$([System.IO.Path]::Combine($(MSBuildProjectDirectory), '$(TargetFramework).dll'))</TargetPath></PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(app, "net11.0.dll"), "not an assembly");
+        var result = Run("conformance", "--config", "tisilia.json", "--project", "app", "--allow-execute-adapters", "--no-build", "--operation", "users.get");
+        Assert.Equal(ExitCodes.ExternalProcessFailed, result.ExitCode);
+        Assert.Contains(said, result.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>The fixture project with the files of a compiled client, which conformance only starts.</summary>
+    private void PlaceCompiledClient()
+    {
+        InitFixtureProject();
+        PlaceModuleAssemblies();
+        Directory.CreateDirectory(Path.Combine(_dir, "web", "generated"));
+        File.WriteAllText(Path.Combine(_dir, "web", "generated", "index.js"), "");
+        File.WriteAllText(Path.Combine(_dir, "web", "generated", "registry.js"), "");
     }
 
     /// <summary>The assemblies the contract's modules name are not here: a file stands at each one's path, with its digest in the contract.</summary>
