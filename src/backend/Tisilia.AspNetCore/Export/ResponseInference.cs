@@ -17,7 +17,7 @@ namespace Tisilia.AspNetCore.Export;
 
 /// <summary>
 /// The responses Tisilia's source generator read from an operation's handler, which the exporter uses for an endpoint that declares
-/// none. The generator compiles them into the handler's assembly as <c>Tisilia.Generated.TisiliaResponseInference</c>.
+/// no success. The generator compiles them into the handler's assembly as <c>Tisilia.Generated.TisiliaResponseInference</c>.
 /// </summary>
 /// <remarks>
 /// Each inferred response is the response type ApiExplorer would list had the endpoint declared it the typed way. A minimal API
@@ -30,12 +30,15 @@ namespace Tisilia.AspNetCore.Export;
 internal static class ResponseInference
 {
     private const string ClassName = "Tisilia.Generated.TisiliaResponseInference";
-    private const int Format = 1;
+    private const int Format = 2;
     private static readonly ConditionalWeakTable<Assembly, Registry> Registries = [];
     private static readonly MethodInfo PopulateMethod = typeof(ResponseInference).GetMethod(nameof(Populate), BindingFlags.NonPublic | BindingFlags.Static)!;
 
-    /// <summary>The inferred responses, or why there are none.</summary>
-    internal sealed record Outcome(List<ApiResponseType>? Responses, string? Failure);
+    /// <summary>
+    /// The responses the source shows, or why it does not show all of them: an ActionResult&lt;T&gt; action has both when one of its
+    /// paths cannot be read. <paramref name="NotGenerated"/> is the handler's assembly when no generator ran for it.
+    /// </summary>
+    internal sealed record Outcome(List<ApiResponseType>? Responses, string? Failure, string? NotGenerated = null);
 
     /// <summary>A ControllerBase helper that writes a value, which MVC writes with the value's own type; a null status code is one the source does not fix.</summary>
     internal sealed record HelperWrite(int? Status, string Helper);
@@ -66,7 +69,7 @@ internal static class ResponseInference
         var registry = Registries.GetValue(assembly, Registry.Load);
         if (registry.Failure is { } unavailable)
         {
-            return new(null, unavailable);
+            return new(null, unavailable, registry.NotGenerated ? assembly.GetName().Name : null);
         }
 
         var declared = registry.Operations.Where(o => o.Id == operationId).ToList();
@@ -87,18 +90,17 @@ internal static class ResponseInference
         }
 
         var entry = matching[0];
-        if (entry.Failure is { } failure)
+        var failure = entry.Failure is null ? null : $"{entry.Failure} ({entry.FailureAt})";
+        if (failure is not null && entry.Flavor != "mvc-typed")
         {
-            return new(null, $"{failure} ({entry.FailureAt})");
+            return new(null, failure);
         }
 
-        var isMvc = description.ActionDescriptor is ControllerActionDescriptor;
-        if (entry.Flavor != (isMvc ? "mvc" : "minimal"))
-        {
-            return new(null, isMvc ? "the action returns IResult, which MVC writes with the minimal API JSON options" : "the handler returns IActionResult, which a minimal API writes as a JSON object");
-        }
-
-        return isMvc ? Mvc(entry, (ControllerActionDescriptor)description.ActionDescriptor, services) : Minimal(entry, handler);
+        // an IResult writes itself, from a minimal API and from an MVC action alike (HttpActionResult, aspnetcore v11.0.0)
+        var outcome = entry.Flavor == "minimal" ? Minimal(entry, handler)
+            : description.ActionDescriptor is ControllerActionDescriptor action ? Mvc(entry, handler, action, services)
+            : new(null, "the handler returns IActionResult, which a minimal API writes as a JSON object");
+        return outcome with { Failure = outcome.Failure ?? failure };
     }
 
     private static Outcome Minimal(Entry entry, System.Reflection.MethodInfo handler)
@@ -154,10 +156,10 @@ internal static class ResponseInference
             }
         }
 
-        return Distinct(responses);
+        return new(responses, null);
     }
 
-    private static Outcome Mvc(Entry entry, ControllerActionDescriptor action, IServiceProvider services)
+    private static Outcome Mvc(Entry entry, System.Reflection.MethodInfo handler, ControllerActionDescriptor action, IServiceProvider services)
     {
         // ControllerBase's helpers are virtual: the controller that runs the action must not replace one the action calls
         var controller = action.ControllerTypeInfo.AsType();
@@ -176,14 +178,6 @@ internal static class ResponseInference
             return new(null, "Problem() and ValidationProblem() take their status code from the application's own ProblemDetailsFactory");
         }
 
-        var formatters = services.GetService<IOptions<MvcOptions>>()?.Value.OutputFormatters.OfType<IApiResponseTypeMetadataProvider>().ToList() ?? [];
-        // [Produces] on the action or its controller, in filter order, each narrowing what the previous allowed (ApiResponseTypeProvider)
-        var declared = new MediaTypeCollection();
-        foreach (var provider in action.FilterDescriptors.Select(f => f.Filter).OfType<IApiResponseMetadataProvider>().Where(p => p is not ProducesResponseTypeAttribute))
-        {
-            provider.SetContentTypes(declared);
-        }
-
         var responses = new List<ApiResponseType>();
         foreach (var inferred in entry.Responses)
         {
@@ -193,6 +187,8 @@ internal static class ResponseInference
                 "problem" => typeof(ProblemDetails),
                 "validation" => typeof(ValidationProblemDetails),
                 "text" => typeof(string),
+                // the value of an ActionResult<T> action, or one it passes to Ok(value)
+                "returned" => TisiliaContractExporter.UnwrapAwaitable(handler.ReturnType).GetGenericArguments()[0],
                 _ => inferred.Body,
             };
             if (type is null || (inferred.Kind == "text" && inferred.Media is null))
@@ -200,83 +196,78 @@ internal static class ResponseInference
                 return new(null, $"the source records a {inferred.Kind} response without its body or media type");
             }
 
-            var response = new ApiResponseType { StatusCode = inferred.Status!.Value, Type = type };
             if (inferred.Kind == "text")
             {
                 // ContentResult writes its own content type, past the formatters
+                var response = new ApiResponseType { StatusCode = inferred.Status!.Value, Type = type };
                 response.ApiResponseFormats.Add(new ApiResponseFormat { MediaType = inferred.Media! });
+                responses.Add(response);
             }
-            else if (type != typeof(void))
+            else
             {
-                foreach (var contentType in declared.Count == 0 ? [null] : declared.Cast<string?>())
-                {
-                    var supported = false;
-                    foreach (var formatter in formatters)
-                    {
-                        if (formatter.GetSupportedContentTypes(contentType!, type) is not { } media)
-                        {
-                            continue;
-                        }
-
-                        supported = true;
-                        foreach (var m in media)
-                        {
-                            response.ApiResponseFormats.Add(new ApiResponseFormat { Formatter = (IOutputFormatter)formatter, MediaType = m });
-                        }
-                    }
-
-                    if (!supported && contentType is not null)
-                    {
-                        response.ApiResponseFormats.Add(new ApiResponseFormat { MediaType = contentType });
-                    }
-                }
+                responses.Add(Formatted(inferred.Status!.Value, type, action, services));
             }
-
-            responses.Add(response);
         }
 
-        return Distinct(responses);
+        return new(responses, null);
     }
 
     /// <summary>
-    /// One response per status code, in the order ApiExplorer lists a Results&lt;…&gt; union of the return paths: by status code
-    /// (EndpointMetadataApiDescriptionProvider and ApiResponseTypeProvider, aspnetcore v11.0.0). Two paths may write one status code
-    /// only with one body and one media type.
+    /// A response an MVC action writes through the output formatters, with the media types ApiExplorer gives it: those of [Produces] on
+    /// the action or its controller, in filter order, each narrowing what the previous allowed, else each formatter's.
     /// </summary>
-    private static Outcome Distinct(List<ApiResponseType> responses)
+    public static ApiResponseType Formatted(int status, Type type, ControllerActionDescriptor action, IServiceProvider services)
     {
-        var distinct = new List<ApiResponseType>();
-        foreach (var response in responses)
+        var response = new ApiResponseType { StatusCode = status, Type = type };
+        if (type == typeof(void))
         {
-            if (distinct.Find(r => r.StatusCode == response.StatusCode) is not { } existing)
+            return response;
+        }
+
+        var formatters = services.GetService<IOptions<MvcOptions>>()?.Value.OutputFormatters.OfType<IApiResponseTypeMetadataProvider>().ToList() ?? [];
+        var declared = new MediaTypeCollection();
+        foreach (var provider in action.FilterDescriptors.Select(f => f.Filter).OfType<IApiResponseMetadataProvider>().Where(p => p is not ProducesResponseTypeAttribute))
+        {
+            provider.SetContentTypes(declared);
+        }
+
+        foreach (var contentType in declared.Count == 0 ? [null] : declared.Cast<string?>())
+        {
+            var supported = false;
+            foreach (var formatter in formatters)
             {
-                distinct.Add(response);
-                continue;
+                if (formatter.GetSupportedContentTypes(contentType!, type) is not { } media)
+                {
+                    continue;
+                }
+
+                supported = true;
+                foreach (var m in media)
+                {
+                    response.ApiResponseFormats.Add(new ApiResponseFormat { Formatter = (IOutputFormatter)formatter, MediaType = m });
+                }
             }
 
-            if (existing.Type != response.Type || !existing.ApiResponseFormats.Select(f => f.MediaType).SequenceEqual(response.ApiResponseFormats.Select(f => f.MediaType), StringComparer.OrdinalIgnoreCase))
+            if (!supported && contentType is not null)
             {
-                return new(null, $"status {response.StatusCode} is written with {Describe(existing)} on one path and {Describe(response)} on another");
+                response.ApiResponseFormats.Add(new ApiResponseFormat { MediaType = contentType });
             }
         }
 
-        // a stable sort: one response per status code is left, so the status code alone orders them
-        return new(distinct.OrderBy(r => r.StatusCode).ToList(), null);
-
-        static string Describe(ApiResponseType response) => response.Type is null || response.Type == typeof(void) ? "no body" : response.Type.Name;
+        return response;
     }
 
     private static void Populate<T>(System.Reflection.MethodInfo method, EndpointBuilder builder) where T : IEndpointMetadataProvider =>
         T.PopulateMetadata(method, builder);
 
-    private sealed record Registry(IReadOnlyList<Entry> Operations, string? Failure)
+    private sealed record Registry(IReadOnlyList<Entry> Operations, string? Failure, bool NotGenerated = false)
     {
         public static Registry Load(Assembly assembly)
         {
             var name = assembly.GetName().Name;
             if (assembly.GetType(ClassName, throwOnError: false) is not { } type)
             {
-                return new([], $"Tisilia's source generator did not run for {name}: the project that defines the handler reads the responses only when it references Kkdev92.Tisilia.AspNetCore itself");
+                return new([], $"Tisilia's source generator did not run for {name}: the project that defines the handler reads the responses only when it references Kkdev92.Tisilia.AspNetCore itself", NotGenerated: true);
             }
 
             const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;

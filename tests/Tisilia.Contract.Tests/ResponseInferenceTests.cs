@@ -165,7 +165,6 @@ public sealed class ResponseInferenceTests : IDisposable
     [InlineData(typeof(NullValueController), "Ok(null) is written as 204 No Content")]
     [InlineData(typeof(FileController), "writes a file")]
     [InlineData(typeof(ModelStateController), "writes the ModelStateDictionary as a SerializableError")]
-    [InlineData(typeof(MinimalResultController), "the action returns IResult, which MVC writes with the minimal API JSON options")]
     [InlineData(typeof(OverridingController), "OverridingController overrides ControllerBase.Ok, which the action calls")]
     [InlineData(typeof(PolymorphicController), "status 200 is written by Ok(value), which MVC writes with the value's own type, so a value of a type derived from InferredShape has no discriminator")]
     public async Task An_action_whose_responses_the_source_does_not_fix_is_reported(Type controller, string reason)

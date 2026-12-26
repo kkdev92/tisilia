@@ -262,7 +262,7 @@ public sealed class XmlBodyController : ControllerBase
     [HttpPost("/xml/record")]
     [TisiliaOperation("xml.record")]
     [Consumes("application/xml")]
-    public ActionResult<long> Record([FromBody] XmlRecord value) => value.Value;
+    public long Record([FromBody] XmlRecord value) => value.Value;
 
 }
 

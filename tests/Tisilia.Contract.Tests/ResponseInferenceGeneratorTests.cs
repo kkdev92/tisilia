@@ -72,12 +72,83 @@ public sealed class ResponseInferenceGeneratorTests
             }
             public sealed class TodosController : ControllerBase
             {
-                [TisiliaOperation("action")]
-                public ActionResult<Todo> Get() => new Todo(1);
+                [TisiliaOperation("value-action")]
+                public Todo Get() => new Todo(1);
+
+                [TisiliaOperation("union-action")]
+                public Results<Ok<Todo>, NotFound> Find() => TypedResults.NotFound();
             }
             """);
         Assert.Null(run.Generated);
     }
+
+    [Theory]
+    // the value itself, through the conversion or the constructor that takes it: the T of the action with 200
+    [InlineData("new Todo(1)", "returned 200")]
+    [InlineData("(Todo?)null", "returned 200")]
+    [InlineData("new ActionResult<Todo>(new Todo(1))", "returned 200")]
+    [InlineData("Ok(new Todo(1))", "returned 200")]
+    [InlineData("Ok(new Special())", "returned 200")]
+    [InlineData("Ok((object)new Todo(1))", "returned 200")]
+    [InlineData("(ActionResult<Todo>)NotFound()", "none 404")]
+    [InlineData("new ActionResult<Todo>(NotFound())", "none 404")]
+    [InlineData("CreatedAtAction(\"Get\", new { id = 1 }, new Todo(1))", "value 201")]
+    [InlineData("Find() ?? (ActionResult<Todo>)NotFound()", "returned 200, none 404")]
+    [InlineData("Find() is { } todo ? todo : NotFound()", "returned 200, none 404")]
+    [InlineData("Find() is { } todo ? new ActionResult<Todo>(todo) : throw new InvalidOperationException()", "returned 200")]
+    public void The_paths_of_an_ActionResult_of_T_are_recorded_with_its_value(string expression, string responses)
+    {
+        var operation = Assert.Single(RunAction("ActionResult<Todo>", expression).Operations);
+        Assert.Equal(("mvc-typed", (string?)null), (operation.Flavor, operation.Failure));
+        Assert.Equal(responses, Kinds(operation));
+    }
+
+    [Theory]
+    [InlineData("ActionResult<Todo>", "Ok(\"text\")", "Ok(\"text\") passes string, which is not the Todo the action declares")]
+    [InlineData("ActionResult<Todo>", "Forbid()", "leaves the response to an authentication handler")]
+    // ActionResult<T>.Convert takes the status code from the Status of a ProblemDetails
+    [InlineData("ActionResult<ProblemDetails>", "new ProblemDetails()", "it returns new ProblemDetails(), a ProblemDetails, which sets the status code itself")]
+    [InlineData("ActionResult<object>", "new ValidationProblemDetails()", "it returns new ValidationProblemDetails(), a ProblemDetails, which sets the status code itself")]
+    public void A_path_of_an_ActionResult_of_T_that_T_does_not_describe_is_reported(string result, string expression, string reason) =>
+        Assert.Contains(reason, Assert.Single(RunAction(result, expression).Operations).Failure, StringComparison.Ordinal);
+
+    [Fact]
+    public void The_other_paths_of_an_ActionResult_of_T_are_kept_beside_one_that_is_not_read()
+    {
+        var operation = Assert.Single(RunAction("ActionResult<Todo>", "Find() is { } todo ? todo : DateTime.Now.Ticks > 0 ? NotFound() : Forbid()").Operations);
+        Assert.Contains("Forbid()", operation.Failure, StringComparison.Ordinal);
+        Assert.Equal("returned 200, none 404", Kinds(operation));
+    }
+
+    [Theory]
+    // object says as little as IActionResult: a value is described by the type it has in the source
+    [InlineData("Ok(new Todo(1))", "value 200")]
+    [InlineData("new Todo(1)", "value 200")]
+    [InlineData("NotFound()", "none 404")]
+    public void An_ActionResult_of_object_is_read_as_an_IActionResult(string expression, string responses)
+    {
+        var operation = Assert.Single(RunAction("ActionResult<object>", expression).Operations);
+        Assert.Equal(("mvc", (string?)null), (operation.Flavor, operation.Failure));
+        Assert.Equal(responses, Kinds(operation));
+    }
+
+    private static GeneratorRun RunAction(string result, string expression) => Run($$"""
+        public record Todo(int Id);
+        public sealed record Special() : Todo(2);
+        public sealed class TodosController : ControllerBase
+        {
+            [TisiliaOperation("action")]
+            public {{result}} Get() => {{expression}};
+
+            private static Todo? Find() => null;
+        }
+        """);
+
+    private static string Kinds(Recorded operation) => string.Join(", ", operation.Responses.Select(r =>
+    {
+        using var response = JsonDocument.Parse(r);
+        return response.RootElement.GetProperty("kind").GetString() + " " + response.RootElement.GetProperty("status").GetInt32();
+    }));
 
     [Fact]
     public void Return_statements_of_functions_written_inside_the_handler_are_theirs()

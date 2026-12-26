@@ -40,7 +40,7 @@ public sealed class CommonProblemResponsesTests : IDisposable
         var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
         Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
         // a ProblemHttpResult whose statuses the group declares is described
-        Assert.DoesNotContain(export.Diagnostics.Items, d => d.Rule == "SV34");
+        Assert.DoesNotContain(export.Diagnostics.Items, d => d.RelatedIds.Contains("items.get"));
         var index = export.Index!;
 
         foreach (var operation in new[] { "items.get", "items.create", "orders.get" })

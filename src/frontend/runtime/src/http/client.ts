@@ -533,9 +533,9 @@ async function fetchWithinBudget(operation: OperationDescriptor, args: unknown, 
       return { kind: "transport-failure", operationId: operation.id, reason: "request-encoding", message: "credential provider failed or supplied invalid credential headers" };
     }
   }
-  const acceptable = operation.responses
-    .map((r) => (r.body.kind === "none" ? undefined : r.body.mediaType))
-    .filter((m): m is string => m !== undefined);
+  // MVC writes a string as the first of these that a string can be, and JSON is one: the text types go first, which no other value can be
+  const acceptable = [...operation.responses.filter((r) => r.body.kind === "text"), ...operation.responses]
+    .flatMap((r) => (r.body.kind === "none" ? [] : [r.body.mediaType]));
   if (acceptable.length > 0 && !headers.some(([n]) => n === "accept")) {
     headers.push(["accept", [...new Set(acceptable)].join(", ")]);
   }

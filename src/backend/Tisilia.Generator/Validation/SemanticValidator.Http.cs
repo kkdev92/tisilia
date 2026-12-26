@@ -410,7 +410,8 @@ public sealed partial class SemanticValidator
     {
         var cases = new Dictionary<string, string>(StringComparer.Ordinal);
         var bodylessStatuses = new HashSet<int>();
-        var bodyStatuses = new HashSet<int>();
+        // a text, a file or a stream of events can be empty, which JSON and XML cannot
+        var possiblyEmpty = new HashSet<int>();
         for (var j = 0; j < op.Responses.Count; j++)
         {
             var r = op.Responses[j];
@@ -447,7 +448,6 @@ public sealed partial class SemanticValidator
                     }
 
                     caseKey = r.Status + "|" + (media?.Essence ?? json.MediaType);
-                    bodyStatuses.Add(r.Status);
                     if (HttpRules.IsBodylessStatus(r.Status) || op.Method == HttpMethodKind.HEAD)
                     {
                         Error(TisiliaCodes.BodylessStatusMismatch, "SV27", JsonPointer.Append(rp, "body"), $"operation '{op.Id}': case '{r.Id}' (status {r.Status}, {op.Method}) must be bodyless", [op.Id, r.Id]);
@@ -485,7 +485,7 @@ public sealed partial class SemanticValidator
                     }
 
                     caseKey = r.Status + "|" + (media?.Essence ?? text.MediaType);
-                    bodyStatuses.Add(r.Status);
+                    possiblyEmpty.Add(r.Status);
                     if (HttpRules.IsBodylessStatus(r.Status) || op.Method == HttpMethodKind.HEAD)
                     {
                         Error(TisiliaCodes.BodylessStatusMismatch, "SV27", JsonPointer.Append(rp, "body"), $"operation '{op.Id}': case '{r.Id}' (status {r.Status}, {op.Method}) must be bodyless", [op.Id, r.Id]);
@@ -511,7 +511,7 @@ public sealed partial class SemanticValidator
                 case SseResponseBody sse:
                 {
                     caseKey = r.Status + "|text/event-stream";
-                    bodyStatuses.Add(r.Status);
+                    possiblyEmpty.Add(r.Status);
                     if (sse.MediaType != "text/event-stream" || sse.DataFormat is not ("text" or "json"))
                     {
                         Error(TisiliaCodes.MediaTypeInvalid, "SV29", rp + "/body", "SSE requires text/event-stream and an explicit text or JSON data format", [op.Id, r.Id]);
@@ -555,7 +555,7 @@ public sealed partial class SemanticValidator
                 {
                     var media = HttpRules.ParseMediaType(binary.MediaType);
                     caseKey = r.Status + "|" + (media?.Essence ?? binary.MediaType);
-                    bodyStatuses.Add(r.Status);
+                    possiblyEmpty.Add(r.Status);
                     if (media is null || media.Type.Contains('*') || media.Subtype.Contains('*') || media.Essence == "text/event-stream")
                     {
                         Error(TisiliaCodes.MediaTypeInvalid, "SV29", rp + "/body/mediaType", "binary requires a concrete media type other than SSE", [op.Id, r.Id]);
@@ -578,7 +578,6 @@ public sealed partial class SemanticValidator
                 {
                     var media = HttpRules.ParseMediaType(xml.MediaType);
                     caseKey = r.Status + "|" + (media?.Essence ?? xml.MediaType);
-                    bodyStatuses.Add(r.Status);
                     if (!HttpRules.IsXmlMediaType(xml.MediaType))
                     {
                         Error(TisiliaCodes.MediaTypeInvalid, "SV29", rp + "/body/mediaType", $"operation '{op.Id}': XML media type '{xml.MediaType}' must be application/xml, text/xml or a concrete application/…+xml type with UTF-8 or no charset", [op.Id, r.Id]);
@@ -629,9 +628,10 @@ public sealed partial class SemanticValidator
             }
         }
 
-        foreach (var status in bodylessStatuses.Intersect(bodyStatuses))
+        foreach (var status in bodylessStatuses.Intersect(possiblyEmpty))
         {
-            Error(TisiliaCodes.AmbiguousResponseCase, "SV28", JsonPointer.Append(opPath, "responses"), $"operation '{op.Id}': status {status} has both a bodyless case and a body case; separate the execution paths or register an explicit disambiguating result adapter", [op.Id]);
+            Error(TisiliaCodes.AmbiguousResponseCase, "SV28", JsonPointer.Append(opPath, "responses"), $"operation '{op.Id}': status {status} has a bodyless case and a text, file or event stream case, which can be empty as well: the runtime could not tell an empty one from the other", [op.Id],
+                "answer one of them with another status code, or write a JSON body, which is never empty");
         }
     }
 
