@@ -70,6 +70,19 @@ describe("scalar codecs", () => {
     expect(Object.is(strict.decodeResponse!(parseJson("-0.0"), ctx), -0)).toBe(true);
   });
 
+  it.each(["float32", "float64"] as const)("%s takes a named literal as it is typed: a text in a field of its own, a JSON string in a JSON editor", (name) => {
+    const strict = scalarCodec<number>(name);
+    const named = scalarCodec<number>(name, { numbers: { readFromString: false, writeAsString: false, namedLiterals: true } });
+    for (const [text, value] of [["NaN", Number.NaN], ["Infinity", Number.POSITIVE_INFINITY], ["-Infinity", Number.NEGATIVE_INFINITY]] as const) {
+      for (const input of [text, parseJson(`"${text}"`)]) {
+        expect(named.parseRequestInput!(input, ctx)).toBe(value);
+        expect(() => strict.parseRequestInput!(input, ctx)).toThrow(CodecError);
+      }
+    }
+    expect(named.parseRequestInput!(parseJson('"1.5"'), ctx)).toBe(1.5);
+    expect(() => named.parseRequestInput!(parseJson('"nan"'), ctx)).toThrow(CodecError);
+  });
+
   it("string rejects lone surrogates and enforces UTF-16 length", () => {
     const c = scalarCodec<string>("string", { maxUtf16Length: 3 });
     expect(c.decodeResponse!(parseJson('"😀"'), ctx)).toBe("😀");

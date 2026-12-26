@@ -12,7 +12,20 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 A contract with a C# `union` needs the tools and the runtime of this version. The CLI of an earlier version generates no client
 from it (SV13), and an earlier `@kkdev92/tisilia-runtime` has no codec for it. Update the CLI, the NuGet packages and the npm
-packages together. The contract of an application without such a union keeps its hash.
+packages together.
+
+The contract of an application without such a union keeps its hash, unless a type in a request has a member with a setter and no
+getter of any kind. The contract then claims no round trip for those requests, which nothing could test (G1). Export it again and
+generate the clients again; the generated types stay as they are.
+
+Export stops with an error (SV19) in two cases that it overlooked. Both are of a request member that may be null and may be left
+out, where the server holds another value than null when the client leaves it out:
+
+- The getter of the member is not public.
+- The JSON options have a source-generated `JsonSerializerContext` alone, and it does not list the type of that value, such as the
+  `List<int>` of `IReadOnlyList<int>? Ids { get; set; } = new List<int> { 1 }`.
+
+The message says what to do, as it does for any other such member.
 
 ### Added
 
@@ -34,6 +47,15 @@ packages together. The contract of an application without such a union keeps its
   `{ "0": "x" }`.
 - The client snippet of the Explorer wrote the members of a polymorphic value that may be null without their types, such as `1n` in
   the place of `int64(1n)`, and did not compile.
+- `conformance` failed for an application whose JSON options have a source-generated `JsonSerializerContext` alone, such as one
+  that is published with Native AOT: with `codec.read-unsupported` and `codec.write-unsupported` for the keys of a dictionary, and
+  with `factory.unsupported-clr-type` for a collection that the server only writes. The context need not list the types that the
+  runner uses for these.
+- `conformance` failed with `projection.member-missing` for a type with a member that the server reads and never writes, because
+  its getter is not public, such as a password. The runner reads the value through that getter. Where the member has no getter of
+  any kind, export says that the value cannot be compared (SV19).
+- The Explorer refused `NaN`, `Infinity` and `-Infinity` in a JSON body, typed in the field of a number or as `"NaN"` in the JSON,
+  where the application reads them (`AllowNamedFloatingPointLiterals`).
 
 ## [0.13.0-alpha] - 2026-12-26
 

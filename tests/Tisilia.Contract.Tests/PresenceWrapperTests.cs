@@ -118,7 +118,7 @@ public sealed class PresenceWrapperTests : IDisposable
         var export = Export(app);
         var refusals = export.Diagnostics.Items.Where(d => d.Rule == "SV19" && d.Severity == DiagnosticSeverity.Error).ToList();
         // a member that every request has says nothing about the one that may be left out
-        Assert.Equal(["Defaulted.note", "DefaultedAfter.note"], refusals.Select(d => d.Message.Split('\'')[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(["Defaulted.note", "DefaultedAfter.note", "DefaultedInside.note"], refusals.Select(d => d.Message.Split('\'')[1]).Order(StringComparer.Ordinal));
         Assert.All(refusals, d => Assert.Contains("holds a present", d.Message, StringComparison.Ordinal));
     }
 
@@ -290,6 +290,7 @@ public sealed class PresenceWrapperTests : IDisposable
         {
             app.MapPost("/defaulted", (Defaulted body) => TypedResults.NoContent()).WithTisiliaOperation("defaulted");
             app.MapPost("/defaulted-after", (DefaultedAfter body) => TypedResults.NoContent()).WithTisiliaOperation("defaulted.after");
+            app.MapPost("/defaulted-inside", (DefaultedInside body) => TypedResults.NoContent()).WithTisiliaOperation("defaulted.inside");
         }
 
         if (elsewhere)
@@ -433,6 +434,11 @@ public sealed class PresenceWrapperTests : IDisposable
     {
         public required int Id { get; init; }
         public Maybe<string?> Note { get; init; } = Maybe<string?>.Of("set by the server");
+    }
+
+    public sealed class DefaultedInside
+    {
+        public Maybe<string?> Note { private get; init; } = Maybe<string?>.Of("set by the server");
     }
 
     public sealed class Room

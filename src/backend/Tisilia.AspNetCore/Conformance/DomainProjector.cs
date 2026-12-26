@@ -23,7 +23,7 @@ public sealed class RunnerFailureException(RunnerFailureCode code, string safeMe
 /// <summary>
 /// Explicit projection of a CLR value to the projected domain AST, driven by the contract model:
 /// scalars use the canonical text of <see cref="DomainAst"/>, object members are read through the profile's
-/// <see cref="System.Text.Json.Serialization.Metadata.JsonPropertyInfo"/> getters (member order of the model), paired
+/// <see cref="System.Text.Json.Serialization.Metadata.JsonPropertyInfo"/> (member order of the model), paired
 /// types use the registration's trusted <c>Project</c> delegate. Nothing is inferred from the CLR type alone.
 /// </summary>
 public sealed class DomainProjector(ContractIndex index, RunnerAdapterTable adapters)
@@ -129,21 +129,21 @@ public sealed class DomainProjector(ContractIndex index, RunnerAdapterTable adap
         foreach (var prop in shape.Properties)
         {
             var member = info.Properties.FirstOrDefault(p => string.Equals(p.Name, prop.Name, StringComparison.Ordinal));
-            if (member?.Get is null)
+            if (member is null && first && (tag ?? TagFor(model.Id)) is { } t)
             {
-                if (first && (tag ?? TagFor(model.Id)) is { } t)
-                {
-                    // the discriminator is not a CLR member; System.Text.Json writes it from the polymorphism metadata
-                    entries.Add((prop.Name, IsNumberUse(prop.Use) ? DomainAst.Number(t) : DomainAst.String(t)));
-                    first = false;
-                    continue;
-                }
-
-                throw new RunnerFailureException(RunnerFailureCode.Contract, "projection.member-missing", path + "/" + prop.Name);
+                // the discriminator is not a CLR member; System.Text.Json writes it from the polymorphism metadata
+                entries.Add((prop.Name, IsNumberUse(prop.Use) ? DomainAst.Number(t) : DomainAst.String(t)));
+                first = false;
+                continue;
             }
 
             first = false;
-            var held = member.Get(value);
+            if (member is null || GetterOf(member) is not { } get)
+            {
+                throw new RunnerFailureException(RunnerFailureCode.Contract, "projection.member-missing", path + "/" + prop.Name);
+            }
+
+            var held = get(value);
             if (PresenceWrapperOf(profileId, model.ClrIdentity + "." + prop.Name) is { } wrapper)
             {
                 // a presence wrapper member: the absent state is a member left out, a present one is what it holds
@@ -178,6 +178,17 @@ public sealed class DomainProjector(ContractIndex index, RunnerAdapterTable adap
 
         return DomainAst.Object(entries);
     }
+
+    /// <summary>
+    /// What reads a member of a value. System.Text.Json has nothing for a member that it does not write, such as a password with a private getter, and the member holds
+    /// what the server made of the request all the same. Null where the type has a setter alone.
+    /// </summary>
+    internal static Func<object, object?>? GetterOf(JsonPropertyInfo member) => member.Get ?? member.AttributeProvider switch
+    {
+        PropertyInfo { GetMethod: not null } property => value => property.GetValue(value, BindingFlags.DoNotWrapExceptions, null, null, null),
+        FieldInfo field => field.GetValue,
+        _ => null,
+    };
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<string, PresenceWrapper>> _presenceWrappers = new(StringComparer.Ordinal);
 

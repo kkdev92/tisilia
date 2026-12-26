@@ -24,8 +24,9 @@ Every equivalence in a contract says how much of a value survives the trip betwe
 | G3 | G2, and the lexeme, scale or offset the equivalence names is kept as well. |
 
 The exporter grades each type from what the server does with it — a set that drops duplicates, a key policy that renames
-keys, a member the server writes but never reads, an opaque behavior all make it G1 — and the suite below tests each claim
-it can: round trips and discrimination for G2 and G3, negatives and domain validation for every grade.
+keys, a member the server writes but never reads or reads and has no getter for, an opaque behavior all make it G1 — and the
+suite below tests each claim it can: round trips and discrimination for G2 and G3, negatives and domain validation for every
+grade.
 
 ## Runner protocol
 
@@ -136,6 +137,11 @@ The suite also derives these from the contract rather than from the code:
   validating callback does not), the exporter warns (SV19) and makes the owner's response equivalence G1 with
   `notPreserved` `member-value:<name>`; a registered getter (normalized, with a projection that computes the value) keeps
   G2 and projects the round trip.
+- **Members the server reads and does not write**, such as a password. The runner reads the value of the member through its
+  getter, and the request claims G2 like any other: a private one (`public string Password { private get; set; }`), or one that
+  `[JsonIgnore(Condition = WhenWriting)]` or a type info modifier keeps out of responses. A member with a setter alone shows
+  nobody what the server made of the value. Unless an opaque behavior describes it, the exporter warns (SV19) and makes the
+  owner's request equivalence G1 with `notPreserved` `member-value:<name>`.
 - **Values the runner builds through the server's read.** A response round trip constructs the server value by reading
   the generated value with System.Text.Json. Collections whose read drops duplicates or reorders get at most one item, and
   the discriminator of a polymorphic variant is the literal on the variant's wire (the server reads variants only through
@@ -146,7 +152,8 @@ The suite also derives these from the contract rather than from the code:
   items, with the constructor or the `[CollectionBuilder]` method that takes them or with `Add`, and fills in what else a
   constructor asks for: its default value, 1 or an empty string. It makes an object without its constructor. The comparison sees
   what the type then holds, so a collection that changes its items fails. A type the runner finds no way to make fails with
-  its name (`factory.unsupported-clr-type`): return one that System.Text.Json also reads, such as `List<T>`.
+  its name (`factory.unsupported-clr-type`): return one that System.Text.Json also reads, such as `List<T>`. A source-generated
+  `JsonSerializerContext` need not list what the runner makes or reads for itself.
 
 Boundary corpora come first (int64 around 2^53 and the limits, decimal scale 28 and the 96-bit limits, float
 `-0`/`5e-324`/`1e17`, dates at the range limits and ±14:00 offsets, 100 ns ticks, strings with escapes, emoji and

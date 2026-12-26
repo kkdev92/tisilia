@@ -446,17 +446,12 @@ function floatCodec(name: "float32" | "float64", base: { id: string; typeId: str
     }
     return format(value, ctx.path);
   };
-  const named = (s: string, path: string): number => {
-    switch (s) {
-      case "NaN":
-        return Number.NaN;
-      case "Infinity":
-        return Number.POSITIVE_INFINITY;
-      case "-Infinity":
-        return Number.NEGATIVE_INFINITY;
-      default:
-        throw new CodecError("grammar", path, `${name} named literal must be NaN, Infinity or -Infinity`);
+  /** The number that a text names. A profile without named literals has none. */
+  const named = (s: string): number | undefined => {
+    if (!numbers.namedLiterals) {
+      return undefined;
     }
+    return s === "NaN" ? Number.NaN : s === "Infinity" ? Number.POSITIVE_INFINITY : s === "-Infinity" ? Number.NEGATIVE_INFINITY : undefined;
   };
   return {
     ...base,
@@ -473,8 +468,9 @@ function floatCodec(name: "float32" | "float64", base: { id: string; typeId: str
         return parse(w.text, ctx.path);
       }
       if (w.kind === "string") {
-        if (numbers.namedLiterals && (w.value === "NaN" || w.value === "Infinity" || w.value === "-Infinity")) {
-          return named(w.value, ctx.path);
+        const literal = named(w.value);
+        if (literal !== undefined) {
+          return literal;
         }
         if (numbers.writeAsString) {
           return parse(numberText(w.value, ctx), ctx.path);
@@ -487,17 +483,14 @@ function floatCodec(name: "float32" | "float64", base: { id: string; typeId: str
     decodeKey: (s, ctx) => parse(fractionalKey(s, ctx), ctx.path),
     parseRequestInput: (input, ctx) => {
       if (typeof input === "string") {
-        const t = input.trim();
-        if (numbers.namedLiterals && (t === "NaN" || t === "Infinity" || t === "-Infinity")) {
-          return named(t, ctx.path);
-        }
-        return parse(t, ctx.path);
+        const text = input.trim();
+        return named(text) ?? parse(text, ctx.path);
       }
       if (input.kind === "number") {
         return parse(input.text, ctx.path);
       }
       if (input.kind === "string") {
-        return parse(input.value, ctx.path);
+        return named(input.value) ?? parse(input.value, ctx.path);
       }
       throw new CodecError("type-mismatch", ctx.path, `${name} input must be a number`);
     },
