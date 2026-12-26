@@ -76,10 +76,19 @@ public sealed class TisiliaOptions
 
     /// <summary>
     /// Sends the semantic hash of the default export with every response of an operation, for the contract guard of the clients. It is
-    /// computed once, when the application has started, and reads no module file. When the contract cannot be exported, as in an
-    /// application published trimmed or with Native AOT, the responses carry no header and the log says why.
+    /// computed once, when the application has started, and reads no module file; <see cref="ExportedContracts"/> spares the
+    /// application the computation. When the contract cannot be exported, as in an application published trimmed or with Native AOT, the
+    /// responses carry no header and the log says why.
     /// </summary>
     public bool EmitSemanticHashHeader { get; set; }
+
+    /// <summary>
+    /// The contracts that <c>tisilia export</c> wrote, of which the application sends the hashes instead of computing them. A path is
+    /// relative to the content root. Name the contract of the default export, or of each group whose hash is sent, as exported from this
+    /// version of the application: in Development the application still computes the hashes, in the background, and reports a file that
+    /// has another; elsewhere it reports only operations that differ. An API without a file here has its hash computed, and the log says so.
+    /// </summary>
+    public List<string> ExportedContracts { get; } = [];
 
     /// <summary>Maps ApiExplorer group names to distinct API ids. When configured, every selected operation must belong to one group.</summary>
     public Dictionary<string, string> ContractGroups { get; } = new(StringComparer.Ordinal);

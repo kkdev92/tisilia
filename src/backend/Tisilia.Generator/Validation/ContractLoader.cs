@@ -25,6 +25,14 @@ public static class ContractLoader
             return null;
         }
 
+        return Load(root, diagnostics, file);
+    }
+
+    /// <summary>The stages after the JSON syntax: for a contract that has been parsed, or was built and never was a text.</summary>
+    public static LoadedContract? Load(JsonObject root, DiagnosticBag diagnostics, string? file = null)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(diagnostics);
         // Format/version first so that an old draft is reported as such rather than as a pile of schema errors. The schema has
         // not been applied yet, so neither is known to be a string: a number or an object there is another format, not a crash.
         root.TryGetPropertyValue("format", out var format);

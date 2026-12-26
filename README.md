@@ -321,7 +321,7 @@ meets the new name when you generate the client again.
 | TypeScript | 6 or later; generated code compiles under `strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax` and `isolatedDeclarations` |
 | JavaScript | ES2022 modules; Node 24; the current versions of Chrome, Edge, Firefox and Safari |
 | Nuxt | 4.5 or later, for `@kkdev92/tisilia-nuxt` |
-| Native AOT | applications that publish with Native AOT are supported; `export` runs them under the JIT, and the published application cannot send the header of the [contract guard](docs/getting-started.md#the-contract-guard) |
+| Native AOT | applications that publish with Native AOT are supported; `export` runs them under the JIT, and the published application sends the header of the [contract guard](docs/getting-started.md#the-contract-guard) from the exported contract |
 | Runtime dependencies | none in the .NET packages or in `@kkdev92/tisilia-runtime` |
 | SDK (to build Tisilia) | the version in `global.json`; Node 24 |
 

@@ -258,14 +258,11 @@ public sealed partial class TisiliaContractExporter(IServiceProvider services, I
             ReportUnstableArtifacts(root, bag);
         }
 
-        var text = root.ToJsonString(TisiliaJson.IndentedOptions) + "\n";
-        // The exporter validates its own output: a contract that fails semantic validation is never written (fail closed).
-        var loaded = ContractLoader.Load(text, bag);
-        ContractIndex? index = null;
-        if (loaded is not null)
-        {
-            index = SemanticValidator.Validate(loaded, bag);
-        }
+        // The exporter validates its own output: a contract that fails semantic validation is never written (fail closed). For the hash
+        // alone nothing is written: the same checks run on the tree, without computing again the hashes that BuildJson has just put there.
+        var text = readModuleFiles ? root.ToJsonString(TisiliaJson.IndentedOptions) + "\n" : null;
+        var loaded = text is not null ? ContractLoader.Load(text, bag) : ContractLoader.Load(root, bag);
+        var index = loaded is null ? null : SemanticValidator.Validate(loaded, bag, verifyHashes: text is not null);
 
         return (bag.HasErrors ? new ExportResult(bag, null, null, count) : new ExportResult(bag, text, root, count, index, adapters)) with { PairedBound = pairedBound, UndeclaredValidation = undeclaredValidation };
     }

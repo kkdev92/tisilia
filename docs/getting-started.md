@@ -271,8 +271,44 @@ failure before the client sends the request, and so does a required policy witho
 **In a published application.** The server computes its hashes once, as soon as it has started, and a response that is ready
 sooner waits for them. This opens none of the files of the codec modules, so the header does not need the `modules/` folder and
 works in an application published as a single file. When the contract cannot be exported, the responses go out without the
-header and the application logs the reason once. That is always so in an application published trimmed or with Native AOT,
-because trimming removes types the export needs: leave the header off there, and do not require it in the clients.
+header and the application logs the reason once.
+
+**From the exported contract.** The server computes a hash by exporting the contract. The larger the API is, the longer the
+first responses wait for that and the more memory it takes, and in a container with little memory it can fail. Name the contract
+that `tisilia export` wrote, and the server reads the hash from it:
+
+```csharp
+o.EmitSemanticHashHeader = true;
+o.ExportedContracts.Add("tisilia.contract.json");
+```
+
+The path is relative to the content root, like that of `appsettings.json`, and `dotnet publish` copies the `.json` files of a Web
+project there. A contract outside the project needs an item in the project file, which puts it next to the application:
+
+```xml
+<ItemGroup>
+  <Content Include="..\..\contracts\shop.json" Link="shop.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+</ItemGroup>
+```
+
+```csharp
+o.ExportedContracts.Add(Path.Combine(AppContext.BaseDirectory, "shop.json"));
+```
+
+With [several clients](#one-host-several-clients), name the contract of the default export and that of each group, or of those
+whose header the server sends. An application published trimmed or with Native AOT has the header only this way, because trimming
+removes types the export needs.
+
+The header is as good as the file: with a contract that is older than the application, the guard lets the clients of the old
+contract pass. Three checks notice such a file:
+
+- In CI, `tisilia export --check` compares the whole contract. Run it before you publish.
+- In Development, the application computes the hash as well, in the background. When the file has another one, the log says so,
+  and the responses carry the computed hash from then on.
+- Elsewhere, the application compares only the names of the operations. The log lists those that the file or the application alone
+  has, and the responses of an operation that the file lacks have no header. A changed type goes unnoticed here.
+
+When a file is missing or is the contract of another API, the log says so and the application computes the hash.
 
 The contract route and the Explorer do read the files of the codec modules. Publish the module scripts with an application that
 maps one of them, and do not publish it as a single file, which leaves no assembly to read:
@@ -1366,8 +1402,8 @@ replacing version strings does not migrate existing artifacts.
 Native AOT and trimmed applications (`dotnet new webapiaot`) are supported: their source-generated `JsonSerializerContext` is
 recorded in the contract with what decides its execution path, and `export` runs the application under the JIT
 (`dotnet run`), so the published binary is not needed. A type the context does not list is reported by the export, as it
-would fail when the endpoint is called — add `[JsonSerializable(typeof(T))]`. The published application cannot send the
-header of [the contract guard](#the-contract-guard).
+would fail when the endpoint is called — add `[JsonSerializable(typeof(T))]`. The published application sends the header of
+[the contract guard](#the-contract-guard) only from the exported contract (`ExportedContracts`).
 
 ## 8. Troubleshooting
 

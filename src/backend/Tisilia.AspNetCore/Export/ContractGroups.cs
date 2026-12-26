@@ -23,7 +23,7 @@ public sealed partial class TisiliaContractExporter
 
     /// <summary>
     /// An export of which only the semantic hash and the operations are used, of one group or of every operation (null). It reads no
-    /// module file, so its artifact digests are not the files', and it is not kept.
+    /// module file, so its artifact digests are not the files', has no text, and is not kept.
     /// </summary>
     internal ExportResult ExportForHash(string? group)
     {
