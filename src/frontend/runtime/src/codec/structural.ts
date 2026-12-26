@@ -1082,6 +1082,97 @@ export function tokenUnionCodec<T>(id: string, typeId: string, branches: readonl
   };
 }
 
+/** What a value is in the client: a JavaScript type, bytes, a map, one of the runtime's own values (`datetime` for each `Kind`), or any other object. */
+export type UnionCaseValue = "number" | "string" | "boolean" | "array" | "bytes" | "map" | "decimal" | "date-only" | "time-only" | "datetime" | "datetime-offset" | "duration" | "object";
+
+export interface UntaggedUnionCase {
+  readonly value: UnionCaseValue;
+  /** The kinds of JSON the case is on the wire. */
+  readonly tokens: readonly TokenUnionBranch["token"][];
+  readonly codec: CodecRef<unknown>;
+}
+
+export interface UntaggedUnionDescriptor {
+  readonly id: string;
+  readonly typeId: string;
+  /** No two of them are the same kind of value, or of JSON. */
+  readonly cases: readonly UntaggedUnionCase[];
+}
+
+/** What a value can be, the closest first: the runtime's own values are objects that name themselves with `kind`. */
+export function valueKinds(value: unknown): readonly string[] {
+  if (typeof value === "bigint") {
+    return ["number"];
+  }
+  if (typeof value !== "object" || value === null) {
+    return [value === null ? "null" : typeof value];
+  }
+  if (Array.isArray(value)) {
+    return ["array"];
+  }
+  if (value instanceof Uint8Array) {
+    return ["bytes"];
+  }
+  if (value instanceof TisiliaMap || value instanceof Map) {
+    return ["map"];
+  }
+  const kind = (value as { readonly kind?: unknown }).kind;
+  return [kind === "datetime-utc" || kind === "datetime-unspecified" || kind === "datetime-local-wire" ? "datetime" : String(kind), "object"];
+}
+
+/**
+ * A union whose JSON is that of the case it holds: nothing in the JSON names the case. The kind of the JSON does when a response is
+ * read, and the kind of the value when a request is written; the cases are never tried in order.
+ */
+export function untaggedUnionCodec<T>(d: UntaggedUnionDescriptor): Codec<T> {
+  const byValue = new Map<string, UntaggedUnionCase>(d.cases.map((c) => [c.value, c]));
+  const byToken = new Map<string, UntaggedUnionCase>(d.cases.flatMap((c) => c.tokens.map((token) => [token, c] as const)));
+  const caseOf = (value: unknown, ctx: CodecContext): Codec<unknown> => {
+    const found = valueKinds(value).map((kind) => byValue.get(kind)).find((c) => c !== undefined);
+    if (found === undefined) {
+      throw new CodecError("type-mismatch", ctx.path, `the value is none of the union's cases (${d.cases.map((c) => c.value).join(", ")})`, d.id);
+    }
+    return resolve(found.codec);
+  };
+  const read = (wire: JsonValue, ctx: CodecContext): Codec<unknown> => {
+    const found = byToken.get(wire.kind);
+    if (found === undefined) {
+      throw new CodecError("type-mismatch", ctx.path, `no case of the union is a JSON ${wire.kind}`, d.id);
+    }
+    return resolve(found.codec);
+  };
+  return {
+    id: d.id,
+    typeId: d.typeId,
+    validateDomain: (v, ctx) => caseOf(v, ctx).validateDomain(v, ctx) as T,
+    encodeRequest: (v, ctx) => {
+      const codec = caseOf(v, ctx);
+      if (codec.encodeRequest === undefined) {
+        throw new CodecError("unsupported", ctx.path, `codec '${codec.id}' has no request capability`, codec.id);
+      }
+      return codec.encodeRequest(v, ctx);
+    },
+    decodeResponse: (w, ctx) => {
+      const codec = read(w, ctx);
+      if (codec.decodeResponse === undefined) {
+        throw new CodecError("unsupported", ctx.path, `codec '${codec.id}' has no response capability`, codec.id);
+      }
+      return codec.decodeResponse(w, ctx) as T;
+    },
+    parseRequestInput: (input, ctx) => {
+      if (typeof input === "string") {
+        // text does not say whether 42 is a number or a string
+        throw new CodecError("unsupported", ctx.path, "union input requires a JSON value editor", d.id);
+      }
+      const codec = read(input, ctx);
+      if (codec.parseRequestInput === undefined) {
+        throw new CodecError("unsupported", ctx.path, `codec '${codec.id}' has no request input capability`, codec.id);
+      }
+      return codec.parseRequestInput(input, ctx) as T;
+    },
+  };
+}
+
 /**
  * Brand: same wire and value as the base codec; the TypeScript type is distinguished with a unique symbol. The base is resolved
  * when a capability is first read, never while the brand is built: in generated code a brand may precede its base codec, whose

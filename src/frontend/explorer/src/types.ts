@@ -1,19 +1,27 @@
 // What the contract says about the values inside a value: the type of a member, an item or an entry, as the generated client declares
 // it. A value alone does not tell: a record of the application may have the members of a date or of a JSON value of the runtime.
-import type { ContractDocument, ContractModel, ContractTypeUse } from "@kkdev92/tisilia-runtime";
+import { unionCasesOf, type ContractDocument, type ContractModel, type ContractTypeUse } from "@kkdev92/tisilia-runtime";
 
 export type ContractShape = ContractModel["shape"];
 type ObjectShape = Extract<ContractShape, { readonly kind: "object" }>;
-type UnionShape = Extract<ContractShape, { readonly kind: "union" }>;
 
 /** The type of a value: a use of a contract type, or the Map of captured extension data, with the type of each member it holds. */
 export type ValueType = ContractTypeUse | { readonly captured: ContractTypeUse };
 
 export class ContractTypes {
   private readonly models: ReadonlyMap<string, ContractModel>;
+  /** The member that names the case of each polymorphic type. */
+  private readonly discriminators = new Map<string, string>();
 
-  constructor(private readonly document: ContractDocument) {
+  constructor(document: ContractDocument) {
     this.models = new Map(document.types.map((t) => [t.id, t]));
+    const wires = new Map(document.wires.map((w) => [w.id, w.shape]));
+    for (const { typeId, capabilities } of document.codecs) {
+      const wire = wires.get((capabilities.response ?? capabilities.request)?.wire.wireId ?? "");
+      if (wire?.kind === "tagged-union") {
+        this.discriminators.set(typeId, wire.discriminator);
+      }
+    }
   }
 
   get(typeId: string): ContractModel | undefined {
@@ -29,26 +37,17 @@ export class ContractTypes {
     return shape?.kind === "brand" ? undefined : shape;
   }
 
-  /** The members that a record of this type has: those of the object, or of the union's variant whose tag the record holds. */
-  objectOf(use: ContractTypeUse, record: Readonly<Record<string, unknown>>): ObjectShape | undefined {
+  /** The type that a value is of: for a union's, that of the case it is, which its kind tells or the tag it holds names. */
+  typeOf(use: ContractTypeUse, value: unknown): ContractTypeUse {
     const shape = this.shapeOf(use.typeId);
-    const own = shape?.kind === "union" ? this.shapeOf(this.variantOf(use, shape, record)?.typeId) : shape;
-    return own?.kind === "object" ? own : undefined;
+    const cases = shape?.kind === "union" ? unionCasesOf((id) => this.get(id)?.shape, shape.variants, value) : [];
+    const discriminator = this.discriminators.get(use.typeId);
+    const held = cases.length <= 1 ? cases[0] : cases.find((c) => discriminator !== undefined && c.tag === String((value as Readonly<Record<string, unknown>>)[discriminator]));
+    return held === undefined ? use : this.typeOf(held.use, value);
   }
 
   /** The type of a member of a record. A name that the object does not declare is where the client holds captured extension data. */
   member(shape: ObjectShape, name: string): ValueType | undefined {
     return shape.properties.find((p) => p.name === name)?.use ?? (shape.extension.kind === "capture" ? { captured: shape.extension.value } : undefined);
-  }
-
-  private variantOf(use: ContractTypeUse, shape: UnionShape, record: Readonly<Record<string, unknown>>): ContractTypeUse | undefined {
-    const capabilities = this.document.codecs.find((c) => c.id === use.codecId)?.capabilities;
-    const wireId = (capabilities?.response ?? capabilities?.request)?.wire.wireId;
-    const wire = this.document.wires.find((w) => w.id === wireId)?.shape;
-    if (wire?.kind !== "tagged-union") {
-      return undefined;
-    }
-    const tag = record[wire.discriminator];
-    return shape.variants[wire.variants.findIndex((v) => (v.tag.kind === "string" ? v.tag.value : v.tag.text) === String(tag))]?.use;
   }
 }

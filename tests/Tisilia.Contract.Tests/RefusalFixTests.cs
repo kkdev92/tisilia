@@ -28,7 +28,8 @@ public sealed class RefusalFixTests
         ["method"] = (app => app.MapMethods("/x", ["PURGE"], () => 1).WithTisiliaOperation("x"), "HTTP method 'PURGE' is not supported", "GET, HEAD, POST, PUT, PATCH, DELETE"),
         ["decimal"] = (app => app.MapGet("/x", () => new Decimal64()).WithTisiliaOperation("x"), "'System.Numerics.Decimal64' (Ieee754FloatingPointConverter<Decimal64>) is not a standard Tisilia type", "TisiliaOptions.Codecs.AddPaired"),
         ["uri"] = (app => app.MapGet("/x", () => new Uri("http://localhost")).WithTisiliaOperation("x"), "'System.Uri' (UriConverter) is not a standard Tisilia type", "TisiliaOptions.Codecs.AddAdditionalCodecs(contentRoot)"),
-        ["union"] = (app => app.MapGet("/x", () => new Reading(1)).WithTisiliaOperation("x"), "is a union, whose JSON is that of the case it holds", "[JsonDerivedType]"),
+        ["union"] = (app => app.MapGet("/x", () => new Leaf(new UntaggedLeaf())).WithTisiliaOperation("x"), "each is written as a JSON object, and nothing in the JSON names the case", "[JsonDerivedType]"),
+        ["union-number"] = (app => app.MapPost("/x", (Reading value) => 1).WithTisiliaOperation("x"), "each is read from a JSON string, and nothing in the JSON names the case", "[JsonNumberHandling(JsonNumberHandling.Strict)]"),
         ["culture"] = (app => app.MapGet("/x", () => CultureInfo.InvariantCulture).WithTisiliaOperation("x"), "'System.Globalization.CultureInfo' has no System.Text.Json converter", "options.AddTisiliaAdditionalConverters()"),
         ["framework"] = (app => app.MapGet("/x", () => new UriBuilder()).WithTisiliaOperation("x"), "is a .NET framework type without a System.Text.Json converter", "a type of your own"),
         ["tuple"] = (app => app.MapGet("/x", () => (1, 2)).WithTisiliaOperation("x"), "a value tuple has no serializable members", "use a record"),
@@ -93,6 +94,8 @@ public sealed class RefusalFixTests
 }
 
 public union Reading(int, string);
+
+public union Leaf(RefusalFixTests.UntaggedLeaf, RefusalFixTests.UnknownLeaf);
 
 [NonController, Route("two-bodies"), ApiExplorerSettings(IgnoreApi = false)]
 public sealed class TwoBodiesController : ControllerBase

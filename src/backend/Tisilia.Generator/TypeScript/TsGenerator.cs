@@ -37,7 +37,7 @@ public sealed class TsGenerator
     /// <summary>The values the codecs file imports from the runtime: none of its own constants takes one of these names.</summary>
     private static readonly string[] RuntimeCodecImports =
     [
-        "scalarCodec", "objectCodec", "arrayCodec", "mapCodec", "nullableCodec", "enumCodec", "enumNameCodec", "taggedUnionCodec", "brandCodec",
+        "scalarCodec", "objectCodec", "arrayCodec", "mapCodec", "nullableCodec", "enumCodec", "enumNameCodec", "taggedUnionCodec", "untaggedUnionCodec", "brandCodec",
         "xmlTextCodec", "xmlEnumCodec", "xmlElementCodec", "xmlItemsCodec", "withContext", "CodecRegistry",
     ];
 
@@ -583,7 +583,7 @@ public sealed class TsGenerator
                     var wire = (codec.Capabilities.Response ?? codec.Capabilities.Request) is { } cap ? _index.Wires[cap.Wire.WireId].Shape as TaggedUnionWire : null;
                     if (wire is null)
                     {
-                        _bag.Error(TisiliaCodes.TaggedUnionInvalid, "SV13", "/codecs", $"union codec '{codec.Id}' has no tagged-union wire; token unions are only supported inside nullable branches", [codec.Id]);
+                        WriteUntaggedUnion(w, codec, name, union);
                         break;
                     }
 
@@ -860,6 +860,28 @@ public sealed class TsGenerator
         var w = flags.Contains('w') ? "true" : "false";
         var n = flags.Contains('n') ? "true" : "false";
         return $"{{ readFromString: {r}, writeAsString: {w}, namedLiterals: {n} }}";
+    }
+
+    /// <summary>A union without a discriminator: the kind of a value tells its case, and so does the kind of the JSON.</summary>
+    private void WriteUntaggedUnion(CodeWriter w, Codec codec, string name, UnionShape union)
+    {
+        var cases = union.Variants.Select(v =>
+        {
+            var caps = _index.Codecs[v.Use.CodecId].Capabilities;
+            var wire = codec.Capabilities.Response is null ? caps.Request?.Wire : caps.Response?.Wire;
+            return (Codec: _codecNames[v.Use.CodecId], Value: UnionCases.ClientForm(v.Use.TypeId, _index.Types.GetValueOrDefault), Json: wire is null ? null : UnionCases.Tokens(_index.Wires[wire.WireId].Shape));
+        }).ToList();
+        if (cases.Any(c => c.Value is null || c.Json is null) || cases.DistinctBy(c => c.Value).Count() < cases.Count || cases.SelectMany(c => c.Json!).GroupBy(t => t).Any(t => t.Count() > 1))
+        {
+            _bag.Error(TisiliaCodes.TaggedUnionInvalid, "SV13", "/codecs", $"union codec '{codec.Id}' has no tagged-union wire, and its cases are not all of different kinds: nothing tells which one a value is", [codec.Id]);
+            return;
+        }
+
+        w.Open($"export const {name}: Codec<{TypeNameOf(codec.TypeId)}> = {Pure}untaggedUnionCodec<{TypeNameOf(codec.TypeId)}>({{");
+        w.Line($"id: {TsNames.Quote(codec.Id)},");
+        w.Line($"typeId: {TsNames.Quote(codec.TypeId)},");
+        w.Line($"cases: [{string.Join(", ", cases.Select(c => $"{{ value: {TsNames.Quote(c.Value!)}, tokens: [{string.Join(", ", c.Json!.Select(t => TsNames.Quote(t.ToString().ToLowerInvariant())))}], codec: () => {c.Codec} }}"))}],");
+        w.Close("});");
     }
 
     /// <summary>", referenceMetadata: true" when the codec's server-write wire carries ReferenceHandler.Preserve metadata.</summary>

@@ -1,20 +1,21 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { createCodecContext, decimalFromString, guid, int64, parseDateOnly, parseDuration, parseJson, prepareRequest, TisiliaMap, uint64, writeJson, type ContractDocument, type JsonValue, type ContractFormField, type ContractModel, type ContractOperation, type ContractTypeUse, type PreparedRequest } from "@kkdev92/tisilia-runtime";
+import { createCodecContext, decimalFromString, guid, int64, parseDateOnly, parseDuration, parseJson, prepareRequest, TisiliaMap, uint64, writeJson, type ContractDocument, type JsonValue, type ContractFormField, type ContractModel, type ContractOperation, type ContractTypeUse, type ContractWire, type ContractWireRef, type PreparedRequest } from "@kkdev92/tisilia-runtime";
 import { credentialHeaders, credentialProblem, parseAuthHints, tokenField } from "../src/auth.js";
 import { buildArgs, describeValue, documentationOf, filterOperations, formUploadNote, loadExplorer, mapEntryKey, summarize, type DisplayNode, type ExplorerModel } from "../src/explorer.js";
-import { cyclic, errorsByPath, exampleOf, flagsOf, FormSchema, grammarKind, isLongText, nowText, prettyJson, sanitize, withFlag, type InputNode, type ScalarNode } from "../src/forms.js";
+import { branchIndex, branchValue, cyclic, errorsByPath, exampleOf, flagsOf, formJsonErrors, FormSchema, grammarKind, isLongText, nowText, prettyJson, sanitize, scalarText, withFlag, type InputNode, type ScalarNode } from "../src/forms.js";
 import { highlightJson } from "../src/highlight.js";
 import { prefs } from "../src/prefs.js";
 import { clientFactoryName, clientSnippet, curlSnippet, fetchSnippet, operationMethodName, tsLiteral } from "../src/snippets.js";
 
 const fixtures = fileURLToPath(new URL("../../../../tests/fixtures/", import.meta.url));
 
-async function load(): Promise<ExplorerModel> {
+async function load(change: (document: ContractDocument) => ContractDocument = (document) => document): Promise<ExplorerModel> {
+  const document = change(JSON.parse(readFileSync(fixtures + "minimal-api.contract.json", "utf8")) as ContractDocument);
   return loadExplorer({
     baseHref: "http://app.test/__tisilia/",
-    fetchImpl: (async () => new Response(readFileSync(fixtures + "minimal-api.contract.json", "utf8"), { status: 200 })) as typeof fetch,
+    fetchImpl: (async () => new Response(JSON.stringify(document), { status: 200 })) as typeof fetch,
     importImpl: async (url) => (await import(pathToFileURL(fixtures + (url.includes("demo.money") ? "modules/demo.money/money.js" : "modules/demo.portable/demo.portable.portable.js")).href)) as Record<string, unknown>,
   });
 }
@@ -209,6 +210,135 @@ describe("request forms", () => {
   });
 });
 
+describe("unions that do not name their case", () => {
+  const use = (typeId: string, codecId = typeId + ".codec"): ContractTypeUse => ({ typeId, codecId, semanticNullable: false });
+  const orNull = (of: ContractTypeUse): ContractTypeUse => ({ ...of, codecId: of.codecId + ".nullable", semanticNullable: true });
+  const read = (wireId: string): ContractWireRef => ({ wireId, direction: "server-read" });
+  const cases = (...of: ContractTypeUse[]): ContractModel["shape"] => ({ kind: "union", variants: of.map((use) => ({ tag: use.typeId, use })) });
+  const branches = (...of: [token: string, wireId: string][]): ContractWire["shape"] => ({ kind: "token-union", branches: of.map(([token, wireId]) => ({ token, wire: read(wireId) })) });
+  const members = (of: Record<string, [ContractTypeUse, wireId: string]>): [ContractModel["shape"], ContractWire["shape"]] => [
+    { kind: "object", properties: Object.entries(of).map(([name, [use]]) => ({ name, use, presence: "required" })), extension: { kind: "none" } },
+    { kind: "object", properties: Object.entries(of).map(([name, [, wireId]]) => ({ name, wire: read(wireId), presence: "required" })), additional: { kind: "ignore" }, duplicatePolicyId: "tisilia.duplicates.last-wins@0.1", nameMatchingId: "tisilia.names.ordinal@0.1" },
+  ] as [ContractModel["shape"], ContractWire["shape"]];
+  const dog = members({ name: [use("std.string"), "std.string.read"], tag: [use("std.int64"), "std.int64.read"] });
+  // as export writes the unions of C#: a variant for each case, and a branch for each kind of JSON, or the wire of the only case
+  const declared: Record<string, [ContractModel["shape"], ContractWire["shape"]]> = {
+    Reading: [cases(use("std.int32"), use("std.string")), branches(["number", "std.int32.read"], ["string", "std.string.read"])],
+    Key: [cases(use("std.int64"), use("std.guid")), branches(["number", "std.int64.read"], ["string", "std.guid.read"])],
+    Count: [cases(use("std.int64", "std.int64.codec.r"), use("Dog")), branches(["string", "std.int64.read.string"], ["number", "std.int64.read"], ["object", "Dog.read"])],
+    Only: [cases(use("Dog")), dog[1]],
+    Branch: [cases(use("Node"), use("std.string")), branches(["object", "Node.read"], ["string", "std.string.read"])],
+    ShapeOrIds: [cases(use("demo.portable.Shape"), use("Ids")), branches(["object", "Shape.read"], ["array", "Ids.read"])],
+    // a converter of the application writes the number of this one in a string
+    Paired: [cases(use("std.int32"), use("std.guid")), { kind: "string", grammarId: "tisilia.grammar.string@0.1" } as ContractWire["shape"]],
+    Dog: dog,
+    Node: members({ name: [use("std.string"), "std.string.read"], next: [use("Branch"), "Branch.read"] }),
+    Ids: [{ kind: "array", element: use("std.int64") }, { kind: "array", element: read("std.int64.read") }] as [ContractModel["shape"], ContractWire["shape"]],
+    Sample: members({
+      reading: [use("Reading"), "Reading.read"], key: [use("Key"), "Key.read"], count: [use("Count"), "Count.read"], only: [use("Only"), "Only.read"], branch: [use("Branch"), "Branch.read"],
+      shapeOrIds: [use("ShapeOrIds"), "ShapeOrIds.read"], maybe: [orNull(use("Reading")), "Reading.read.or-null"], shape: [orNull(use("demo.portable.Shape")), "Shape.read.or-null"],
+    }),
+  };
+
+  const withUnions = (document: ContractDocument): ContractDocument => {
+    const shapeWire = document.codecs.find((c) => c.id === "demo.portable.Shape.codec")!.capabilities.request!.wire;
+    const wires: Record<string, ContractWire["shape"]> = {
+      ...Object.fromEntries(Object.entries(declared).map(([name, [, wire]]) => [name + ".read", wire])),
+      "Shape.read": document.wires.find((w) => w.id === shapeWire.wireId && w.direction === shapeWire.direction)!.shape,
+      "Reading.read.or-null": branches(["null", "std.null.read"], ["number", "std.int32.read"], ["string", "std.string.read"]),
+      "Shape.read.or-null": branches(["null", "std.null.read"], ["object", "Shape.read"]),
+    };
+    const codec = (id: string, typeId: string, wireId: string) => ({ id, typeId, origin: "builtin", bindingId: "", validateDomain: { kind: "builtin", id: "" }, capabilities: { request: { wire: read(wireId), implementation: { kind: "builtin", id: "" }, nullBehavior: "reject", equivalenceId: "", domainRuleId: "" }, requestInput: { implementation: { kind: "builtin", id: "" }, inputKind: "json-value", editorId: "" } }, dependencies: [], profileIds: [] });
+    const operation = document.operations.find((o) => o.id === "portable.money")!;
+    return {
+      ...document,
+      types: [...document.types, ...Object.entries(declared).map(([name, [shape]]) => ({ id: name, tsName: name, clrIdentity: name, shape }))],
+      wires: [...document.wires, ...Object.entries(wires).map(([id, shape]) => ({ id, direction: "server-read" as const, shape }))],
+      codecs: [...document.codecs, ...Object.keys(declared).map((name) => codec(name + ".codec", name, name + ".read")), codec("Reading.codec.nullable", "Reading", "Reading.read.or-null"), codec("demo.portable.Shape.codec.nullable", "demo.portable.Shape", "Shape.read.or-null")],
+      operations: [{ ...operation, id: "samples.put", requestBody: { ...operation.requestBody, use: use("Sample") } }],
+    } as unknown as ContractDocument;
+  };
+
+  const formOf = async (): Promise<{ model: ExplorerModel; form: InputNode; member: (name: string) => InputNode }> => {
+    const model = await load(withUnions);
+    const form = new FormSchema(model.document).body(use("Sample"));
+    return { model, form, member: (name) => (form as Extract<InputNode, { kind: "object" }>).properties.find((p) => p.name === name)!.node };
+  };
+
+  it("have a field for each case, whatever the kind of its JSON", async () => {
+    const { model, member } = await formOf();
+    const shown = (node: InputNode): unknown => node.kind === "choice" ? node.branches.map((b) => [b.label, b.tokens, shown(b.node)]) : node.kind === "scalar" ? node.widget : node.kind === "nullable" ? ["null", shown(node.inner)] : `${node.kind} ${"typeLabel" in node ? node.typeLabel : ""}`;
+    expect(shown(member("reading"))).toEqual([["int32", ["number"], "integer"], ["string", ["string"], "text"]]);
+    expect(shown(member("maybe"))).toEqual(["null", shown(member("reading"))]);
+    expect(shown(member("key"))).toEqual([["int64", ["number"], "integer"], ["guid", ["string"], "guid"]]);
+    // a number that the server reads from a string as well is one field, which writes a number
+    expect(shown(member("count"))).toEqual([["int64", ["string", "number"], "integer"], ["Dog", ["object"], "object Dog"]]);
+    expect(((member("count") as Extract<InputNode, { kind: "choice" }>).branches[0]!.node as ScalarNode).token).toBe("number");
+    expect(shown(member("only"))).toBe("object Dog");
+    expect(shown(member("branch"))).toEqual([["Node", ["object"], "object Node"], ["string", ["string"], "text"]]);
+    // a polymorphic type names its cases itself
+    expect(shown(member("shapeOrIds"))).toEqual([["Shape", ["object"], "tagged Shape"], ["int64[]", ["array"], "array int64[]"]]);
+    expect(shown(member("shape"))).toEqual(["null", "tagged Shape"]);
+    // the JSON of a paired codec is its own, and need not be that of a case
+    expect(shown(new FormSchema(model.document).body(use("Paired")))).toBe("text");
+  });
+
+  it("start from an example that ends and that the client sends", async () => {
+    const { model, form, member } = await formOf();
+    const op = model.operations[0]!;
+    const sent = (value: JsonValue) => buildArgs(model, op, { parameters: {}, body: "", bodyJson: value });
+    const example = sanitize(exampleOf(form, fixed));
+    expect(sent(example).errors, writeJson(example)).toEqual([]);
+    expect(writeJson(sanitize(exampleOf(member("branch"), fixed)))).toBe('{"name":"string","next":{"name":"string","next":"string"}}');
+    // every case of every member, chosen in place of the first
+    const object = example as Extract<JsonValue, { kind: "object" }>;
+    for (const { name, value } of object.entries) {
+      const node = member(name);
+      const choice = node.kind === "nullable" ? node.inner : node;
+      for (const branch of choice.kind === "choice" ? choice.branches : []) {
+        const chosen = sanitize(exampleOf(branch.node, fixed));
+        expect(sent({ ...object, entries: object.entries.map((e) => (e.name === name ? { name, value: chosen } : e)) }).errors, `${name}: ${writeJson(chosen)} for ${writeJson(value)}`).toEqual([]);
+      }
+    }
+  });
+
+  it("keep a text that is no number in the field of the number, and do not send it as the case of a string", async () => {
+    const { member } = await formOf();
+    const reading = member("reading") as Extract<InputNode, { kind: "choice" }>;
+    expect([{ kind: "number", text: "1" }, { kind: "string", value: "1" }, undefined].map((v) => branchIndex(reading, v as never))).toEqual([0, 1, 0]);
+    for (const text of ["", "-", "12a", "true", '"1"']) {
+      const typed = branchValue(reading, 0, { kind: "number", text });
+      expect(branchIndex(reading, typed)).toBe(0);
+      expect(scalarText(typed)).toBe(text);
+      expect(formJsonErrors(typed, "/body/reading")).toMatchObject([{ path: "/body/reading", code: "invalid-json" }]);
+    }
+    expect(branchValue(reading, 0, { kind: "number", text: "-1.5" })).toEqual({ kind: "number", text: "-1.5" }); // the codec says what is wrong with it
+    expect(branchValue(reading, 1, { kind: "string", value: "12a" })).toEqual({ kind: "string", value: "12a" });
+    // unfinished JSON is of the branch that is typed as JSON
+    expect(branchIndex({ kind: "choice", branches: [{ label: "string", tokens: ["string"], node: { kind: "null" } }, { label: "object", tokens: ["object"], node: { kind: "json" } }] }, { kind: "invalid-json", text: "{", error: "" })).toBe(1);
+    const text = { label: "string", tokens: ["string"], node: reading.branches[1]!.node };
+    expect(branchIndex({ kind: "choice", branches: [text, reading.branches[0]!] }, { kind: "invalid-json", text: "-", error: "" })).toBe(1);
+    // without a case of a string the codec of the number names what it cannot read
+    const count = member("count") as Extract<InputNode, { kind: "choice" }>;
+    expect(branchValue(count, 0, { kind: "number", text: "12a" })).toEqual({ kind: "number", text: "12a" });
+  });
+
+  it("write and show a value by the case it is of", async () => {
+    const { document } = (await formOf()).model;
+    const id = guid("550e8400-e29b-41d4-a716-446655440000");
+    // the last two have the members of a JSON value and of a circle, and an int64 that a snippet writes through its helper
+    const sample = {
+      reading: "a", key: int64(5n), count: { name: "Rex", tag: int64(1n) }, only: { name: "string", tag: int64(2n) }, branch: { name: "a", next: "b" }, shapeOrIds: [int64(3n)], maybe: null, shape: null,
+    };
+    const code = (body: unknown): string => clientSnippet({ document, apiId: "shop", operationId: "samples.put", baseUrl: "http://example.test", credentials: [], reveal: true, args: { body } }).replace(/\s+/g, " ");
+    expect(code(sample)).toContain('body: { reading: "a", key: int64(5n), count: { name: "Rex", tag: int64(1n), }, only: { name: "string", tag: int64(2n), }, branch: { name: "a", next: "b", }, shapeOrIds: [ int64(3n), ], maybe: null, shape: null, }');
+    expect(code({ ...sample, key: id, count: int64(7n) })).toContain('key: guid("550e8400-e29b-41d4-a716-446655440000"), count: int64(7n),');
+    const shown = (value: unknown, of: ContractTypeUse): unknown => { const node = describeValue(value, "", { document, use: of }); return node.children?.map((c) => [c.label, c.kind, c.text]) ?? [node.kind, node.text]; };
+    expect(shown({ kind: "string", value: "x", name: "Rex", tag: int64(1n) }, use("Only"))).toHaveLength(4);
+    expect(shown([int64(3n)], use("ShapeOrIds"))).toEqual([["0", "int64", "3"]]);
+  });
+});
+
 describe("flags fields", () => {
   const field = (token: "string" | "number", members: readonly (readonly [string, string])[]): ScalarNode => ({
     kind: "scalar", token, widget: "flags", grammarId: "", hint: "", typeLabel: "Access",
@@ -348,7 +478,7 @@ describe("values and the types of the contract", () => {
       model("Order", object({ id: use("OrderId"), total: use("int64", true), counts: use("Counts"), history: use("History"), site: use("Site"), setting: use("Setting"), figures: use("Figures"), took: use("duration"), note: use("json-value") }, use("int64"))),
     ],
     wires: [{ id: "Figure.wire", direction: "server-read", shape: { kind: "tagged-union", discriminator: "kind", variants: [{ tag: { kind: "string", value: "duration" } }, { tag: { kind: "string", value: "dot" } }] } }],
-    codecs: [{ id: "Figure.codec", capabilities: { request: { wire: { wireId: "Figure.wire", direction: "server-read" } } } }],
+    codecs: [{ id: "Figure.codec", typeId: "Figure", capabilities: { request: { wire: { wireId: "Figure.wire", direction: "server-read" } } } }],
     operations: [{ id: "orders.put", parameters: [{ name: "id", use: use("guid") }, { name: "after", use: use("int64") }], requestBody: { kind: "json", use: use("Order") } }],
   } as unknown as ContractDocument;
   const id = guid("550e8400-e29b-41d4-a716-446655440000");
@@ -413,6 +543,22 @@ if (result.kind === "response") {
 }`);
     const without = (args: Record<string, unknown>): string => clientSnippet({ document, apiId: "shop", operationId: "orders.put", baseUrl: "http://example.test", credentials: [], reveal: true, args });
     expect(without({ id, after: [], body: { ...order, total: null, counts: TisiliaMap.of(), extensions: undefined } })).toContain("total: null,\n    counts: TisiliaMap.of(),");
+  });
+
+  it.each([
+    ["that may be null", { ...use("Figure", true), codecId: "Figure.codec.nullable" }],
+    ["that is a case of another union", use("FigureOrCount")],
+  ])("knows a polymorphic value %s as the one it is", (_, held) => {
+    const branches = [{ token: "null", wire: { wireId: "null" } }, { token: "object", wire: { wireId: "Figure.wire" } }];
+    const figures = {
+      ...document, types: [...document.types, model("FigureOrCount", { kind: "union", variants: [{ tag: "Figure", use: use("Figure") }, { tag: "int64", use: use("int64") }] })],
+      wires: [...document.wires, { id: "Figure.or-null", shape: { kind: "token-union", branches } }],
+      codecs: [...document.codecs, { id: "Figure.codec.nullable", typeId: "Figure", capabilities: { request: { wire: { wireId: "Figure.or-null" } } } }],
+      operations: [{ id: "figures.put", parameters: [], requestBody: { kind: "json", use: held } }],
+    } as unknown as ContractDocument;
+    const body = { kind: "duration", ticks: int64(9n) };
+    expect(clientSnippet({ document: figures, apiId: "shop", operationId: "figures.put", baseUrl: "http://example.test", credentials: [], reveal: true, args: { body } })).toContain('kind: "duration",\n    ticks: int64(9n),');
+    expect(describeValue(body, "", { document: figures, use: held }).children?.map((c) => c.label)).toEqual(["kind", "ticks"]);
   });
 
   it("edits a value of a module type as one of the type under its brand", () => {

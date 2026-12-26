@@ -301,28 +301,8 @@ public sealed class DotnetRunnerCore
             case BrandShape brand:
                 return CompareMember(a, b, brand.Base, scope, numeric, profileId, depth + 1);
             case UnionShape union:
-            {
-                if (a is not JsonObjectValue ua || b is not JsonObjectValue ub)
-                {
-                    return false;
-                }
-
-                foreach (var variant in union.Variants)
-                {
-                    var vm = _index.Types[variant.Use.TypeId];
-                    if (vm.Shape is ObjectShape vs && vs.Properties.Count > 0)
-                    {
-                        var ta = DomainAst.Entry(ua, vs.Properties[0].Name);
-                        var tb = DomainAst.Entry(ub, vs.Properties[0].Name);
-                        if (ta is not null && TagText(ta) == variant.Tag)
-                        {
-                            return tb is not null && TagText(tb) == variant.Tag && CompareMember(a, b, variant.Use, scope, numeric, profileId, depth + 1);
-                        }
-                    }
-                }
-
-                return false;
-            }
+                return UnionCases.Of(union, a, _index.Types.GetValueOrDefault) is { } variant && UnionCases.Of(union, b, _index.Types.GetValueOrDefault) == variant
+                    && CompareMember(a, b, variant.Use, scope, numeric, profileId, depth + 1);
 
             default:
                 return false;
@@ -339,13 +319,6 @@ public sealed class DotnetRunnerCore
 
         return CompareByModel(a, b, use, scope, numeric, profileId, depth);
     }
-
-    private static string? TagText(JsonValue value) => value switch
-    {
-        JsonStringValue s => s.Value,
-        JsonNumberValue n => n.Text,
-        _ => null,
-    };
 
     private (RunnerAdapter Adapter, TypeUse Use) Adapter(RunnerRequest request)
     {

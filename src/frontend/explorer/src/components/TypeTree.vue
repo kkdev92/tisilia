@@ -33,7 +33,7 @@ const label = computed(() => {
     case "literal":
       return writeJson(n.value);
     case "choice":
-      return n.branches.map((b) => b.token).join(" | ");
+      return n.branches.map((b) => b.label).join(" | ");
     case "json":
       return "JSON";
     default:
@@ -68,7 +68,7 @@ const children = computed(() => {
     case "tagged":
       return n.variants.map((v) => ({ name: v.label, required: false, node: v.node, doc: undefined }));
     case "choice":
-      return n.branches.map((b) => ({ name: b.token, required: false, node: b.node, doc: undefined }));
+      return n.branches.map((b) => ({ name: b.tokens.join(" | "), required: false, node: b.node, doc: undefined }));
     default:
       return [];
   }

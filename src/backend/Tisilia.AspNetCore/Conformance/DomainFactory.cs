@@ -15,7 +15,7 @@ namespace Tisilia.AspNetCore.Conformance;
 /// <summary>
 /// Trusted factory that builds CLR values from projected domain ASTs. It is deliberately not the
 /// HTTP body reader: the AST is rewritten by the contract model (extension entries inlined, discriminators first, the names a name-domain
-/// enum holds as their values) and deserialized with a copy of the profile options in which paired types are constructed by their
+/// enum holds as their values, the value of a C# union with the number of its case) and deserialized with a copy of the profile options in which paired types are constructed by their
 /// registration's <c>Construct</c> delegate, enums are read from their integers whatever their converter reads, numbers/named
 /// literals are accepted in their canonical AST forms, and the types System.Text.Json only writes are made too (<see cref="WrittenTypes"/>).
 /// </summary>
@@ -105,35 +105,24 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
                 return names.Members.FirstOrDefault(e => (e.SerializedName ?? e.Name) == name.Value) is { } member ? DomainAst.Number(member.Value) : value;
             case BrandShape b:
                 return Rewrite(value, b.Base);
-            case UnionShape u when value is JsonObjectValue uo:
+            case UnionShape u when UnionCases.Of(u, value, index.Types.GetValueOrDefault) is { } variant:
             {
-                foreach (var variant in u.Variants)
+                var rewritten = Rewrite(value, variant.Use);
+                if (!UnionCases.Named(index, use.TypeId))
                 {
-                    var vm = index.Types[variant.Use.TypeId];
-                    if (vm.Shape is ObjectShape vs && vs.Properties.Count > 0 && DomainAst.Entry(uo, vs.Properties[0].Name) is { } tagValue && TagText(tagValue) == variant.Tag)
-                    {
-                        var rewritten = (JsonObjectValue)Rewrite(value, variant.Use);
-                        // System.Text.Json requires the discriminator first unless AllowOutOfOrderMetadataProperties is set
-                        var discriminator = vs.Properties[0].Name;
-                        var ordered = rewritten.Entries.Where(e => e.Name == discriminator).Concat(rewritten.Entries.Where(e => e.Name != discriminator)).Select(e => (e.Name, e.Value));
-                        return DomainAst.Object(ordered);
-                    }
+                    // the kind of the JSON is what a server finds the case by, which is not that of the values above
+                    return DomainAst.Array([DomainAst.Number(u.Variants.Index().First(v => v.Item == variant).Index.ToString(CultureInfo.InvariantCulture)), rewritten]);
                 }
 
-                return value;
+                // System.Text.Json requires the discriminator first unless AllowOutOfOrderMetadataProperties is set
+                return rewritten is JsonObjectValue members && index.Types[variant.Use.TypeId].Shape is ObjectShape { Properties: [var discriminator, ..] }
+                    ? DomainAst.Object(members.Entries.OrderBy(e => e.Name != discriminator.Name).Select(e => (e.Name, e.Value))) : rewritten;
             }
 
             default:
                 return value;
         }
     }
-
-    private static string? TagText(JsonValue value) => value switch
-    {
-        JsonStringValue s => s.Value,
-        JsonNumberValue n => n.Text,
-        _ => null,
-    };
 
     /// <summary>
     /// Domain options per profile options and per root registration: type-level registrations (the converter System.Text.Json

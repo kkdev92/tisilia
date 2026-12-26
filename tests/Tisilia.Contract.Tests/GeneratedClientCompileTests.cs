@@ -358,6 +358,52 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
 
     public sealed record Lot(int Id, int Size);
 
+    /// <summary>A C# union is the union of its cases in the client: the value of a case is given as it is, and TypeScript itself tells which one a value is.</summary>
+    [Fact]
+    public async Task A_union_is_the_union_of_its_cases_in_the_client()
+    {
+        var export = await ExportAsync("unions", app =>
+        {
+            app.MapPost("/notes", (List<Note> value) => TypedResults.Ok(value)).WithTisiliaOperation("notes");
+            app.MapPost("/size", (Size value) => TypedResults.Ok(value)).WithTisiliaOperation("size");
+            // the codec of this enum would have the name of the function that makes the codecs above
+            app.MapGet("/untagged", () => TypedResults.Ok(UntaggedUnion.First)).WithTisiliaOperation("untagged");
+        });
+        await CompileAsync(export.Index!, """
+            import { createUnionsClient } from "./generated/index.js";
+            const client = createUnionsClient({ baseUrl: "http://localhost" });
+
+            export async function sizes(): Promise<number[]> {
+              const result = await client.notes({ body: [42, "text", { id: 1, size: 2 }, null] });
+              return result.kind !== "response" ? [] : result.data.map(note => {
+                switch (typeof note) {
+                  case "number": return note;
+                  case "string": return note.length;
+                  default: return note === null ? 0 : note.size;
+                }
+              });
+            }
+
+            export const small = [client.size({ body: 1.5 }), client.size({ body: [1, 2] })];
+            // @ts-expect-error no case is a boolean
+            export const flag = client.notes({ body: [true] });
+            // @ts-expect-error the size of a lot is a number
+            export const unsized = client.notes({ body: [{ id: 1, size: "2" }] });
+            // @ts-expect-error no case of a size may be null
+            export const nothing = client.size({ body: null });
+            """);
+    }
+
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    public union Note(int, string?, Lot);
+
+    public union Size(double, int[]);
+
+    public enum UntaggedUnion
+    {
+        First,
+    }
+
     [Fact]
     public async Task Items_of_a_collection_are_typed_as_the_code_annotates_them_where_the_application_says_so()
     {
@@ -365,6 +411,7 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
         {
             app.MapPost("/lots", (LotFilter filter) => TypedResults.Ok(new List<Lot>())).WithTisiliaOperation("lots.find");
             app.MapGet("/slots", Ok<List<Lot?>> () => TypedResults.Ok(new List<Lot?>())).WithTisiliaOperation("slots.list");
+            app.MapGet("/lots", () => TypedResults.Ok(new LotsOrCount(3))).WithTisiliaOperation("lots.count");
         }
 
         const string Sizes = "export const sizes: readonly number[] = found.kind === \"response\" ? found.data.map(lot => lot.size) : [];";
@@ -381,6 +428,9 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
             export const slotSizes = slots.kind === "response" ? slots.data.map(slot => slot.size) : [];
             // @ts-expect-error an item of a List<string> takes no null
             export const refused = client.lotsFind({ body: { names: [null] } });
+            const counted = await client.lotsCount();
+            // @ts-expect-error an item of a List<Lot?> may be null, in the case of a union as well
+            export const countedSizes = counted.kind !== "response" || typeof counted.data === "number" ? [] : counted.data.map(lot => lot.size);
             """);
 
         // what the server can do, when the application says nothing
@@ -391,6 +441,8 @@ public sealed partial class GeneratedClientCompileTests : IDisposable
     }
 
     public sealed record LotFilter(List<string> Names);
+
+    public union LotsOrCount(List<Lot?>, int);
 
     [Theory]
     [InlineData("JSON")]

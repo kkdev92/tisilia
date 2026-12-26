@@ -446,6 +446,7 @@ for forms, XML, event streams and file names is in the bundle only when one of t
 | `DateOnly`, `TimeOnly`, `DateTimeOffset`, `TimeSpan` | `DateOnly`, `TimeOnly`, `DateTimeOffset`, `Duration` (`parseDateOnly("2026-10-02")`, `formatDateOnly(…)` and the like; `dateTimeOffsetFromDate(new Date())` / `dateTimeOffsetToDate(…)` convert to and from a JS `Date`, which holds milliseconds) |
 | `DateTime` | tagged UTC / Local wire / Unspecified, 100 ns ticks; no declaration required |
 | `string`, `bool`, enums, records, classes, arrays, lists, dictionaries | `string`, `boolean`, `number` + a const object of members (or the names, below), interfaces, readonly arrays, `TisiliaMap` (`TisiliaMap.of([["key", value]])`; `get`, `has` and `entries()` as a `Map` has them) |
+| a class with `[JsonDerivedType]`, a `union` | the union of the derived types, each with its discriminator; the union of the cases ([C# unions](#c-unions)) |
 
 The other .NET types Tisilia supports — `Int128`, `BigInteger`, `Uri`, `IPAddress` and more — are in
 [Additional codecs](additional-codecs.md).
@@ -629,6 +630,46 @@ offsets are at most 14 hours. A single key is always sent. The offsets come from
 the contract, and Windows and Linux describe the history of some zones differently: export with the zone data production
 uses, and export again when it changes. Outside Development the application logs a warning when its own zone has other
 offsets than the declared one, and `tisilia doctor` reports both zones.
+
+### C# unions
+
+A `union` is the union of its cases in TypeScript, and its value is that of the case, with nothing around it:
+
+```csharp
+[JsonNumberHandling(JsonNumberHandling.Strict)]
+public union Reading(int, string, Measurement);
+
+public sealed record Measurement(double Value, string Unit);
+```
+
+```ts
+export type ReadingRequest = number | string | MeasurementRequest;
+
+await client.readingsCreate({ body: 42 });
+await client.readingsCreate({ body: { value: 21.5, unit: "°C" } });
+```
+
+System.Text.Json writes the case that a union holds and does not say which one it is. The kind of the JSON has to tell it: a
+number, a string, `true` or `false`, an array, or an object. Export refuses a union where it does not, and names the cases
+(SV03):
+
+- Two cases are objects, as in `union Pet(Dog, Cat)`, or two are strings, as in `union Due(DateOnly, string)`. Make the cases
+  derived types of one class, with `[JsonDerivedType]` and a discriminator for each, or give the union a converter of its own
+  and a [paired codec](paired-codecs.md).
+- One case is a number and another a string, in a union that the server reads. The JSON options of ASP.NET Core read a number
+  from a JSON string as well, so the server answers every string with 400. With `[JsonNumberHandling(JsonNumberHandling.Strict)]`
+  on the union, as above, its numbers are JSON numbers alone. On a member of that type the attribute has no effect.
+- A case is a union itself, or any JSON value, such as a `JsonElement`.
+- A case has a converter of its own, or the union has a type classifier, and the server reads the union. A response may have
+  such a union.
+
+The values of the cases have to differ in the client too. An `Int128` is a string there, so `union Amount(Int128, string)` is
+refused. So is an object with a member `kind` beside a `DateOnly` or another value that has a `kind` in the client. Under
+`ReferenceHandler.Preserve`, a union with a case that is written with `$id` is refused (SV20).
+
+A union that holds nothing, such as `default(Reading)`, is written as `null`. A request that leaves out a member of that type
+makes one. Where this can happen, declare the member as `Reading?` or give the union a case that may be null (`string?`): the
+client reads a null that the contract does not have as a `codec-failure`.
 
 ## 7. What is not supported, and how it is reported
 

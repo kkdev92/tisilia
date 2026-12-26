@@ -128,7 +128,7 @@ describe("the names of what can be used", () => {
         { name: "later", required: false, node: text },
         { name: "lines", required: true, node: { kind: "array", typeLabel: "Line[]", element: { kind: "object", typeLabel: "Line", closed: false, properties: [{ name: "sku", required: true, node: text }] } } },
         { name: "shape", required: true, node: { kind: "tagged", typeLabel: "Shape", discriminator: "kind", variants: [{ label: "circle", tag: { kind: "string", value: "circle" }, node: { kind: "object", typeLabel: "Circle", closed: false, properties: [{ name: "r", required: true, node: int("int32") }] } }] } },
-        { name: "size", required: true, node: { kind: "choice", branches: [{ token: "number", node: int("int32") }, { token: "string", node: text }] } },
+        { name: "size", required: true, node: { kind: "choice", branches: [{ label: "int32", tokens: ["number"], node: int("int32") }, { label: "string", tokens: ["string"], node: text }] } },
         { name: "extra", required: true, node: { kind: "json" } },
       ], additional: { key: text, value: int("int32") },
     };
@@ -148,10 +148,12 @@ describe("the names of what can be used", () => {
       "button: add: later",
       "group: lines", "group: lines 0", "input: sku", "button: Move up: lines 0", "button: Remove item: lines 0", "button: add item: lines",
       "select: shape kind", "group: shape", "input: r",
-      "tablist: size", "tab: number", "tab: string", "input: size",
+      "tablist: size", "tab: int32", "tab: string", "input: size",
       "textarea: extra",
       "input: Key: Body", "input: rank", "button: Remove entry: rank", "button: add extra member: Body",
     ]);
+    // the case of a union is the one that its value is of
+    expect(all.filter((tag) => tag.attributes["aria-selected"] === "true").map((tag) => nameOf(tag, all))).toEqual(["string"]);
   });
 });
 

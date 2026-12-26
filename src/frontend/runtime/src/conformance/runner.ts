@@ -12,6 +12,7 @@ import { CodecError } from "../codec/errors.js";
 import { TisiliaMap, type KeyComparer } from "../codec/map.js";
 import type { CodecRegistry } from "../codec/registry.js";
 import { extensionPropertyOf } from "../codec/structural.js";
+import { clientValueOf, unionCasesOf } from "../contract/cases.js";
 import { type JsonEntry, type JsonValue, jsonNull } from "../json/ast.js";
 import { parseJson, JsonParseError } from "../json/parser.js";
 import { decimalFromString, formatDecimal, isDecimal, type Decimal } from "../primitives/decimal.js";
@@ -323,19 +324,8 @@ class DomainBridge {
       case "brand":
         return this.fromAst(ast, shape.base);
       case "union": {
-        if (ast.kind !== "object") {
-          return natural(ast);
-        }
-        for (const variant of shape.variants) {
-          const vm = this.model(variant.use.typeId);
-          if (vm.shape.kind === "object" && vm.shape.properties.length > 0) {
-            const tag = findEntryValue(ast, vm.shape.properties[0]!.name);
-            if (tag !== undefined && tagText(tag) === variant.tag) {
-              return this.fromAst(ast, variant.use);
-            }
-          }
-        }
-        return natural(ast);
+        const variant = caseOf(this.contract, shape, ast);
+        return variant === undefined ? natural(ast) : this.fromAst(ast, variant.use);
       }
     }
   }
@@ -488,20 +478,14 @@ class DomainBridge {
       case "brand":
         return this.toAst(value, shape.base, path);
       case "union": {
-        if (typeof value !== "object") {
-          throw new RunnerFailure("contract", "projection.not-an-object", path);
+        const variant = onlyOrNamed(this.contract, unionCasesOf((id) => this.contract.types.get(id)?.shape, shape.variants, value), (discriminator) => {
+          const tag = (value as Record<string, unknown>)[discriminator];
+          return typeof tag === "string" || typeof tag === "number" || typeof tag === "bigint" ? String(tag) : undefined;
+        });
+        if (variant === undefined) {
+          throw new RunnerFailure("contract", "projection.unknown-variant", path);
         }
-        const record = value as Record<string, unknown>;
-        for (const variant of shape.variants) {
-          const vm = this.model(variant.use.typeId);
-          if (vm.shape.kind === "object" && vm.shape.properties.length > 0) {
-            const tag = record[vm.shape.properties[0]!.name];
-            if ((typeof tag === "string" || typeof tag === "number" || typeof tag === "bigint") && String(tag) === variant.tag) {
-              return this.toAst(value, variant.use, path);
-            }
-          }
-        }
-        throw new RunnerFailure("contract", "projection.unknown-variant", path);
+        return this.toAst(value, variant.use, path);
       }
     }
   }
@@ -611,8 +595,26 @@ function findEntryValue(obj: JsonValue & { kind: "object" }, name: string): Json
   return undefined;
 }
 
-function tagText(v: JsonValue): string | undefined {
-  return v.kind === "string" ? v.value : v.kind === "number" ? v.text : undefined;
+type UnionVariant = (Shape & { kind: "union" })["variants"][number];
+
+/** Of cases of one kind the only one, and of several the one that its discriminator names. */
+function onlyOrNamed(contract: ContractView, cases: readonly UnionVariant[], tagOf: (discriminator: string) => string | undefined): UnionVariant | undefined {
+  return cases.length === 1 ? cases[0] : cases.find((c) => {
+    const shape = contract.types.get(c.use.typeId)?.shape;
+    return shape?.kind === "object" && shape.properties.length > 0 && tagOf(shape.properties[0]!.name) === c.tag;
+  });
+}
+
+/** The case of a union that a domain value is of; the C# runner has the same rule (UnionCases.Of). */
+function caseOf(contract: ContractView, shape: Shape & { kind: "union" }, ast: JsonValue): UnionVariant | undefined {
+  const ofKind = shape.variants.filter((v) => {
+    const form = clientValueOf((id) => contract.types.get(id)?.shape, v.use.typeId);
+    return ast.kind === (form === undefined || form === "number" || form === "boolean" || form === "array" ? form : form === "decimal" ? "number" : form === "map" || form === "object" ? "object" : "string");
+  });
+  return onlyOrNamed(contract, ofKind, (discriminator) => {
+    const tag = ast.kind === "object" ? findEntryValue(ast, discriminator) : undefined;
+    return tag?.kind === "string" ? tag.value : tag?.kind === "number" ? tag.text : undefined;
+  });
 }
 
 function keyText(v: JsonValue): string {
@@ -1139,21 +1141,8 @@ class Dispatcher {
       case "brand":
         return this.compareMember(a, b, shape.base, scope, numeric, depth + 1);
       case "union": {
-        if (a.kind !== "object" || b.kind !== "object") {
-          return false;
-        }
-        for (const variant of shape.variants) {
-          const vm = this.contract.types.get(variant.use.typeId);
-          if (vm?.shape.kind === "object" && vm.shape.properties.length > 0) {
-            const name = vm.shape.properties[0]!.name;
-            const ta = findEntryValue(a, name);
-            const tb = findEntryValue(b, name);
-            if (ta !== undefined && tagText(ta) === variant.tag) {
-              return tb !== undefined && tagText(tb) === variant.tag && this.compareMember(a, b, variant.use, scope, numeric, depth + 1);
-            }
-          }
-        }
-        return false;
+        const variant = caseOf(this.contract, shape, a);
+        return variant !== undefined && caseOf(this.contract, shape, b) === variant && this.compareMember(a, b, variant.use, scope, numeric, depth + 1);
       }
     }
   }

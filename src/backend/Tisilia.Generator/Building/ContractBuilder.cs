@@ -702,6 +702,9 @@ public sealed class ContractBuilder
         return new TypeUse { TypeId = id, CodecId = id + ".codec", SemanticNullable = nullable };
     }
 
+    /// <summary>The wire of a use in a direction, by its name for a type under construction; null where the codec has none.</summary>
+    public WireRef? WireOf(TypeUse use, WireDirection direction) => ChildWireId(use, direction) is { } id ? new WireRef { WireId = id, Direction = direction } : null;
+
     /// <summary>
     /// Wire used by a child type in a direction. Codecs that do not exist yet (recursive types under construction) fall back to
     /// the structural naming convention <c>&lt;typeId&gt;.read|write</c>; the semantic validator verifies the final graph.

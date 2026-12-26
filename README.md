@@ -23,6 +23,8 @@ _Built for teams that need consistent value semantics across .NET and TypeScript
 >
 > The contract format, Codec ABI, portable codec DSL and conformance protocol all use version 0.1. Format versions
 > are separate from the package version and may still change incompatibly before 1.0.0.
+>
+> This README follows the `main` branch, which is ahead of `0.13.0-alpha`. See the [unreleased changes](CHANGELOG.md#unreleased).
 
 ---
 
@@ -51,7 +53,7 @@ Before reporting a problem or working on this project, read the [project guide](
 
 - **A Contract From the Application Itself**: `tisilia export` builds and starts the application, records the endpoints it registered for Tisilia and the serializer options each one uses, and stops it again
 - **Exact Values**: `long`, `ulong`, `decimal`, `Guid`, `DateOnly`, `TimeOnly`, `DateTime`, `DateTimeOffset` and `TimeSpan` arrive as exact TypeScript values (bigint, scaled decimal, 100 ns ticks), never through a JavaScript `number` that cannot hold them
-- **Types That Say What the Server Does**: nullability as the serializer writes it, enums by name or number (a union of the names where the server reads and writes names alone), members a request can leave out, set to null or set (`Optional<T>`), dictionaries with their key codecs, polymorphic types as tagged unions with literal discriminators, and one result type per declared response case
+- **Types That Say What the Server Does**: nullability as the serializer writes it, enums by name or number (a union of the names where the server reads and writes names alone), members a request can leave out, set to null or set (`Optional<T>`), dictionaries with their key codecs, polymorphic types as tagged unions with literal discriminators, a C# `union` as the union of its cases, and one result type per declared response case
 - **Responses Read From the Handlers**: a handler that returns `Results.Ok(value)` or an `IActionResult` declares no response types, and `ActionResult<T>` declares only T; a source generator reads the return paths at build time, and export describes them as the typed declaration would
 - **Fail Closed**: a converter without a binding, or a response whose wire format cannot be determined exactly — anything the contract cannot describe exactly is a diagnostic with a fix, checked by 55 semantic rules (SV01–SV55)
 - **Calls That Return, Not Throw**: a call gives a declared response case or a named failure — `unexpected-response`, `codec-failure`, `transport-failure`, `timeout`, `limit-failure`, `contract-mismatch` — and never follows a redirect; what your own event handler or download sink throws, or your own fetch adapter in an `AdapterFailure`, is the `cause` of the `transport-failure`
@@ -217,8 +219,10 @@ as part of development and CI. It generates clients for ASP.NET Core APIs and re
   can be held by its names (`TisiliaOptions.Enums`, or a [paired codec](docs/paired-codecs.md#an-enum-held-by-name) for a
   converter of your own); one whose converter reads integers and a `[Flags]` enum keep their
   integers, with a warning (SV49).
-- **Unions.** The derived types of a class are described by its `[JsonDerivedType]` declarations. A C# `union`, and the
-  unions and options of F#, which System.Text.Json writes in forms of its own, are refused (SV03).
+- **Unions.** The derived types of a class are described by its `[JsonDerivedType]` declarations. The JSON of a C# `union`
+  does not name its case, so the cases have to be JSON of different kinds, such as a number, a string and an object
+  ([C# unions](docs/getting-started.md#c-unions)). Any other union is refused with the names of the cases that
+  look alike (SV03), and so are the unions and options of F#, which System.Text.Json writes in forms of its own.
 - **Null items.** System.Text.Json reads and writes a null item of a `List<string>` whatever the annotation says, so the
   items of collections and the values of dictionaries may be null in the client. `TisiliaOptions.Collections` takes them as
   the C# code annotates them: that is the application's word, and a null that arrives all the same is a `codec-failure`.

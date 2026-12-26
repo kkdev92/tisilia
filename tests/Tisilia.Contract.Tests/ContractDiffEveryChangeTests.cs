@@ -2,7 +2,15 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Tisilia.AspNetCore;
+using Tisilia.AspNetCore.Export;
 using Tisilia.Generator.Canonical;
 using Tisilia.Generator.Diagnostics;
 using Tisilia.Generator.Diff;
@@ -57,6 +65,36 @@ public class ContractDiffEveryChangeTests(ITestOutputHelper output)
     [InlineData(3)]
     public void Every_change_to_one_value_of_an_exported_contract_is_reported(int part)
         => Sweep(JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures", "minimal-api.contract.json")))!.AsObject(), part, of: 4, atLeast: 500);
+
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    public union NumberOrText(int, string?);
+
+    public union NameOrFlag(Name, bool);
+
+    public sealed record Name(string First);
+
+    public sealed record Held(NumberOrText Value, List<NameOrFlag> Items);
+
+    /// <summary>The same for a contract with C# unions, whose cases the diff tells apart by the kind of their JSON: one change in ten, with every run of the suite.</summary>
+    [Fact]
+    public async Task A_change_to_one_value_of_a_contract_with_unions_is_reported() => Sweep(await UnionsAsync(), part: 0, of: 10, atLeast: 20);
+
+    [Fact(Explicit = true)]
+    public async Task Every_change_to_one_value_of_a_contract_with_unions_is_reported() => Sweep(await UnionsAsync(), part: 0, of: 1, atLeast: 200);
+
+    private static async Task<JsonObject> UnionsAsync()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddTisilia(o => o.ApiId = "unions");
+        await using var app = builder.Build();
+        app.MapPost("/held", (Held held) => TypedResults.Ok(held)).WithTisiliaOperation("held");
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        return JsonNode.Parse(export.Text!)!.AsObject();
+    }
 
     /// <summary>Tries the changes whose place in the list of all of them is <paramref name="part"/> modulo <paramref name="of"/>.</summary>
     private void Sweep(JsonObject original, int part, int of, int atLeast)

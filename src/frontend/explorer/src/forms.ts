@@ -78,6 +78,20 @@ export interface VariantOption {
   readonly node: InputNode;
 }
 
+/** One of the alternatives that the kind of the JSON tells apart: a case of a union, or a branch of a wire. */
+export interface Branch {
+  /** The type of the case; the kind of the JSON where the contract has no type for the branch. */
+  readonly label: string;
+  /** The kinds of JSON it takes. */
+  readonly tokens: readonly string[];
+  readonly node: InputNode;
+}
+
+export interface ChoiceNode {
+  readonly kind: "choice";
+  readonly branches: readonly Branch[];
+}
+
 export type InputNode =
   | ScalarNode
   | ObjectNode
@@ -86,7 +100,7 @@ export type InputNode =
   | { readonly kind: "literal"; readonly value: JsonValue }
   | { readonly kind: "array"; readonly typeLabel: string; readonly element: InputNode }
   | { readonly kind: "nullable"; readonly inner: InputNode }
-  | { readonly kind: "choice"; readonly branches: readonly { readonly token: string; readonly node: InputNode }[] }
+  | ChoiceNode
   | { readonly kind: "tagged"; readonly typeLabel: string; readonly typeId?: string; readonly discriminator: string; readonly variants: readonly VariantOption[] }
   | { readonly kind: "json" };
 
@@ -252,6 +266,10 @@ export class FormSchema {
       return { kind: "json" };
     }
     const domain = use === undefined ? undefined : this.types.shapeOf(use.typeId);
+    const cases = domain?.kind === "union" ? this.casesOf(domain.variants.map((v) => v.use), ref) : undefined;
+    if (cases !== undefined) {
+      return this.choice(key, cases.map((c) => ({ label: this.typeLabel(c.use.typeId), ...c })), this.branchesOf(ref).some((b) => b.token === "null"));
+    }
     switch (shape.kind) {
       case "literal":
         return this.remember(key, { kind: "literal", value: shape.value });
@@ -304,13 +322,7 @@ export class FormSchema {
           const inner = this.node(preferred.wire, use === undefined ? undefined : this.withoutNull(use));
           return this.remember(key, hasNull ? { kind: "nullable", inner } : inner);
         }
-        const choice = { kind: "choice", branches: [] as { token: string; node: InputNode }[] } as { kind: "choice"; branches: { token: string; node: InputNode }[] };
-        const node: InputNode = hasNull ? { kind: "nullable", inner: choice } : choice;
-        this.cache.set(key, node);
-        for (const b of nonNull) {
-          choice.branches.push({ token: b.token, node: this.node(b.wire, use) });
-        }
-        return node;
+        return this.choice(key, nonNull.map((b) => ({ label: b.token, tokens: [b.token], wire: b.wire, use })), hasNull);
       }
       // an XML body is edited as its value, which the codec writes as XML: a class's members are its properties, a collection's items
       // its elements, and a text the scalar or enum it carries
@@ -367,6 +379,58 @@ export class FormSchema {
         });
         return node;
       }
+    }
+  }
+
+  /** Alternatives by the kind of the JSON; one alone is its own node. */
+  private choice(key: string, of: readonly { readonly label: string; readonly tokens: readonly string[]; readonly wire: ContractWireRef; readonly use: ContractTypeUse | undefined }[], hasNull: boolean): InputNode {
+    const [only] = of;
+    if (only !== undefined && of.length === 1) {
+      const inner = this.node(only.wire, only.use);
+      return this.remember(key, hasNull ? { kind: "nullable", inner } : inner);
+    }
+    const branches: Branch[] = [];
+    const node = this.remember(key, hasNull ? { kind: "nullable", inner: { kind: "choice", branches } } : { kind: "choice", branches });
+    for (const { label, tokens, wire, use } of of) {
+      branches.push({ label, tokens, node: this.node(wire, use) });
+    }
+    return node;
+  }
+
+  /**
+   * The cases of a union with the kinds of JSON that each of them is on this wire, where the kind tells the case. Undefined for any other
+   * union: the cases of a polymorphic type are all objects, and a codec of the application may write what it likes.
+   */
+  private casesOf(of: readonly ContractTypeUse[], ref: ContractWireRef): { readonly use: ContractTypeUse; readonly tokens: readonly string[]; readonly wire: ContractWireRef }[] | undefined {
+    const branches = this.branchesOf(ref).filter((b) => b.token !== "null");
+    const cases = of.flatMap((use) => {
+      const capabilities = this.document.codecs.find((c) => c.id === use.codecId)?.capabilities;
+      const wire = (ref.direction === "server-read" ? capabilities?.request : capabilities?.response)?.wire;
+      const tokens = wire === undefined ? [] : this.branchesOf(wire).map((b) => b.token);
+      const own = branches.filter((b) => tokens.includes(b.token));
+      // a case of several kinds (a number that is read from a string as well) has a wire for them
+      return wire === undefined || own.length === 0 ? [] : [{ use, tokens: own.map((b) => b.token), wire: own.length === 1 ? own[0]!.wire : wire }];
+    });
+    return cases.length > 0 && cases.length === of.length && branches.every((b) => cases.filter((c) => c.tokens.includes(b.token)).length === 1) ? cases : undefined;
+  }
+
+  /** The kinds of JSON of a wire, each with its own wire; none for a wire of any JSON, and for XML. */
+  private branchesOf(ref: ContractWireRef): readonly { readonly token: string; readonly wire: ContractWireRef }[] {
+    const shape = this.wires.get(ref.wireId + "|" + ref.direction);
+    switch (shape?.kind) {
+      case "token-union":
+        return shape.branches;
+      case "tagged-union":
+        return [{ token: "object", wire: ref }];
+      case "null":
+      case "boolean":
+      case "string":
+      case "number":
+      case "array":
+      case "object":
+        return [{ token: shape.kind, wire: ref }];
+      default:
+        return [];
     }
   }
 
@@ -575,8 +639,11 @@ export function exampleOf(node: InputNode, options: ExampleOptions = {}, depth =
     case "nullable":
       // a required self-reference (a linked node's next) ends in null
       return depth >= 6 ? { kind: "null" } : exampleOf(node.inner, options, depth);
-    case "choice":
-      return node.branches.length === 0 || depth >= 8 ? { kind: "null" } : exampleOf(node.branches[0]!.node, options, depth);
+    case "choice": {
+      // the first, or deeper down one that does not hold the choice again
+      const branch = (depth < optionalDepth ? undefined : node.branches.find((b) => !cyclic(b.node))) ?? node.branches[0];
+      return branch === undefined || depth >= 8 ? { kind: "null" } : exampleOf(branch.node, options, depth);
+    }
     case "scalar":
       return exampleScalar(node, options);
     case "array":
@@ -734,6 +801,18 @@ export function variantIndex(node: Extract<InputNode, { kind: "tagged" }>, value
   return index < 0 ? 0 : index;
 }
 
+/** The branch of a choice that a value is of, by the kind of its JSON (or the first). Unfinished text is of a branch that is typed as text: a number, or free JSON. */
+export function branchIndex(node: ChoiceNode, value: FormJson | undefined): number {
+  const typed = ({ node }: Branch): boolean => node.kind === "json" || (node.kind === "scalar" && node.token === "number");
+  return Math.max(0, node.branches.findIndex((b) => (value?.kind === "invalid-json" ? typed(b) : b.tokens.some((token) => token === value?.kind))));
+}
+
+/** What the field of a branch gives: a text that is no number stays in the field, where another branch would take it as a string. */
+export function branchValue(node: ChoiceNode, index: number, value: FormJson): FormJson {
+  const elsewhere = node.branches.some((b, i) => i !== index && b.tokens.includes("string"));
+  return value.kind === "number" && elsewhere && !numberLexeme.test(value.text) ? { kind: "invalid-json", text: value.text, error: "not a JSON number" } : value;
+}
+
 /** Scalar editor text of a JSON value (what an input shows). */
 export function scalarText(value: FormJson | undefined): string {
   if (value === undefined) {
@@ -748,6 +827,8 @@ export function scalarText(value: FormJson | undefined): string {
       return value.value ? "true" : "false";
     case "null":
       return "";
+    case "invalid-json":
+      return value.text;
     default:
       return writeJson(sanitize(value));
   }

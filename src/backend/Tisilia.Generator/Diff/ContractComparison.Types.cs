@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Tisilia.Contract;
+using Tisilia.Generator.Validation;
 
 namespace Tisilia.Generator.Diff;
 
@@ -222,6 +223,12 @@ internal sealed partial class ContractComparison
             }
         }
 
+        // a type that is now one of the cases of a union, or the one that is left of them
+        if (CaseNames(old, ta) != CaseNames(@new, tb) && !key && wires is { } json && CompareWithCases(walk, (a, ta), (b, tb), json, site, nullSaid))
+        {
+            return;
+        }
+
         // another type altogether: there is nothing of the old one left to compare it with, and what counts is the values it has
         if (ta.Shape.Kind != tb.Shape.Kind)
         {
@@ -244,7 +251,7 @@ internal sealed partial class ContractComparison
             walk.Breaking(At(site, $"is converted by the {Lower(cb.Origin)} binding {cb.BindingId}, was the {Lower(ca.Origin)} binding {ca.BindingId}"));
             wires = null;
         }
-        else if (wires is { } given && ta.Shape is not (PrimitiveShape or EnumShape))
+        else if (wires is { } given && ta.Shape is not (PrimitiveShape or EnumShape) && CaseNames(old, ta) != false && CaseNames(@new, tb) != false)
         {
             // a nullable value is `null | wire`: the members are those of the wire inside
             wires = WithoutNull(walk, given, site, nullSaid);
@@ -305,6 +312,9 @@ internal sealed partial class ContractComparison
                 break;
             case (MapShape ma, MapShape mb):
                 CompareMaps(walk, type, ma, mb, wires, nullSaid);
+                break;
+            case (UnionShape ua, UnionShape ub) when CaseNames(old, ta) == false && CaseNames(@new, tb) == false:
+                CompareCases(walk, type, ua, ub, wires, nullSaid);
                 break;
             case (UnionShape ua, UnionShape ub):
                 CompareUnions(walk, type, ua, ub, wires, nullSaid);
@@ -659,6 +669,101 @@ internal sealed partial class ContractComparison
         else
         {
             Json(walk, wires, type, nullSaid);
+        }
+    }
+
+    /// <summary>Whether the JSON of a union names the case it holds, with a discriminator; null for a type that is no union.</summary>
+    private static bool? CaseNames(ContractSide side, Model type) => type.Shape is UnionShape ? UnionCases.Named(side.Index, type.Id) : null;
+
+    /// <summary>
+    /// The cases of a union whose JSON is that of the case it holds: the kind of the JSON tells the case, and nothing in it names one. A case that went
+    /// and one of its kind that came are then one case, whose type changed. Null is no case: the union says whether it may be null.
+    /// </summary>
+    private void CompareCases(Walk walk, string type, UnionShape a, UnionShape b, (string Old, string New)? wires, bool nullSaid)
+    {
+        var before = wires is { } w1 ? Branches((w1.Old, old.Index.Wires[w1.Old].Shape)) : null;
+        var after = wires is { } w2 ? Branches((w2.New, @new.Index.Wires[w2.New].Shape)) : null;
+        // the forms of the JSON that are compared, or said to come or go, with their case
+        var saidBefore = new HashSet<JsonToken>();
+        var saidAfter = new HashSet<JsonToken>();
+        var came = b.Variants.Where(n => a.Variants.All(o => o.Tag != n.Tag)).ToList();
+        foreach (var v in a.Variants)
+        {
+            var (wire, kinds) = CaseForm(old, v, before, walk.Direction);
+            var next = b.Variants.FirstOrDefault(n => n.Tag == v.Tag) ?? came.FirstOrDefault(n => UnionCases.Kind(n.Use.TypeId, @new.Type) == UnionCases.Kind(v.Use.TypeId, old.Type));
+            if (next is null)
+            {
+                saidBefore.UnionWith(wire is null ? [] : kinds);
+                walk.Add(breaking: walk.Reads, $"{type}: variant '{v.Tag}' removed, which was {walk.Verb} as {Listed(kinds)}");
+                continue;
+            }
+
+            came.Remove(next);
+            var (nextWire, nextKinds) = CaseForm(@new, next, after, walk.Direction);
+            (string, string)? followed = wire is not null && nextWire is not null ? (wire, nextWire) : null;
+            saidBefore.UnionWith(followed is null ? [] : kinds);
+            saidAfter.UnionWith(followed is null ? [] : nextKinds);
+            var findings = walk.Findings.Count;
+            Value(walk, v.Use, next.Use, $"{type}: variant '{v.Tag}'", key: false, followed);
+            if (v.Tag != next.Tag && walk.Findings.Count == findings)
+            {
+                walk.Compatible($"{type}: variant '{v.Tag}' is now '{next.Tag}', which the JSON does not name");
+            }
+        }
+
+        foreach (var v in came)
+        {
+            var (wire, kinds) = CaseForm(@new, v, after, walk.Direction);
+            saidAfter.UnionWith(wire is null ? [] : kinds);
+            walk.Add(breaking: !walk.Reads, $"{type}: variant '{v.Tag}' added, {walk.Verb} as {Listed(kinds)}");
+        }
+
+        if (before is null || after is null)
+        {
+            Json(walk, wires, type, nullSaid);
+            return;
+        }
+
+        // what no case says: null, and a form that a converter writes for a case
+        TokenForms(walk, [.. before.Where(f => !saidBefore.Contains(f.Token))], [.. after.Where(f => !saidAfter.Contains(f.Token))], type, "", type, nullSaid, of: null);
+        Leftovers(walk, wires!.Value.Old, wires.Value.New, type);
+
+        static string Listed(List<JsonToken> kinds) => kinds.Count == 0 ? "any JSON value" : string.Join(", ", kinds.Select(k => Lower(k)));
+    }
+
+    /// <summary>The kinds of JSON that the codec of a case reads or writes, and its wire where the JSON of the union has these forms as that codec has them.</summary>
+    private static (string? Wire, List<JsonToken> Kinds) CaseForm(ContractSide side, UnionVariant v, List<(JsonToken Token, string WireId)>? union, WireDirection direction)
+        => side.WireOf(side.Index.Codecs[v.Use.CodecId], direction) is { } own && Branches((own, side.Index.Wires[own].Shape)) is { } forms
+            ? (union is not null && forms.All(f => union.Any(u => u.Token == f.Token && side.SameWire(u.WireId, f.WireId))) ? own : null, [.. forms.Select(f => f.Token)])
+            : (null, []);
+
+    /// <summary>
+    /// A union whose JSON names no case, and on the other side another type: a value of that type is compared as the only case of a union. False where
+    /// the values of the other type are of no single kind, or a converter of the application writes the union, whose cases do not say what its JSON is.
+    /// </summary>
+    private bool CompareWithCases(Walk walk, (TypeUse Use, Model Type) a, (TypeUse Use, Model Type) b, (string Old, string New) wires, string site, bool nullSaid)
+    {
+        if ((CaseNames(old, a.Type) != false && CaseNames(@new, b.Type) != false) || Cases(old, a, wires.Old) is not { } before || Cases(@new, b, wires.New) is not { } after)
+        {
+            return false;
+        }
+
+        walk.Compatible(At(site, $"type changed ({a.Type.Shape.Kind} {a.Use.TypeId} → {b.Type.Shape.Kind} {b.Use.TypeId}); compared case by case"));
+        CompareCases(walk, $"type {(CaseNames(old, a.Type) == false ? a : b).Use.TypeId}", before, after, wires, nullSaid);
+        return true;
+
+        UnionShape? Cases(ContractSide side, (TypeUse Use, Model Type) value, string wire)
+        {
+            if (CaseNames(side, value.Type) == false)
+            {
+                return side.Index.Codecs[value.Use.CodecId].Origin == CodecOrigin.Builtin ? (UnionShape)value.Type.Shape : null;
+            }
+
+            // null is said of the value: its only case has the codec of the forms without it
+            var forms = Branches((wire, side.Index.Wires[wire].Shape))?.Where(f => f.Token != JsonToken.Null).ToList();
+            var codec = forms is null || UnionCases.Kind(value.Use.TypeId, side.Type) is null ? null
+                : side.Index.CodecsByType[value.Use.TypeId].FirstOrDefault(c => side.WireOf(c, walk.Direction) is { } own && Branches((own, side.Index.Wires[own].Shape))?.SequenceEqual(forms) == true);
+            return codec is null ? null : new UnionShape { Variants = [new UnionVariant { Tag = value.Type.ClrIdentity ?? value.Type.Id, Use = value.Use with { CodecId = codec.Id, SemanticNullable = false } }] };
         }
     }
 

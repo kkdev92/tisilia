@@ -15,9 +15,9 @@ namespace Tisilia.Contract.Tests;
 
 /// <summary>
 /// Oracle: what System.Text.Json 11 writes for the contract shapes it added, through Kestrel, next to what the exported contract says
-/// of them. A closed hierarchy whose derived types the serializer infers, a naming policy or an ignore condition declared on a type, a
-/// read-only set, read-only extension data and an enum member named by the empty string are described and read by the runtime; a C#
-/// union and the IEEE 754 decimal and brain floating-point types are refused, as every type without a codec is.
+/// of them. A closed hierarchy whose derived types the serializer infers, a C# union, a naming policy or an ignore condition declared on
+/// a type, a read-only set, read-only extension data and an enum member named by the empty string are described and read by the runtime;
+/// the IEEE 754 decimal and brain floating-point types are refused, as every type without a codec is.
 /// </summary>
 public sealed class JsonContractShapeTests : IDisposable
 {
@@ -34,6 +34,8 @@ public sealed class JsonContractShapeTests : IDisposable
     [Theory]
     // [JsonPolymorphic(InferClosedTypePolymorphism = true)] on a closed record: the discriminators are the derived types' names
     [InlineData("closed", """{"one":{"$type":"Circle","radius":1.5},"many":[{"$type":"Square","length":2},{"$type":"Circle","radius":3}]}""")]
+    // a union is the value of the case it holds (JsonUnionTests has the other unions, and those that are refused)
+    [InlineData("union", """{"first":"hello","second":42}""")]
     // [JsonNamingPolicy] on the type, and on a member in its place
     [InlineData("naming", """{"release_version":"11","event-name":"Launch"}""")]
     // [JsonIgnore(Condition = WhenWritingNull)] on the type: a null member is left out
@@ -89,7 +91,6 @@ public sealed class JsonContractShapeTests : IDisposable
     }
 
     [Theory]
-    [InlineData("union", "Reading")]
     [InlineData("decimal64", "Decimal64")]
     [InlineData("bfloat16", "BFloat16")]
     public async Task Shapes_without_a_codec_are_refused(string shape, string type)

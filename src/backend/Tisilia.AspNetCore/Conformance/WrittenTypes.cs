@@ -18,23 +18,29 @@ namespace Tisilia.AspNetCore.Conformance;
 /// <summary>
 /// Lets the runner make values of the types System.Text.Json writes and does not read: a read-only or frozen collection, a query, the values of a dictionary, a
 /// collection of the application that is made from its items, an object that is made from another one. A server answers with them, so a response round trip needs one.
+/// A C# union is one of them where its cases are read from JSON of one kind, so it is made from the number and the value of its case.
 /// </summary>
 internal sealed class WrittenTypes(JsonSerializerOptions source) : JsonConverterFactory
 {
-    private readonly ConcurrentDictionary<Type, bool> _collections = new();
+    private readonly ConcurrentDictionary<Type, bool> _own = new();
 
-    /// <summary>The collections: their items are read as a list or a dictionary, and the collection is made of them in a way its type offers.</summary>
-    public override bool CanConvert(Type typeToConvert) => _collections.GetOrAdd(typeToConvert, type =>
-        type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(type) && Info(type)?.Kind switch
-        {
-            JsonTypeInfoKind.Enumerable => NeverReads(type, "[]"),
-            JsonTypeInfoKind.Dictionary => NeverReads(type, "{}"),
-            _ => false,
-        });
+    /// <summary>The unions, and the collections: their items are read as a list or a dictionary, and the collection is made of them in a way its type offers.</summary>
+    public override bool CanConvert(Type typeToConvert) => _own.GetOrAdd(typeToConvert, type => Info(type)?.Kind switch
+    {
+        JsonTypeInfoKind.Union => true,
+        JsonTypeInfoKind.Enumerable when typeof(IEnumerable).IsAssignableFrom(type) => NeverReads(type, "[]"),
+        JsonTypeInfoKind.Dictionary => NeverReads(type, "{}"),
+        _ => false,
+    });
 
     public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)
     {
         var info = Info(typeToConvert)!;
+        if (info.Kind == JsonTypeInfoKind.Union)
+        {
+            return (JsonConverter)Activator.CreateInstance(typeof(UnionConverter<>).MakeGenericType(typeToConvert), info)!;
+        }
+
         return (JsonConverter)Activator.CreateInstance(info.Kind == JsonTypeInfoKind.Dictionary
             ? typeof(MapConverter<,,>).MakeGenericType(typeToConvert, info.KeyType!, info.ElementType!)
             : typeof(ListConverter<,>).MakeGenericType(typeToConvert, info.ElementType!))!;
@@ -90,6 +96,26 @@ internal sealed class WrittenTypes(JsonSerializerOptions source) : JsonConverter
             // a member that is required, or a constructor that does not take what is missing: the serializer creates the type
             return false;
         }
+    }
+
+    /// <summary>[number of the case, its value], as <see cref="DomainFactory"/> writes it, and null for the case that may be null (the default of a union without one).</summary>
+    private sealed class UnionConverter<TUnion>(JsonTypeInfo info) : JsonConverter<TUnion>
+    {
+        public override bool HandleNull => true;
+
+        public override TUnion? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.Null)
+            {
+                return info.UnionCases.FirstOrDefault(c => c.IsNullable) is { } nullable ? (TUnion)info.UnionConstructor!(nullable.CaseType, null) : default;
+            }
+
+            using var document = JsonDocument.ParseValue(ref reader);
+            var type = info.UnionCases[document.RootElement[0].GetInt32()].CaseType;
+            return (TUnion)info.UnionConstructor!(type, document.RootElement[1].Deserialize(type, options));
+        }
+
+        public override void Write(Utf8JsonWriter writer, TUnion value, JsonSerializerOptions options) => throw new NotSupportedException("domain options only read");
     }
 
     /// <summary>A way to make a collection of items; <paramref name="Alone"/> when it needs nothing but the items.</summary>
