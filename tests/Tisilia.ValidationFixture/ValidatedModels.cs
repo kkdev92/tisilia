@@ -51,7 +51,52 @@ public sealed record NeedsNullableLine([Required] UncheckedLine? Line);
 public sealed record NeedsNullableCount([Required] int? Count);
 
 /// <summary>Rules that no value of the client's types breaks.</summary>
-public sealed record Unbreakable([Required] int Count, [Required] UncheckedLine Line, [DataType(DataType.Date)] string Day);
+public sealed record Unbreakable([Required] int Count, [Required][property: JsonRequired] UncheckedLine Line, [DataType(DataType.Date)] string Day);
+
+/// <summary>The type of the client asks for no line, which System.Text.Json reads the body without.</summary>
+public sealed record NeedsLine([Required] UncheckedLine Line);
+
+/// <summary>A request without the line leaves one there.</summary>
+public sealed class NeedsLineOrDefault
+{
+    [Required]
+    public UncheckedLine Line { get; set; } = new(1);
+}
+
+/// <summary>MVC requires both, and System.Text.Json as well.</summary>
+public sealed class NeededOrder
+{
+    public required UncheckedLine Line { get; set; }
+
+    public required string Name { get; set; }
+}
+
+/// <summary>A request without them leaves none null.</summary>
+public sealed class DefaultedOrder
+{
+    public UncheckedLine Line { get; set; } = new(1);
+
+    public string Name { get; set; } = "";
+
+    public string? Note { get; set; }
+}
+
+public sealed record DefaultedName(int Count, string Name = "none");
+
+/// <summary>A document may leave both out, and XmlSerializer makes the list all the same.</summary>
+public class XmlOrder
+{
+    public string Name { get; set; } = null!;
+
+    public List<string> Lines { get; set; } = null!;
+}
+
+public class XmlLines
+{
+    public List<string> Lines { get; set; } = null!;
+
+    public string Name { get; set; } = "";
+}
 
 public sealed record HiddenRule(string? Name)
 {

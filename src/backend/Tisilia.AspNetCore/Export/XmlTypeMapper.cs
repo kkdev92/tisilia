@@ -441,6 +441,28 @@ internal sealed class XmlTypeMapper(ContractBuilder builder, TisiliaOptions opti
         return use;
     }
 
+    private readonly Dictionary<Type, object?> _empty = [];
+
+    /// <summary>Whether the server holds null for a member that the document leaves out: XmlSerializer creates the collection of a list, and nothing for another member.</summary>
+    internal bool IsNullWhenLeftOut(PropertyInfo member)
+    {
+        try
+        {
+            var type = member.ReflectedType!;
+            if (!_empty.TryGetValue(type, out var empty))
+            {
+                using var document = XmlReader.Create(new StringReader("<empty/>"));
+                _empty.Add(type, empty = new System.Xml.Serialization.XmlSerializer(type, new System.Xml.Serialization.XmlRootAttribute("empty")).Deserialize(document));
+            }
+
+            return empty is not null && member.GetValue(empty) is null;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return false; // the effect cannot be observed
+        }
+    }
+
     private static string Suffix(WireDirection direction) => direction == WireDirection.ServerRead ? "request" : "response";
 
     /// <summary>A collection model: XmlSerializer may write one CLR collection type with several item elements, so the id names the items.</summary>

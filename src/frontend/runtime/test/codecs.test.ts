@@ -310,6 +310,51 @@ describe("enum codec", () => {
     expect(writeJson(perm.encodeRequest!(9, ctx))).toBe("9");
     expect(writeJson(perm.encodeRequest!(0, ctx))).toBe('"None"');
   });
+  it("reads and writes names alone where the converter takes no integers", () => {
+    // .NET 11, new JsonStringEnumConverter(null, allowIntegerValues: false): an integer is refused in both directions, in a string too
+    const strict = enumCodec({
+      id: "s",
+      typeId: "s",
+      underlying: "int32",
+      flags: false,
+      allowUndefinedInteger: false,
+      stringForm: true,
+      namesOnly: true,
+      members: [
+        { name: "Red", value: 1n },
+        { name: "Green", value: 2n },
+      ],
+    });
+    expect(writeJson(strict.encodeRequest!(2, ctx))).toBe('"Green"');
+    expect(strict.decodeResponse!(parseJson('"green"'), ctx)).toBe(2);
+    expect(() => strict.encodeRequest!(9, ctx)).toThrow("undefined enum value");
+    for (const text of ["2", '"2"', '"9"']) {
+      expect(() => strict.decodeResponse!(parseJson(text), ctx), text).toThrow(CodecError);
+    }
+    // the key of a dictionary is the number of a value without a name, which the server does not read back
+    const counts = mapCodec<number | bigint, number>({ id: "m", typeId: "m", key: strict, value: scalarCodec("int32", { numbers: webNumbers }), valueNullable: false, comparer: "structural" });
+    const read = counts.decodeResponse!(parseJson('{"Red":1,"9":2}'), ctx);
+    expect([...read.entries()]).toEqual([[1, 1], [9, 2]]);
+    expect([read.get(1), read.get(9), read.get(7)]).toEqual([1, 2, undefined]);
+    expect(() => counts.encodeRequest!(read, ctx)).toThrow("undefined enum value");
+    expect(() => counts.decodeResponse!(parseJson('{"9":1,"+9":2}'), ctx)).toThrow("duplicate map key");
+    expect(() => strict.decodeKey!("3000000000", ctx)).toThrow("enum value outside int32");
+  });
+  it("takes a combination of flags apart from the members of more bits", () => {
+    const options = { id: "f", typeId: "f", underlying: "int32", flags: true, stringForm: true, members: [
+      { name: "A", value: 1n },
+      { name: "C", value: 4n },
+      { name: "AB", value: 3n },
+    ] } as const;
+    // .NET 11 writes 7 as "AB, C"; 2 and 6 have no name, which only a converter that takes integers writes
+    const open = enumCodec({ ...options, allowUndefinedInteger: true });
+    expect([1, 2, 3, 4, 5, 6, 7].map((v) => writeJson(open.encodeRequest!(v, ctx)))).toEqual(['"A"', "2", '"AB"', '"C"', '"A, C"', "6", '"AB, C"']);
+    const strict = enumCodec({ ...options, allowUndefinedInteger: false, namesOnly: true });
+    expect([1, 3, 5, 7].map((v) => writeJson(strict.encodeRequest!(v, ctx)))).toEqual(['"A"', '"AB"', '"A, C"', '"AB, C"']);
+    for (const value of [0, 2, 6, 8]) {
+      expect(() => strict.encodeRequest!(value, ctx), String(value)).toThrow("undefined enum value");
+    }
+  });
   it("reads a name as written before reading it in another case", () => {
     // .NET 11, members Ab = 1 and AB = 2 without a naming policy: the server writes "Ab" and "AB", and reads "ab" as Ab
     const clash = enumCodec({

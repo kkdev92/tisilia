@@ -57,7 +57,7 @@ public sealed class ResponseInferenceGeneratorTests
     }
 
     [Fact]
-    public void Handlers_whose_result_type_carries_metadata_are_not_recorded()
+    public void Handlers_that_name_a_result_type_with_metadata_are_not_recorded()
     {
         var run = Run("""
             public sealed record Todo(int Id);
@@ -65,10 +65,18 @@ public sealed class ResponseInferenceGeneratorTests
             {
                 public static void Map(IEndpointRouteBuilder app)
                 {
-                    app.MapGet("/a", () => TypedResults.Ok(new Todo(1))).WithTisiliaOperation("typed");
-                    app.MapGet("/b", () => new Todo(1)).WithTisiliaOperation("value");
+                    app.MapGet("/a", Ok<Todo> () => TypedResults.Ok(new Todo(1))).WithTisiliaOperation("typed");
+                    app.MapGet("/b", Todo? () => new Todo(1)).WithTisiliaOperation("value");
                     app.MapGet("/c", Results<Ok<Todo>, NotFound> () => TypedResults.NotFound()).WithTisiliaOperation("union");
+                    app.MapGet("/d", Find).WithTisiliaOperation("method");
+                    // a value type, which cannot be null, and no value at all
+                    app.MapGet("/e", () => 1).WithTisiliaOperation("number");
+                    app.MapGet("/f", () => (int?)null).WithTisiliaOperation("nullable-number");
+                    app.MapGet("/g", () => { }).WithTisiliaOperation("nothing");
+                    app.MapGet("/h", async () => { await Task.Yield(); }).WithTisiliaOperation("task");
                 }
+
+                private static Todo? Find() => null;
             }
             public sealed class TodosController : ControllerBase
             {
@@ -81,6 +89,117 @@ public sealed class ResponseInferenceGeneratorTests
             """);
         Assert.Null(run.Generated);
     }
+
+    [Theory]
+    // 2 where the value may be null and 1 where not, as the compiler infers it: it writes that nowhere in the assembly
+    [InlineData("(int id) => todos.GetValueOrDefault(id)", "2")]
+    [InlineData("(int id) => todos[id]", "1")]
+    [InlineData("(int id) => id > 0 ? todos[id] : null", "2")]
+    [InlineData("(int id) => { if (id == 0) { return todos[0]; } return todos.GetValueOrDefault(id); }", "2")]
+    [InlineData("(int id) => { var todo = todos.GetValueOrDefault(id); if (todo is null) { throw new InvalidOperationException(); } return todo; }", "1")]
+    [InlineData("(int id) => todos.GetValueOrDefault(id) ?? new Todo(1)", "1")]
+    [InlineData("(int id) => todos.GetValueOrDefault(id)!", "1")]
+    [InlineData("(int id) => { Todo? Inner() => null; return Inner() ?? todos[id]; }", "1")]
+    // the task that an async lambda creates, and one that the lambda returns
+    [InlineData("async (int id) => { await Task.Yield(); return todos.GetValueOrDefault(id); }", "12")]
+    [InlineData("async (int id) => { await Task.Yield(); return id; }", "1")]
+    [InlineData("(int id) => Task.FromResult(todos.GetValueOrDefault(id))", "12")]
+    // inside the value: each reference in it, the task, the result, the collection and the item in this order
+    [InlineData("() => new List<string?>()", "12")]
+    [InlineData("() => new Todo?[1]", "12")]
+    [InlineData("() => new Dictionary<int, List<string?>?>()", "122")]
+    [InlineData("() => new KeyValuePair<string?, Todo>(null, todos[0])", "121")]
+    [InlineData("() => new Outer<string?>.Nested<Todo>()", "121")]
+    [InlineData("() => TypedResults.Ok(new List<string?>())", "112")]
+    [InlineData("(int id) => id > 0 ? new List<string?>() : null", "22")]
+    [InlineData("(int id) => { if (id > 0) { return new List<string?>(); } return new List<string?>(); }", "12")]
+    [InlineData("() => new { Id = 1, Todo = (Todo?)null, Names = new List<string>() }", "1211")]
+    // what a value type says itself
+    [InlineData("(int id) => new int?[1]", "1")]
+    [InlineData("(int id) => (Id: id, Note: (string?)null)", "12")]
+    public void What_may_be_null_in_the_value_of_a_lambda_is_recorded(string lambda, string nulls)
+    {
+        var operation = Assert.Single(RunLambda(lambda).Operations);
+        Assert.Equal(("value", "lambda", (string?)null), (operation.Flavor, operation.HandlerKind, operation.Failure));
+        Assert.Equal(nulls, operation.Nulls);
+        Assert.Empty(operation.Responses);
+    }
+
+    [Theory]
+    // 0: the compiler does not analyze the lambda, and every reference may be null, as in a member of such code
+    [InlineData("#nullable disable")]
+    [InlineData("#nullable enable annotations\n#nullable disable warnings")]
+    public void Nothing_is_known_of_a_lambda_that_the_compiler_does_not_analyze(string directives)
+    {
+        Assert.Equal("0", Assert.Single(RunLambda("(int id) => todos[id]", directives).Operations).Nulls);
+        Assert.Equal("00", Assert.Single(RunLambda("() => new List<string>()", directives).Operations).Nulls);
+        Assert.Equal("10", Assert.Single(RunLambda("async (int id) => { await Task.Yield(); return todos[id]; }", directives).Operations).Nulls);
+    }
+
+    [Theory]
+    // the assembly has no annotation of such a lambda either, and has one of the same lambda in annotated code
+    [InlineData("Todo (int id) => todos[id]", "0")]
+    [InlineData("Task<Todo> (int id) => Task.FromResult(todos[id])", "00")]
+    [InlineData("async ValueTask<Todo> (int id) => { await Task.Yield(); return todos[id]; }", "10")]
+    [InlineData("Results<Ok<List<string>>, NotFound> () => TypedResults.NotFound()", "00000")]
+    public void A_return_type_that_a_lambda_names_is_recorded_in_code_without_annotations(string lambda, string nulls)
+    {
+        Assert.Equal(nulls, Assert.Single(RunLambda(lambda, "#nullable disable").Operations).Nulls);
+        Assert.Null(RunLambda(lambda).Generated);
+    }
+
+    [Fact]
+    public void A_lambda_with_its_annotations_in_the_assembly_is_recorded_only_beside_one_without_them()
+    {
+        var run = Run("""
+            public sealed record Todo(int Id);
+            public static class Endpoints
+            {
+                public static void Map(IEndpointRouteBuilder app, bool missing)
+                {
+                    if (missing)
+                    {
+                        app.MapGet("/a", Todo? () => null).WithTisiliaOperation("either");
+                    }
+                    else
+                    {
+                        app.MapGet("/a", () => new Todo(1)).WithTisiliaOperation("either");
+                    }
+
+                    app.MapGet("/b", Todo? () => null).WithTisiliaOperation("named");
+                    app.MapGet("/c", () => 1).WithTisiliaOperation("number");
+                }
+            }
+            """);
+        Assert.Equal([("either", ""), ("either", "1")], run.Operations.Select(o => (o.Id, o.Nulls)));
+    }
+
+    [Fact]
+    public void The_type_argument_of_a_generic_method_is_not_recorded()
+    {
+        // only the caller knows whether T may be null
+        var run = Run("""
+            public static class Endpoints
+            {
+                public static void Map<T>(IEndpointRouteBuilder app, T value) where T : class
+                {
+                    app.MapGet("/a", () => value).WithTisiliaOperation("value");
+                    app.MapGet("/b", () => new List<T>()).WithTisiliaOperation("list");
+                }
+            }
+            """);
+        Assert.Null(run.Generated);
+    }
+
+    private static GeneratorRun RunLambda(string lambda, string directives = "") => Run($$"""
+        {{directives}}
+        public sealed record Todo(int Id);
+        public sealed class Outer<T> { public sealed class Nested<TInner>; }
+        public static class Endpoints
+        {
+            public static void Map(IEndpointRouteBuilder app, Dictionary<int, Todo> todos) => app.MapGet("/lambda", {{lambda}}).WithTisiliaOperation("lambda");
+        }
+        """);
 
     [Theory]
     // the value itself, through the conversion or the constructor that takes it: the T of the action with 200
@@ -514,7 +633,7 @@ public sealed class ResponseInferenceGeneratorTests
     private sealed record Recorded(
         string Id, string Flavor, string? Failure, string? FailureAt, string HandlerKind, string? HandlerType, string? HandlerName,
         IReadOnlyList<(string Name, string? Type)> Parameters, string? Returns, IReadOnlyList<string?> Results, IReadOnlyList<string> Responses, IReadOnlyList<string> Helpers,
-        IReadOnlyList<string> Writes);
+        IReadOnlyList<string> Writes, string? Nulls);
 
     private sealed record GeneratorRun(string? Generated, IReadOnlyList<Recorded> Operations, IReadOnlyList<Diagnostic> Errors);
 
@@ -559,7 +678,8 @@ public sealed class ResponseInferenceGeneratorTests
                 // body indexes are local to each response's own type list: rewritten as 0 for the body a response names
                 responses.Select(r => r.GetRawText().Replace("\"body\":" + r.GetProperty("body").GetRawText(), r.GetProperty("body").ValueKind == JsonValueKind.Number ? "\"body\":0" : "\"body\":null", StringComparison.Ordinal)).ToList(),
                 o.GetProperty("helpers").EnumerateArray().Select(h => h.GetProperty("name").GetString() + "(" + string.Join(", ", h.GetProperty("parameters").EnumerateArray().Select(p => TypeAt(p))) + ")").ToList(),
-                o.GetProperty("writes").EnumerateArray().Select(w => w.GetProperty("status").GetRawText() + " " + w.GetProperty("helper").GetString()).ToList());
+                o.GetProperty("writes").EnumerateArray().Select(w => w.GetProperty("status").GetRawText() + " " + w.GetProperty("helper").GetString()).ToList(),
+                handler.GetProperty("nulls").GetString());
         }).ToList();
     }
 

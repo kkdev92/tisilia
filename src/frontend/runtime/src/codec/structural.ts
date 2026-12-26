@@ -714,15 +714,28 @@ export interface EnumCodecDescriptor {
   readonly members: readonly EnumMember[];
   /** true for JsonStringEnumConverter profiles: names on the wire, integers as fallback. */
   readonly stringForm: boolean;
+  /** With `stringForm`, true where the converter takes names alone (`allowIntegerValues: false`): there is no fallback. */
+  readonly namesOnly?: boolean;
 }
 
 /** An enum's number in a string: a sign and digits, as System.Text.Json's enum converter reads one. */
 const integerText = /^[+-]?[0-9]+$/;
 
+/** The bits of an enum value in the 64 that System.Text.Json compares, and how many of them are set. */
+const enumBits = (value: bigint): bigint => BigInt.asUintN(64, value);
+const bitCount = (value: bigint): number => {
+  let count = 0;
+  for (let rest = enumBits(value); rest !== 0n; rest &= rest - 1n) {
+    count++;
+  }
+  return count;
+};
+
 /**
  * Enum codec. Public value is the underlying integer (number, or bigint for 64-bit bases);
  * undefined integers are preserved when allowed. String form follows JsonStringEnumConverter as observed on .NET 11:
- * names (case-insensitive on read), integer strings, integers; Flags written as "A, B"; undefined values as numbers.
+ * names (case-insensitive on read), integer strings, integers; Flags written as "A, B"; undefined values as numbers, or refused
+ * where the converter takes names alone.
  */
 export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
   const [min, max] = integerRanges[d.underlying];
@@ -739,6 +752,12 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     byName.set(name, byName.get(name) ?? m);
     byNameIgnoringCase.set(ordinalUpper(name), byNameIgnoringCase.get(ordinalUpper(name)) ?? m);
   }
+  const inRange = (value: bigint, ctx: CodecContext): bigint => {
+    if (value < min || value > max) {
+      throw new CodecError("range", ctx.path, `enum value outside ${d.underlying}`, d.id);
+    }
+    return value;
+  };
   const validate = (v: unknown, ctx: CodecContext): bigint => {
     let value: bigint;
     if (typeof v === "bigint") {
@@ -751,10 +770,8 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     } else {
       throw new CodecError("type-mismatch", ctx.path, "enum requires an integer value", d.id);
     }
-    if (value < min || value > max) {
-      throw new CodecError("range", ctx.path, `enum value outside ${d.underlying}`, d.id);
-    }
-    if (!d.allowUndefinedInteger && !isDefined(value)) {
+    inRange(value, ctx);
+    if (d.namesOnly === true ? formatName(value) === undefined : !d.allowUndefinedInteger && !isDefined(value)) {
       throw new CodecError("domain-rule", ctx.path, "undefined enum value", d.id);
     }
     return value;
@@ -774,6 +791,9 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     }
     return rest === 0n;
   };
+  // a combination of flags is taken apart as System.Text.Json does it, the members of more bits first (EnumConverter<T>, dotnet/runtime
+  // v11.0.0): of A = 1, AB = 3 and C = 4, a 7 is "AB, C"
+  const flags = !d.flags ? [] : [...d.members].sort((a, b) => bitCount(b.value) - bitCount(a.value) || (enumBits(a.value) < enumBits(b.value) ? -1 : enumBits(a.value) > enumBits(b.value) ? 1 : 0));
   const formatName = (value: bigint): string | undefined => {
     const exact = byValue.get(value);
     if (exact !== undefined) {
@@ -784,7 +804,7 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     }
     const names: string[] = [];
     let rest = value;
-    for (const m of [...d.members].sort((a, b) => (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))) {
+    for (const m of flags) {
       if (m.value !== 0n && (rest & m.value) === m.value) {
         names.push(m.serializedName ?? m.name);
         rest &= ~m.value;
@@ -798,13 +818,13 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
     }
     return toDomain(validate(BigInt(text), ctx));
   };
-  const parseName = (text: string, ctx: CodecContext): bigint => {
+  const parseName = (text: string, ctx: CodecContext, names = false): bigint => {
     // the whole text as a name first: one set by [JsonStringEnumMemberName] can be digits, or hold a comma
     const whole = byName.get(text.trim());
     if (whole !== undefined) {
       return validate(whole.value, ctx);
     }
-    if (integerText.test(text)) {
+    if (integerText.test(text) && !names) {
       return validate(BigInt(text), ctx);
     }
     let total = 0n;
@@ -835,13 +855,13 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
       return { kind: "number", text: value.toString() };
     },
     decodeResponse: (w, ctx) => {
-      if (w.kind === "number") {
+      if (w.kind === "number" && d.namesOnly !== true) {
         return parseNumber(w.text, ctx);
       }
       if (w.kind === "string" && d.stringForm) {
-        return toDomain(parseName(written(w.value, ctx), ctx));
+        return toDomain(parseName(written(w.value, ctx), ctx, d.namesOnly));
       }
-      throw new CodecError("type-mismatch", ctx.path, `enum requires a JSON ${d.stringForm ? "string or number" : "number"} but found ${w.kind}`, d.id);
+      throw new CodecError("type-mismatch", ctx.path, `enum requires a JSON ${d.namesOnly === true ? "string" : d.stringForm ? "string or number" : "number"} but found ${w.kind}`, d.id);
     },
     // Dictionary<TEnum,…> keys are always written as names by System.Text.Json (observed on .NET 11)
     encodeKey: (v, ctx) => {
@@ -852,7 +872,13 @@ export function enumCodec(d: EnumCodecDescriptor): Codec<number | bigint> {
       }
       return name ?? value.toString();
     },
-    decodeKey: (s, ctx) => toDomain(parseName(written(s, ctx), ctx)),
+    decodeKey: (s, ctx) => {
+      const text = written(s, ctx);
+      // a key that no member defines is written as its number also by a converter that writes no such value
+      return toDomain(d.namesOnly === true && integerText.test(text) && !byName.has(text) ? inRange(BigInt(text), ctx) : parseName(text, ctx));
+    },
+    // such a key has no form in a request
+    responseKeyIdentity: (v) => String(v),
     parseRequestInput: (input, ctx) => {
       if (typeof input === "string") {
         return toDomain(parseName(input.trim(), ctx));

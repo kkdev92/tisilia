@@ -53,25 +53,35 @@ internal sealed class AnnotatedType
     }
 
     /// <summary>
-    /// The type a handler returns. A lambda without a declared return type has the annotations of its value as far as the compiler
-    /// records them — none for the argument of a generic method, <c>TypedResults.Ok(list)</c> — so what it leaves open counts as written
-    /// without <c>?</c>, as a type named in metadata does. Nothing is recorded of a value with an anonymous type in it either (observed),
-    /// and no return type can be declared to say more: there every reference may be null.
+    /// The type a handler returns. <paramref name="nulls"/> has the annotations of a lambda that the assembly lacks, where Tisilia's source
+    /// generator read them (<see cref="ResponseInference.ReturnedNulls"/>). The compiler records an inferred type only in part — none for the
+    /// argument of a generic method, <c>TypedResults.Ok(list)</c> — so without the generator what it leaves open counts as written without
+    /// <c>?</c>, as a type named in metadata does. Nothing is recorded of a value with an anonymous type in it either (observed), and no
+    /// return type can be declared to say more: there every reference may be null.
     /// </summary>
-    public static AnnotatedType Returned(MethodInfo handler)
+    public static AnnotatedType Returned(MethodInfo handler, string? nulls)
     {
-        var inferred = handler.Name.Contains(">b__", StringComparison.Ordinal) && !HoldsAnonymous(handler.ReturnType);
+        if (nulls is not null)
+        {
+            var next = 0;
+            return Unknown(handler.ReturnType).Read(handler.ReturnType, handler.ReturnType, new(Oblivious, [.. nulls.Select(n => (byte)(n - '0'))]), ref next);
+        }
+
+        var inferred = IsLambda(handler) && !HoldsAnonymous(handler.ReturnType);
         return handler.DeclaringType is { } declaring ? Plain(declaring).Parameter(handler.ReturnParameter, inferred) : Unknown(handler.ReturnType);
     }
+
+    /// <summary>Whether the method is a lambda, by the name the C# compiler gives it.</summary>
+    public static bool IsLambda(MethodInfo method) => method.Name.Contains(">b__", StringComparison.Ordinal);
 
     /// <summary>
     /// The body type of a response as the handler's return type names it: the type itself, or inside a task, ActionResult&lt;T&gt; or a
     /// result object (<c>Results&lt;Ok&lt;List&lt;string?&gt;&gt;, NotFound&gt;</c>). Two results of the same body type count together. A
     /// type the return type does not name is one that only metadata names.
     /// </summary>
-    public static AnnotatedType Response(MethodInfo? handler, Type body)
+    public static AnnotatedType Response(MethodInfo? handler, string? nulls, Type body)
     {
-        var named = handler is null ? [] : Bodies(Returned(handler), body).ToArray();
+        var named = handler is null ? [] : Bodies(Returned(handler, nulls), body).ToArray();
         return named.Length == 0 ? Plain(body) : named.Aggregate((a, b) => a.Or(b));
     }
 
@@ -133,6 +143,9 @@ internal sealed class AnnotatedType
 
         return Unknown(item);
     }
+
+    /// <summary>The value a handler returns: what its task or its ActionResult&lt;T&gt; holds, or this type.</summary>
+    public AnnotatedType Value() => Definition(Type) is var definition && (definition == typeof(Task<>) || definition == typeof(ValueTask<>) || definition == typeof(Microsoft.AspNetCore.Mvc.ActionResult<>)) ? Arguments[0].Value() : this;
 
     /// <summary>What a <see cref="Nullable{T}"/> holds, or this type.</summary>
     public AnnotatedType WithoutNullable() => Nullable.GetUnderlyingType(Type) is null ? this : Arguments[0];

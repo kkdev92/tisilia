@@ -931,16 +931,22 @@ public sealed class ContractBuilder
     /// the server refuses to read one and refuses to write a value no member defines.
     /// </summary>
     public TypeUse NameEnumOf(string id, string tsName, string clrIdentity, string underlying, IReadOnlyList<EnumMember> members, bool nullable = false)
+        => EnumWrittenByName(id, tsName, clrIdentity, new { kind = "enum", underlying, members, names = true },
+            new EnumShape { UnderlyingPrimitiveId = Builtins.Scalar(underlying), Flags = false, AllowUndefinedInteger = false, Members = members, NameDomain = true }, nullable);
+
+    /// <summary>
+    /// An enum the server reads and writes by name alone, whose client holds the integers: both wires are the names, and a value without
+    /// one (a member's, or those of a combination where <paramref name="flags"/> is set) is not in the domain.
+    /// </summary>
+    public TypeUse EnumByNameOf(string id, string tsName, string clrIdentity, string underlying, IReadOnlyList<EnumMember> members, bool flags, bool nullable = false)
+        => EnumWrittenByName(id, tsName, clrIdentity, new { kind = "enum", underlying, members, flags, byName = true },
+            new EnumShape { UnderlyingPrimitiveId = Builtins.Scalar(underlying), Flags = flags, AllowUndefinedInteger = false, Members = members }, nullable);
+
+    private TypeUse EnumWrittenByName(string id, string tsName, string clrIdentity, object description, EnumShape shape, bool nullable)
     {
-        if (Claim(id, new { kind = "enum", underlying, members, names = true }) && !_types.ContainsKey(id))
+        if (Claim(id, description) && !_types.ContainsKey(id))
         {
-            _types[id] = new Model
-            {
-                Id = id,
-                TsName = tsName,
-                ClrIdentity = clrIdentity,
-                Shape = new EnumShape { UnderlyingPrimitiveId = Builtins.Scalar(underlying), Flags = false, AllowUndefinedInteger = false, Members = members, NameDomain = true },
-            };
+            _types[id] = new Model { Id = id, TsName = tsName, ClrIdentity = clrIdentity, Shape = shape };
             var readWire = id + ".read";
             var writeWire = id + ".write";
             _wires[readWire] = new Wire { Id = readWire, Direction = WireDirection.ServerRead, Shape = new StringWire { GrammarId = Builtins.Grammar("enum-name") } };

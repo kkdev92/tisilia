@@ -116,9 +116,10 @@ public sealed class PresenceWrapperTests : IDisposable
     {
         await using var app = await StartAsync(defaulted: true);
         var export = Export(app);
-        var refusal = Assert.Single(export.Diagnostics.Items, d => d.Rule == "SV19" && d.Severity == DiagnosticSeverity.Error);
-        Assert.Contains("'Defaulted.note'", refusal.Message, StringComparison.Ordinal);
-        Assert.Contains("holds a present", refusal.Message, StringComparison.Ordinal);
+        var refusals = export.Diagnostics.Items.Where(d => d.Rule == "SV19" && d.Severity == DiagnosticSeverity.Error).ToList();
+        // a member that every request has says nothing about the one that may be left out
+        Assert.Equal(["Defaulted.note", "DefaultedAfter.note"], refusals.Select(d => d.Message.Split('\'')[1]).Order(StringComparer.Ordinal));
+        Assert.All(refusals, d => Assert.Contains("holds a present", d.Message, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -273,6 +274,7 @@ public sealed class PresenceWrapperTests : IDisposable
         if (defaulted)
         {
             app.MapPost("/defaulted", (Defaulted body) => TypedResults.NoContent()).WithTisiliaOperation("defaulted");
+            app.MapPost("/defaulted-after", (DefaultedAfter body) => TypedResults.NoContent()).WithTisiliaOperation("defaulted.after");
         }
 
         if (elsewhere)
@@ -403,6 +405,12 @@ public sealed class PresenceWrapperTests : IDisposable
 
     public sealed class Defaulted
     {
+        public Maybe<string?> Note { get; init; } = Maybe<string?>.Of("set by the server");
+    }
+
+    public sealed class DefaultedAfter
+    {
+        public required int Id { get; init; }
         public Maybe<string?> Note { get; init; } = Maybe<string?>.Of("set by the server");
     }
 }

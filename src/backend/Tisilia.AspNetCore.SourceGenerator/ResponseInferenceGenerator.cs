@@ -5,7 +5,8 @@ namespace Tisilia.AspNetCore.SourceGenerator;
 /// <summary>
 /// Records, for each operation a project registers with Tisilia, the responses its handler returns, which the exporter uses when
 /// the endpoint declares no success: a minimal API handler that returns <c>Results.Ok(value)</c>, or an MVC action that returns
-/// <c>IActionResult</c> or <c>ActionResult&lt;T&gt;</c>. It reads only those handlers, and generates one internal class.
+/// <c>IActionResult</c> or <c>ActionResult&lt;T&gt;</c>. Of a lambda that returns a value itself, it records whether that may be null. It
+/// reads only those handlers, and generates one internal class.
 /// </summary>
 [Generator(LanguageNames.CSharp)]
 public sealed class ResponseInferenceGenerator : IIncrementalGenerator

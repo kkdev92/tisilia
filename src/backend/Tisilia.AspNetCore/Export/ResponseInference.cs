@@ -17,7 +17,8 @@ namespace Tisilia.AspNetCore.Export;
 
 /// <summary>
 /// The responses Tisilia's source generator read from an operation's handler, which the exporter uses for an endpoint that declares
-/// no success. The generator compiles them into the handler's assembly as <c>Tisilia.Generated.TisiliaResponseInference</c>.
+/// no success, and whether the value that a lambda returns may be null. The generator compiles them into the handler's assembly as
+/// <c>Tisilia.Generated.TisiliaResponseInference</c>.
 /// </summary>
 /// <remarks>
 /// Each inferred response is the response type ApiExplorer would list had the endpoint declared it the typed way. A minimal API
@@ -30,7 +31,7 @@ namespace Tisilia.AspNetCore.Export;
 internal static class ResponseInference
 {
     private const string ClassName = "Tisilia.Generated.TisiliaResponseInference";
-    private const int Format = 2;
+    private const int Format = 3;
     private static readonly ConditionalWeakTable<Assembly, Registry> Registries = [];
     private static readonly MethodInfo PopulateMethod = typeof(ResponseInference).GetMethod(nameof(Populate), BindingFlags.NonPublic | BindingFlags.Static)!;
 
@@ -58,6 +59,49 @@ internal static class ResponseInference
         return matching.Count == 0 ? null : matching.SelectMany(o => o.Writes).Distinct().ToList();
     }
 
+    /// <summary>
+    /// Which references in the return type of a lambda may be null, a digit for each with the values of NullableAttribute
+    /// (<see cref="AnnotatedType.Returned"/>): 1 for one that is never null, 2 for one that may be, 0 in code without annotations. Null when
+    /// the source was not read, or the assembly has the annotations.
+    /// </summary>
+    public static string? ReturnedNulls(string operationId, System.Reflection.MethodInfo? handler)
+    {
+        // a method or a local function that the source declares the operation for beside a lambda has its own in the assembly
+        if (handler is null || !AnnotatedType.IsLambda(handler) || Registries.GetValue(handler.Module.Assembly, Registry.Load) is not { Failure: null } registry)
+        {
+            return null;
+        }
+
+        var found = registry.Operations
+            .Where(o => o.Id == operationId && o.Handler.Nulls is not null && o.Handler.Matches(handler) && (o.Handler.Returns is not null || !Nameable(handler.ReturnType)))
+            .Select(o => o.Handler.Nulls!).Distinct(StringComparer.Ordinal).ToList();
+        return found switch
+        {
+            // empty where the assembly has them
+            [] or [""] => null,
+            [var only] => only,
+            // lambdas that the source declares the operation for, of which one runs: each reference may be null
+            _ => "0",
+        };
+    }
+
+    /// <summary>
+    /// Whether the generated code can name a type (HandlerReader.Nameable): no anonymous or file-local type, and none that only the type
+    /// around it sees.
+    /// </summary>
+    private static bool Nameable(Type type)
+    {
+        for (var t = type; t is not null; t = t.DeclaringType)
+        {
+            if (t.Name.StartsWith('<') || t.IsNestedPrivate || t.IsNestedFamily || t.IsNestedFamANDAssem)
+            {
+                return false;
+            }
+        }
+
+        return type.HasElementType ? Nameable(type.GetElementType()!) : type.GetGenericArguments().All(Nameable);
+    }
+
     public static Outcome Read(string operationId, System.Reflection.MethodInfo? handler, ApiDescription description, IServiceProvider services)
     {
         if (handler is null)
@@ -72,7 +116,8 @@ internal static class ResponseInference
             return new(null, unavailable, registry.NotGenerated ? assembly.GetName().Name : null);
         }
 
-        var declared = registry.Operations.Where(o => o.Id == operationId).ToList();
+        // without the lambdas that return a value themselves, of which only the nulls are recorded
+        var declared = registry.Operations.Where(o => o.Id == operationId && o.Handler.Nulls is null).ToList();
         var known = declared.Where(o => o.Handler.Kind is "method" or "lambda").ToList();
         var matching = known.Where(o => o.Handler.Matches(handler)).ToList();
         if (matching.Count == 0)
@@ -306,7 +351,8 @@ internal static class ResponseInference
                     TypeAt(handler.GetProperty("type")),
                     Text(handler, "name"),
                     handler.GetProperty("parameters").EnumerateArray().Select(p => (Text(p, "name")!, TypeAt(p.GetProperty("type")))).ToList(),
-                    TypeAt(handler.GetProperty("returns"))),
+                    TypeAt(handler.GetProperty("returns")),
+                    Text(handler, "nulls")),
                 Text(o, "failure"),
                 Text(o, "failureAt"),
                 o.GetProperty("responses").EnumerateArray().Select(r => new Inferred(
@@ -326,7 +372,7 @@ internal static class ResponseInference
     /// function compiles to a method of the type it is written in or of a closure type nested in it. Both by their parameters'
     /// names and types and their return type.
     /// </summary>
-    private sealed record HandlerRef(string Kind, Type? Type, string? Name, IReadOnlyList<(string Name, Type? Type)> Parameters, Type? Returns)
+    private sealed record HandlerRef(string Kind, Type? Type, string? Name, IReadOnlyList<(string Name, Type? Type)> Parameters, Type? Returns, string? Nulls)
     {
         public bool Matches(System.Reflection.MethodInfo handler)
         {

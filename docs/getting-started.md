@@ -418,11 +418,13 @@ response members are `T | null` unless the profile enforces annotations:
 `builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.RespectNullableAnnotations = true)` (controllers:
 `AddJsonOptions`). A handler's own return value follows its annotation: `Item? (…) => …` and methods returning
 `Item?` give `Item | null` (minimal APIs write the JSON `null`), controllers write a null value as 204 (a `no-content` case),
-and code without annotations (`#nullable disable`) counts as nullable. A lambda whose return type is inferred carries no
-annotation at all, so its value counts as not null — declare the return type when it can return null. A result of a minimal
-API writes no body for a null value (`TypedResults.Ok<Item?>(null)`, and `Created`, `NotFound` and `Json` in the same way): the
-contract has no response without a body for it, and the client reads one as `unexpected-response` with the reason
-`undeclared-media`. Return the value itself, or a result that has none, such as `TypedResults.NotFound()`.
+and code without annotations (`#nullable disable`) counts as nullable. A lambda that does not name its return type has the one
+the compiler infers: `(int id) => items.GetValueOrDefault(id)` gives `Item | null`. The source generator reads that, because the
+compiler writes it nowhere in the assembly. It runs in a project that references `Kkdev92.Tisilia.AspNetCore` itself; elsewhere
+such a value counts as not null, so name the return type when it can be null. A result of a minimal API writes no body for a
+null value (`TypedResults.Ok<Item?>(null)`, and `Created`, `NotFound` and `Json` in the same way): the contract has no response
+without a body for it, and the client reads one as `unexpected-response` with the reason `undeclared-media`. Return the value
+itself, or a result that has none, such as `TypedResults.NotFound()`.
 
 **null in collections.** The items of a collection and the values of a dictionary may be null whatever their annotation says,
 because System.Text.Json has no option that refuses a null there: `List<string>` is `readonly (string | null)[]`. An
@@ -440,13 +442,14 @@ inside is a model of its own, named with `OrNull` (`StringOrNullArray`, `PageOfS
 changes the contract, so generate the clients again.
 
 The annotation is read where the compiler records it: at a member, at a parameter, at the return type of a method, and at the
-base type of a collection of your own (`class Tags : List<string?>`). Elsewhere:
+base type of a collection of your own (`class Tags : List<string?>`). A lambda that does not name its return type has the
+annotations the compiler infers for it, also inside `TypedResults.Ok(…)`. Elsewhere:
 
-- Items count as not null in a value that a handler passes to `TypedResults.Ok(…)` or `Results.Ok(…)` without declaring its
-  return type, and in a type that only metadata names (`Produces<List<string>>()`), because neither has a place for the `?`.
-  Declare the return type where an item can be null: `Ok<List<string?>> () => …`.
-- Items may be null, as without the option, in code without annotations, in an anonymous type and in a collection type that
-  implements `IEnumerable<T>` itself.
+- Items count as not null in a value that a handler passes to `Results.Ok(…)`, and in a type that only metadata names
+  (`Produces<List<string>>()`), because neither has a place for the `?`. Where an item can be null, use `TypedResults.Ok(…)` or
+  declare the return type: `Ok<List<string?>> () => …`.
+- Items may be null, as without the option, in code without annotations and in a collection type that implements
+  `IEnumerable<T>` itself.
 
 XML bodies follow XmlSerializer whatever the option says.
 
@@ -522,7 +525,8 @@ items, such as a `List<Order>` and an `Order[]`, are numbered in the order of th
 the server writes integers or names: `JsonStringEnumConverter` also reads integers and writes a value no member defines as
 an integer, so the client keeps every value the server can send. An enum the server reads and writes by name alone —
 `new JsonStringEnumConverter(namingPolicy, allowIntegerValues: false)` refuses an integer and refuses to write a value no
-member defines — can be held by its names instead:
+member defines — is a `number` as well, and the client sends nothing for a value that has no name. It can be held by its names
+instead:
 
 ```csharp
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(
@@ -838,6 +842,11 @@ it like the failures above:
 - a minimal API with `AddValidation()`: `ProducesValidationProblem()` on the endpoint or its group, and
   `builder.Services.AddProblemDetails()`. Without this service ASP.NET Core writes the answer as `application/json`, and
   `ProducesValidationProblem()` declares `application/problem+json`.
+
+MVC also requires each member of a reference type without `?`, such as `string Name`, unless
+`SuppressImplicitRequiredAttributeForNonNullableReferenceTypes` is set. The serializer does not ask for it, so the client has
+`name?: string`, and a body without it gets this answer when the type gives the member no value of its own. With
+`public required string Name` the client has `name: string`.
 
 A 400 of your own type can stand beside it, because the client tells `application/json` from `application/problem+json`. In a
 controller, write both attributes on the action then: ASP.NET Core ignores a declaration of the controller or the filter for

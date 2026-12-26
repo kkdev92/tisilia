@@ -593,7 +593,7 @@ function buildBuiltin(lookup: ContractLookup, codec: ContractCodec): Codec<unkno
         // the client holds the names the server writes
         return enumNameCodec({ id: codec.id, typeId: codec.typeId, names: [...new Set(shape.members.map((m) => m.serializedName ?? m.name))] }) as Codec<unknown>;
       }
-      const stringForm = wireShape(lookup, caps.response?.wire)?.kind === "token-union";
+      const written = wireShape(lookup, caps.response?.wire)?.kind;
       const members: EnumMember[] = shape.members.map((m) => ({ name: m.name, value: BigInt(m.value), ...(m.serializedName !== undefined ? { serializedName: m.serializedName } : {}) }));
       return enumCodec({
         id: codec.id,
@@ -601,7 +601,8 @@ function buildBuiltin(lookup: ContractLookup, codec: ContractCodec): Codec<unkno
         underlying: scalarNameOf(shape.underlyingPrimitiveId) as EnumMember extends never ? never : "int8" | "uint8" | "int16" | "uint16" | "int32" | "uint32" | "int64" | "uint64",
         flags: shape.flags,
         allowUndefinedInteger: shape.allowUndefinedInteger,
-        stringForm,
+        stringForm: written === "token-union" || written === "string",
+        ...(written === "string" ? { namesOnly: true } : {}),
         members,
       }) as Codec<unknown>;
     }

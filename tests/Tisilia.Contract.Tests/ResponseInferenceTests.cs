@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Tisilia.AspNetCore;
 using Tisilia.AspNetCore.Export;
+using Tisilia.Documents;
 using Tisilia.InferenceFixture;
 using Xunit;
 
@@ -35,10 +36,10 @@ public sealed class ResponseInferenceTests : IDisposable
         catch (IOException) { }
     }
 
-    private static async Task<WebApplication> StartAsync(Action<WebApplication> map)
+    private static async Task<WebApplication> StartAsync(Action<WebApplication> map, Action<TisiliaOptions>? configure = null)
     {
         var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
-        builder.Services.AddTisilia(o => o.ApiId = "response-inference");
+        builder.Services.AddTisilia(o => { o.ApiId = "response-inference"; configure?.Invoke(o); });
         var app = builder.Build();
         map(app);
         await app.StartAsync();
@@ -122,6 +123,111 @@ public sealed class ResponseInferenceTests : IDisposable
         Assert.Equal(0, refused.RootElement.GetProperty("data").GetProperty("count").GetInt32());
         using var summary = JsonDocument.Parse(results[4]);
         Assert.Equal(2, summary.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_lambda_is_described_by_the_nulls_the_compiler_infers_for_its_value(bool respectAnnotations)
+    {
+        await using var app = await StartAsync(NullEndpoints.Map, o => o.Collections.RespectNullableAnnotations = respectAnnotations);
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+
+        var contract = JsonNode.Parse(export.Text!)!;
+        foreach (var name in NullEndpoints.Names)
+        {
+            Assert.Equal(Responses(contract, "declared." + name), Responses(contract, "inferred." + name).Replace("inferred." + name, "declared." + name, StringComparison.Ordinal));
+        }
+
+        bool Nullable(string operationId) => export.Index!.Operations[operationId].Responses.Single() is { Body: JsonResponseBody { Use.SemanticNullable: var nullable } } && nullable;
+        Assert.Equal(["found", "either", "async", "task", "either-list", "number", "private"], NullEndpoints.Names.Where(n => Nullable("inferred." + n)));
+
+        // the members of an anonymous type: the names cannot be null, and the notes can
+        var anonymous = (ObjectShape)export.Index!.Types[((JsonResponseBody)export.Index.Operations["inferred.anonymous"].Responses.Single().Body).Use.TypeId].Shape;
+        Assert.Equal([!respectAnnotations, true], anonymous.Properties.Select(p => ((ArrayShape)export.Index.Types[p.Use.TypeId].Shape).Element.SemanticNullable));
+
+        // the null itself, a value, and nulls inside a value
+        var results = await InterpreterRequests.SendAsync(_dir, export.Text!, app.Urls.Single(),
+            [("inferred.found", new { id = 1 }), ("inferred.found", new { id = 2 }), ("inferred.either", new { id = 2 }), ("inferred.async", new { id = 2 }), ("inferred.task", new { id = 2 }),
+             ("inferred.either-list", new { all = false }), ("inferred.either-list", new { all = true }), ("inferred.tags", new { }), ("inferred.anonymous", new { })], execute: true);
+        Assert.Equal(["{\"id\":1,\"title\":\"write\"}", "null", "null", "null", "null", "null", "[null]", "[\"a\",null]", "{\"names\":[\"a\"],\"notes\":[null]}"], results.Select(r =>
+        {
+            using var result = JsonDocument.Parse(r);
+            Assert.True(result.RootElement.GetProperty("kind").GetString() == "response", r);
+            return result.RootElement.GetProperty("data").GetRawText();
+        }));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_value_may_be_null_when_one_of_two_lambdas_for_the_operation_may_return_null(bool missing)
+    {
+        // which of them runs is not known from the source alone
+        await using var app = await StartAsync(a => NullEndpoints.MapEither(a, missing));
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        Assert.True(((JsonResponseBody)export.Index!.Operations["either"].Responses.Single().Body).Use.SemanticNullable);
+    }
+
+    [Theory]
+    [InlineData("anonymous", false)]
+    [InlineData("result", false)]
+    [InlineData("list", false)]
+    [InlineData("named task", true)]
+    [InlineData("named", false)]
+    public async Task A_handler_is_told_by_its_type_from_the_others_that_the_source_declares_the_operation_for(string handler, bool nullable)
+    {
+        await using var app = await StartAsync(a => NullEndpoints.MapOneOfTypes(a, handler));
+        Assert.Equal((200, nullable), Written(app, "one-of"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_value_may_be_null_when_one_of_two_lambdas_for_the_operation_says_so_in_its_type(bool named)
+    {
+        await using var app = await StartAsync(a => NullEndpoints.MapEitherLambda(a, named));
+        Assert.Equal((200, true), Written(app, "either-lambda"));
+    }
+
+    [Theory]
+    [InlineData("lambda", false)]
+    [InlineData("method", true)]
+    [InlineData("local function", true)]
+    public async Task What_a_lambda_never_returns_is_not_said_of_a_method_that_the_source_declares_the_operation_for(string handler, bool nullable)
+    {
+        await using var app = await StartAsync(a => NullEndpoints.MapLambdaOrMethod(a, handler));
+        Assert.Equal((200, nullable), Written(app, "lambda-or-method"));
+    }
+
+    private static (int Status, bool Nullable) Written(WebApplication app, string operationId)
+    {
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        var response = export.Index!.Operations[operationId].Responses.Single();
+        return (response.Status, ((JsonResponseBody)response.Body).Use.SemanticNullable);
+    }
+
+    [Fact]
+    public async Task A_lambda_in_code_without_annotations_may_return_null_as_a_method_there()
+    {
+        await using var app = await StartAsync(UnannotatedEndpoints.Map);
+        var export = app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        TypeUse Body(string operationId) => ((JsonResponseBody)export.Index!.Operations[operationId].Responses.Single().Body).Use;
+        Assert.Equal((true, true, true, false), (Body("unannotated.lambda").SemanticNullable, Body("unannotated.typed").SemanticNullable, Body("unannotated.method").SemanticNullable, Body("unannotated.number").SemanticNullable));
+
+        // a string is written as text, which has no null: ASP.NET Core fails the request (HttpResponseWritingExtensions.WriteAsync)
+        Assert.IsType<TextResponseBody>(export.Index!.Operations["unannotated.text"].Responses.Single().Body);
+        var results = await InterpreterRequests.SendAsync(_dir, export.Text!, app.Urls.Single(),
+            [("unannotated.lambda", new { id = 1 }), ("unannotated.lambda", new { id = 2 }), ("unannotated.typed", new { id = 2 }), ("unannotated.method", new { id = 2 }), ("unannotated.text", new { id = 1 }), ("unannotated.text", new { id = 2 })], execute: true);
+        Assert.Equal(["{\"id\":1,\"title\":\"write\"}", "null", "null", "null", "\"write\"", "500"], results.Select(r =>
+        {
+            using var result = JsonDocument.Parse(r);
+            return result.RootElement.GetProperty("kind").GetString() == "response" ? result.RootElement.GetProperty("data").GetRawText() : result.RootElement.GetProperty("metadata").GetProperty("status").GetRawText();
+        }));
     }
 
     [Fact]
