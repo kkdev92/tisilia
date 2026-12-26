@@ -105,6 +105,6 @@ export { createContractRegistry, numbersOf, contextFor } from "./contract/interp
 export { unionCasesOf } from "./contract/cases.js";
 export type { ContractDocument, ContractRegistry, ContractRegistryOptions, ContractOperation, ContractFormField, ContractCodec, ContractModel, ContractWire, ContractModule, ContractTypeUse, ContractWireRef, ContractXmlMember, ContractXmlName } from "./contract/interpreter.js";
 
-export const runtimeVersion = "0.13.0-alpha";
+export const runtimeVersion = "0.14.0-alpha";
 export const abiVersion = "0.1";
 export const httpDescriptorVersion = "0.1";
