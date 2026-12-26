@@ -4,21 +4,21 @@
 // curl, fetch, the generated client). Values stay masked unless shown for the session, long bodies show their first
 // lines, and the decoded view shows what the generated client hands to code, kinds included.
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { isFailure, parseJson, type BufferedFile, type ContractOperation, type JsonValue } from "@kkdev92/tisilia-runtime";
+import { parseJson, type BufferedFile, type ContractOperation, type JsonValue } from "@kkdev92/tisilia-runtime";
 import { DownloadLease, downloadDiagnosticHeaders, downloadPolicy } from "../download.js";
 import { describeValue, prettyWire, redactHeaders, redactTree, responseOf, type DisplayNode } from "../explorer.js";
 import { formatNumber, t } from "../i18n.js";
+import { failureOf, statusText } from "../outcome.js";
 import { snippet, type SnippetKind } from "../snippets.js";
 import { store, useToken, type Run } from "../state.js";
 import CodeBlock from "./CodeBlock.vue";
 import DisplayTree from "./DisplayTree.vue";
 import Icon from "./Icon.vue";
+import Tabs from "./Tabs.vue";
 
 const props = defineProps<{ op: ContractOperation; run: Run }>();
 const code = ref<SnippetKind>("curl");
 const bodyView = ref<"json" | "decoded">("json");
-
-const reasons: Record<number, string> = { 200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 301: "Moved Permanently", 302: "Found", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable", 409: "Conflict", 410: "Gone", 412: "Precondition Failed", 413: "Content Too Large", 415: "Unsupported Media Type", 422: "Unprocessable Content", 429: "Too Many Requests", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" };
 
 const result = computed(() => props.run.execution.result);
 const raw = computed(() => props.run.execution.raw);
@@ -43,7 +43,6 @@ const metadata = computed(() => {
 const received = computed(() => responseOf(props.run.execution));
 const status = computed(() => received.value.status);
 const statusClass = computed(() => (status.value === undefined ? "s-none" : "s" + String(status.value)[0]));
-const statusText = computed(() => (status.value === undefined ? t().noResponse : [String(status.value), reasons[status.value]].filter((t) => t !== undefined).join(" ")));
 const undocumented = computed(() => result.value !== undefined && result.value.kind === "unexpected-response");
 const bytes = computed<Uint8Array | undefined>(() => {
   const r = raw.value;
@@ -93,6 +92,9 @@ const bodyText = computed<{ text: string; json: boolean } | undefined>(() => {
   return { text: prettyWire(json, store.reveal ? "reveal" : "mask"), json: true };
 });
 
+const bodyTabs = computed(() => [{ id: "json", label: xml.value ? "XML" : "JSON" }, { id: "decoded", label: t().decoded }] as const);
+const codeTabs = computed(() => [{ id: "curl", label: "curl" }, { id: "fetch", label: "fetch" }, { id: "client", label: t().tisiliaClient }] as const);
+
 const headers = computed(() => redactHeaders(file.value !== undefined && raw.value?.kind === "raw" ? raw.value.headers : downloadDiagnosticHeaders(props.op, metadata.value?.headers ?? []), store.reveal ? "reveal" : "mask").map(h =>
   file.value !== undefined && h.name === "content-disposition" && !filePolicy.value.filenameAllowed ? { ...h, value: "•••", masked: true } : h));
 
@@ -111,45 +113,7 @@ const snippetText = computed(() =>
       }),
 );
 
-const failure = computed<{ title: string; detail: string; hint: string; authorize?: boolean } | undefined>(() => {
-  const r = result.value;
-  const e = props.run.execution;
-  if (e.error !== undefined) {
-    return { title: t().failNotSent, detail: e.error, hint: t().failNotSentHint };
-  }
-  if (r === undefined || !isFailure(r)) {
-    return undefined;
-  }
-  switch (r.kind) {
-    case "unexpected-response": {
-      const credentials = r.metadata?.status === 401 || r.metadata?.status === 403;
-      return {
-        title: t().failUndocumented(r.reason === "undeclared-media"),
-        detail: `HTTP ${r.metadata?.status ?? "?"}${r.metadata?.mediaType ? " · " + r.metadata.mediaType : ""}`,
-        hint: credentials ? t().failCredentialsHint : r.metadata?.status === 404 ? t().failNotFoundHint : t().failUndeclaredHint,
-        authorize: credentials,
-      };
-    }
-    case "codec-failure":
-      return { title: t().failDecode, detail: t().failDecodeDetail(r.code, r.path, r.caseId), hint: t().failDecodeHint };
-    case "transport-failure":
-      return {
-        title: r.reason === "request-encoding" ? t().failEncode : t().failFetch,
-        detail: r.message,
-        hint: r.reason === "network" ? t().failNetworkHint : r.reason === "redirect" ? t().failRedirectHint : "",
-      };
-    case "timeout":
-      return { title: t().failTimeout, detail: t().failTimeoutDetail(r.timeoutMs), hint: "" };
-    case "cancelled":
-      return { title: t().failCancelled, detail: "", hint: "" };
-    case "limit-failure":
-      return { title: t().failLimit, detail: r.limit, hint: t().failLimitHint };
-    case "contract-mismatch":
-      return { title: t().failMismatch, detail: t().failMismatchDetail, hint: t().failMismatchHint };
-    default:
-      return { title: (r as { kind: string }).kind, detail: "", hint: "" };
-  }
-});
+const failure = computed(() => failureOf(props.run.execution));
 // a declared 401/403 case decodes fine, but the next step is the same: Authorize
 const declaredDenied = computed(() => failure.value === undefined && (status.value === 401 || status.value === 403));
 </script>
@@ -157,7 +121,7 @@ const declaredDenied = computed(() => failure.value === undefined && (status.val
 <template>
   <div class="result">
     <div class="result-status">
-      <span class="status" :class="statusClass">{{ statusText }}</span>
+      <span class="status" :class="statusClass">{{ statusText(status) }}</span>
       <code v-if="received.caseId" class="chip mono accent" :title="t().caseTitle">{{ received.caseId }}</code>
       <span v-if="undocumented" class="chip warn" :title="t().undocumentedTitle">{{ t().undocumented }}</span>
       <span v-if="run.execution.mode === 'raw'" class="chip info" :title="t().rawTitle">{{ t().raw }}</span>
@@ -198,10 +162,7 @@ const declaredDenied = computed(() => failure.value === undefined && (status.val
     </div>
     <div v-else-if="bodyText || decoded" class="result-body">
       <div class="result-body-head">
-        <div v-if="decoded" class="tabs" role="tablist" :aria-label="t().bodyView">
-          <button type="button" role="tab" :aria-selected="bodyView === 'json'" :class="{ on: bodyView === 'json' }" @click="bodyView = 'json'">{{ xml ? "XML" : "JSON" }}</button>
-          <button type="button" role="tab" :aria-selected="bodyView === 'decoded'" :class="{ on: bodyView === 'decoded' }" @click="bodyView = 'decoded'">{{ t().decoded }}</button>
-        </div>
+        <Tabs v-if="decoded" :tabs="bodyTabs" :selected="bodyView" :label="t().bodyView" @select="(view) => (bodyView = view)" />
         <span v-else class="sub-head">{{ t().body }}</span>
         <span class="grow" />
         <button type="button" class="btn small ghost values-toggle" :title="store.reveal ? t().hideValuesTitle : t().showValuesTitle" @click="store.reveal = !store.reveal">
@@ -226,11 +187,7 @@ const declaredDenied = computed(() => failure.value === undefined && (status.val
       <summary>{{ t().requestAndCode }} <span class="faint">curl · fetch · {{ t().tisiliaClient }}</span></summary>
       <template v-if="prepared">
         <p class="request-sent"><span class="method-badge small">{{ prepared.method }}</span><code>{{ prepared.url.href }}</code></p>
-        <div class="tabs" role="tablist" :aria-label="t().code">
-          <button type="button" role="tab" :aria-selected="code === 'curl'" :class="{ on: code === 'curl' }" @click="code = 'curl'">curl</button>
-          <button type="button" role="tab" :aria-selected="code === 'fetch'" :class="{ on: code === 'fetch' }" @click="code = 'fetch'">fetch</button>
-          <button type="button" role="tab" :aria-selected="code === 'client'" :class="{ on: code === 'client' }" @click="code = 'client'">{{ t().tisiliaClient }}</button>
-        </div>
+        <Tabs :tabs="codeTabs" :selected="code" :label="t().code" @select="(kind) => (code = kind)" />
         <CodeBlock :code="snippetText" :language="code === 'curl' ? 'shell' : 'ts'" :revealed="store.reveal" wrap />
       </template>
       <p v-else class="col-note">{{ t().requestNotSent }}</p>

@@ -316,9 +316,9 @@ try {
         report.runs.push({ host: name, surface: "Explorer JSON editor", cases: ["invalid tab switch", "correction clears notice", "exact integer survives switching and sending"] });
         await page.goto(baseUrl + "/__tisilia/index.html#/op/query.repeated");
         const repeated = page.locator('[id="operation-query.repeated"]');
-        const addTag = repeated.getByRole("button", { name: "Add", exact: true });
-        const removeTag = repeated.getByRole("button", { name: "Remove this item", exact: true });
-        const tags = repeated.locator(".control-row").filter({ has: page.getByRole("button", { name: "Remove this item", exact: true }) }).locator("input");
+        const addTag = repeated.getByRole("button", { name: "Add: tag", exact: true });
+        const removeTag = repeated.getByRole("button", { name: /^Remove this item: tag \d+$/ });
+        const tags = repeated.getByRole("textbox", { name: /^tag \d+$/ });
         const count = repeated.locator('[id="param-query.repeated-constructor"]');
         assert.equal(await count.inputValue(), "");
         await addTag.click();

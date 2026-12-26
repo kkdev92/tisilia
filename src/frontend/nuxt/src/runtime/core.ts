@@ -76,13 +76,19 @@ export async function identityOf(record: RequestIdentityRecord, credentialsForwa
   return computeRequestIdentity(record);
 }
 
+/** Where the API of a base URL is: its origin, and the path in front of the routes as a request has it (`/api`, or nothing). */
+export function addressOf(baseUrl: string): { readonly origin: string; readonly path: string } {
+  const { origin, pathname } = new URL(baseUrl);
+  return { origin, path: pathname.replace(/\/$/, "") };
+}
+
 /**
  * Stable synchronous key for useAsyncData: the canonical request without credentials (FNV-1a 64 of the record text).
- * The record names no server, because the configured API can have one address for the server and one for the browser;
- * `origin` is that of a call to another API.
+ * The key names no server, because the configured API can have one address for the server and one for the browser. `basePath` is what
+ * the address puts in front of the route, which a proxy may do on one side only; `address` is that of a call to another API.
  */
-export function asyncDataKeyOf(record: RequestIdentityRecord, origin?: string): string {
-  const text = JSON.stringify([record.method, record.encodedPath, record.queryEntries, record.selectedHeaderEntries, record.bodyKind, record.bodyText, record.semanticHash, ...(origin === undefined ? [] : [origin])]);
+export function asyncDataKeyOf(record: RequestIdentityRecord, basePath = "", address?: string): string {
+  const text = JSON.stringify([record.method, record.encodedPath.slice(basePath.length), record.queryEntries, record.selectedHeaderEntries, record.bodyKind, record.bodyText, record.semanticHash, ...(address === undefined ? [] : [address])]);
   let hash = 0xcbf29ce484222325n;
   for (const byte of new TextEncoder().encode(text)) {
     hash ^= BigInt(byte);

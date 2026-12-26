@@ -401,7 +401,17 @@ pre,
   white-space: nowrap;
 }
 
-.chip.mono { font-family: var(--mono); font-weight: 500; }
+/* ids and types are as long as the API makes them: they break where the row is narrower than they are */
+.chip.mono {
+  max-width: 100%;
+  height: auto;
+  min-height: 22px;
+  font-family: var(--mono);
+  font-weight: 500;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .chip.accent { border-color: transparent; background: var(--accent-weak); color: var(--accent-text); }
 .chip.ok { border-color: transparent; background: var(--ok-weak); color: var(--ok); }
 .chip.warn { border-color: transparent; background: var(--warn-weak); color: var(--warn); }
@@ -1896,6 +1906,15 @@ button.outcome-row:hover { background: var(--surface-2); }
   .field { grid-template-columns: minmax(0, 1fr); }
 
   .field-label { padding-top: 0; }
+
+  /* values within values leave little room at the innermost one */
+  .nest { padding-left: 8px; }
+
+  .nest .btn.small:not(.icon) {
+    height: auto;
+    min-height: 26px;
+    white-space: normal;
+  }
 
   .scheme-grid { grid-template-columns: minmax(0, 1fr); }
 

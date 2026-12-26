@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Codec } from "../src/codec/abi.js";
 import { scalarCodec, webNumbers } from "../src/codec/scalars.js";
-import { mapCodec, objectCodec } from "../src/codec/structural.js";
+import { mapCodec, objectCodec, tokenUnionCodec } from "../src/codec/structural.js";
 import { xmlTextCodec } from "../src/codec/xml.js";
 import { standardBinder } from "../src/http/binders.js";
 import { execute, prepareRequest, type OperationDescriptor, type ResponseCaseDescriptor } from "../src/http/client.js";
@@ -435,6 +435,19 @@ describe("execute", () => {
     expect("rawBody" in failure).toBe(false);
     const retained = await execute(getUser, { id, mode: "badshape" }, { baseUrl, retainRawBody: true });
     expect((retained as { rawBody?: Uint8Array }).rawBody?.byteLength).toBeGreaterThan(0);
+  });
+
+  it("reads a JSON null as the value of a body whose type has one", async () => {
+    const answer = (codec: Codec<unknown>, nullable: boolean) => execute({ ...getUser, route: "/", parameters: [], responses: [{ ...getUser.responses[0]!, body: { kind: "json", mediaType: "application/json", codec, nullable } }] }, {},
+      { baseUrl: "http://api.test", transport: { fetch: async () => new Response("null", { headers: { "content-type": "application/json" } }) } });
+    const anyJson = scalarCodec("json-value");
+    expect(await answer(anyJson, false)).toMatchObject({ kind: "response", data: { kind: "null" } });
+    expect(await answer(anyJson, true)).toMatchObject({ kind: "response", data: null });
+    // a converter of the application that writes a null for one of its values
+    const unlimited: Codec<unknown> = { ...anyJson, id: "demo.Unlimited", decodeResponse: () => "unlimited" };
+    expect(await answer(tokenUnionCodec("demo.Limit", "demo.Limit", [{ token: "null", codec: unlimited }], unlimited), false)).toMatchObject({ kind: "response", data: "unlimited" });
+    expect(await answer(tokenUnionCodec("demo.Limit", "demo.Limit", [{ token: "object", codec: unlimited }], unlimited), false)).toMatchObject({ kind: "codec-failure", code: "null-not-allowed" });
+    expect(await answer(user as Codec<unknown>, false)).toMatchObject({ kind: "codec-failure", code: "null-not-allowed", path: "" });
   });
 
   it("never follows redirects, enforces body limits and timeouts, and reports cancellation", async () => {

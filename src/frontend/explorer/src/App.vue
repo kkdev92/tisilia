@@ -3,7 +3,7 @@
 // generated clients. The interaction most API explorers share — operations listed by tag and coloured by method, opened in place,
 // executed with the response right beside the inputs, Authorize at the top — with fewer steps: inputs are live at once, the search
 // and Authorize stay in reach while scrolling, and Enter in the search opens the first match.
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import AuthDialog from "./components/AuthDialog.vue";
 import Icon from "./components/Icon.vue";
 import EmptyMascot from "./components/EmptyMascot.vue";
@@ -17,6 +17,7 @@ import { t } from "./i18n.js";
 import { authorized, load, openOperation, store } from "./state.js";
 
 const searchInput = ref<HTMLInputElement>();
+const authButton = ref<HTMLButtonElement>();
 
 const matching = computed(() => filterOperations(store.summaries, store.filter, undefined));
 const searching = computed(() => store.filter.trim() !== "");
@@ -39,6 +40,23 @@ const groups = computed(() => {
   return [...byTag].map(([tag, list]) => ({ tag, ops: list }));
 });
 const authTitle = computed(() => (authorized.value ? t().authorizedWith(store.credentials.map(describeCredential).join(", ")) : t().authorizeHint));
+
+// Closing Authorize gives the focus back to what opened it, or to the button of the top bar where that is gone (signing out clears
+// the responses and the buttons in them). What has the focus is read before the page renders, which makes it inert; the focus goes
+// back after the page has rendered, when it is not inert any more.
+let opener: Element | null = null;
+watch(() => store.authOpen, (open) => { if (open) { opener = document.activeElement; } }, { flush: "sync" });
+watch(
+  () => store.authOpen,
+  (open) => {
+    if (!open) {
+      const back = opener instanceof HTMLElement && opener !== document.body && opener.isConnected ? opener : authButton.value;
+      opener = null;
+      back?.focus();
+    }
+  },
+  { flush: "post" },
+);
 
 function toggleGroup(tag: string): void {
   store.closedTags[tag] = store.closedTags[tag] !== true;
@@ -96,7 +114,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     </div>
 
     <template v-else-if="store.model">
-      <header class="topbar">
+      <!-- the dialog is modal: what is behind it takes neither the focus nor a click -->
+      <header class="topbar" :inert="store.authOpen">
         <div class="page topbar-inner">
           <span class="brand" :title="'Tisilia Explorer · ' + store.model.document.apiId">
             <span class="brand-mark"><Icon name="braces" :size="15" /></span>
@@ -116,14 +135,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
             <span v-if="searching" class="search-count">{{ matching.length }} / {{ store.summaries.length }}</span>
             <span v-else class="kbd search-key" :title="t().searchKey">/</span>
           </div>
-          <button type="button" class="btn auth-button" :class="{ authorized }" :title="authTitle" @click="store.authOpen = true">
+          <button ref="authButton" type="button" class="btn auth-button" :class="{ authorized }" :title="authTitle" @click="store.authOpen = true">
             <Icon :name="authorized ? 'lock' : 'unlock'" :size="15" /><span class="auth-label">{{ authorized ? t().authorized : t().authorize }}</span>
           </button>
           <SettingsMenu />
         </div>
       </header>
 
-      <main class="page">
+      <main class="page" :inert="store.authOpen">
         <section class="intro">
           <h1 class="intro-title">{{ store.model.document.apiId }}<span class="chip mono" :title="t().apiVersion">{{ store.model.document.version }}</span></h1>
           <p class="intro-meta">
@@ -159,9 +178,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
     </template>
 
     <AuthDialog v-if="store.authOpen" @close="store.authOpen = false" />
-    <div v-if="store.toast" class="toast" role="status">
-      {{ store.toast.text }}
-      <pre v-if="store.toast.detail">{{ store.toast.detail }}</pre>
+    <!-- a screen reader reads out what comes into a region that it knows: the regions are there before there is anything to say -->
+    <p class="sr-only" role="status">{{ store.announcement }}</p>
+    <div role="status">
+      <div v-if="store.toast" class="toast">
+        {{ store.toast.text }}
+        <pre v-if="store.toast.detail">{{ store.toast.detail }}</pre>
+      </div>
     </div>
   </div>
 </template>

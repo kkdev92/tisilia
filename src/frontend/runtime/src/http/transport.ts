@@ -29,9 +29,14 @@ export interface TransportResponse {
 
 export type ResponseConsumer = (metadata: ResponseMetadata) => ((chunk: Uint8Array, signal: AbortSignal) => void | Promise<void>) | undefined;
 
+/** What a consumer throws for the error of an application's own function in it (an event handler, a download sink). */
+export class HandlerFailure extends Error {
+  constructor(cause: unknown) { super("the event handler or the download sink threw", { cause }); }
+}
+
 export type TransportOutcome =
   | { readonly kind: "ok"; readonly response: TransportResponse }
-  | { readonly kind: "transport-failure"; readonly reason: "network" | "redirect" | "read" | "cors" | "adapter"; readonly message: string; readonly metadata?: ResponseMetadata; readonly cause?: unknown }
+  | { readonly kind: "transport-failure"; readonly reason: "network" | "redirect" | "read" | "cors" | "adapter" | "handler"; readonly message: string; readonly metadata?: ResponseMetadata; readonly cause?: unknown }
   | { readonly kind: "timeout" }
   | { readonly kind: "cancelled" }
   | { readonly kind: "limit-failure"; readonly limit: "maxBodyBytes"; readonly metadata: ResponseMetadata };
@@ -173,6 +178,10 @@ export async function sendChecked<T>(request: TransportRequest, options: Transpo
     return { kind: "ok", response: { status: response.status, headers, mediaType, body, metadata: updateMetadata(), ...(consume === undefined ? {} : { streamed: true as const }) } };
   } catch (error) {
     if (error instanceof BudgetEnded) { return { kind: error.kind }; }
+    // the error of the caller's own function: the connection did not fail, and the caller gets back what it threw, never read
+    if (error instanceof HandlerFailure) {
+      return { kind: "transport-failure", reason: "handler", message: error.message, cause: error.cause, ...(metadata === undefined ? {} : { metadata }) };
+    }
     // the application's own failure, which its fetch adapter hands back on purpose (AdapterFailure): returned as it is, never read
     if (isAdapterFailure(error)) {
       return { kind: "transport-failure", reason: "adapter", message: "the fetch adapter failed the request", cause: error.cause, ...(metadata === undefined ? {} : { metadata }) };

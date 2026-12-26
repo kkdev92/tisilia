@@ -33,10 +33,14 @@ export interface CodecFailure {
 export interface TransportFailure {
   readonly kind: "transport-failure";
   readonly operationId: string;
-  readonly reason: "network" | "redirect" | "read" | "request-encoding" | "url" | "cors" | "adapter";
+  /** `handler`: the function that the caller gave to a subscription or a download threw; the others are failures of the request. */
+  readonly reason: "network" | "redirect" | "read" | "request-encoding" | "url" | "cors" | "adapter" | "handler";
   readonly message: string;
   readonly metadata?: ResponseMetadata;
-  /** With reason "adapter": the value the fetch adapter wrapped in an `AdapterFailure`, as it was thrown. */
+  /**
+   * With reason "adapter": the value the fetch adapter wrapped in an `AdapterFailure`. With reason "handler": what the event handler
+   * or the download sink threw. Either is the value as it was thrown, which the runtime does not read.
+   */
   readonly cause?: unknown;
 }
 

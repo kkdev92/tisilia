@@ -7,6 +7,7 @@ import { credentialProblem, describeCredential, type Credential } from "../auth.
 import { t } from "../i18n.js";
 import { authorize, signOut, store } from "../state.js";
 import Icon from "./Icon.vue";
+import Tabs from "./Tabs.vue";
 
 const emit = defineEmits<{ close: [] }>();
 
@@ -20,6 +21,7 @@ const form = reactive({
   apiKeys: store.credentials.filter((c): c is Extract<Credential, { kind: "api-key" }> => c.kind === "api-key").map((c) => ({ header: c.header, value: c.value })),
   headers: store.credentials.filter((c): c is Extract<Credential, { kind: "header" }> => c.kind === "header").map((c) => ({ name: c.name, value: c.value })),
 });
+const schemes = [{ id: "bearer", label: "Bearer" }, { id: "basic", label: "Basic" }] as const;
 const showSecret = ref(false);
 const first = ref<HTMLInputElement>();
 
@@ -113,10 +115,7 @@ onMounted(() => void nextTick(() => first.value?.focus()));
             <Icon name="key" :size="16" />
             <strong>{{ t().authorizationHeader }}</strong>
             <span class="grow" />
-            <div class="tabs">
-              <button type="button" :class="{ on: form.authorization === 'bearer' }" @click="form.authorization = 'bearer'">Bearer</button>
-              <button type="button" :class="{ on: form.authorization === 'basic' }" @click="form.authorization = 'basic'">Basic</button>
-            </div>
+            <Tabs :tabs="schemes" :selected="form.authorization" :label="t().authorizationHeader" @select="(scheme) => (form.authorization = scheme)" />
           </div>
           <label v-if="form.authorization === 'bearer'" class="label">
             {{ t().token }}

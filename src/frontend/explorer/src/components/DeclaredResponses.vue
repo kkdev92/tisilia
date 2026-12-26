@@ -11,6 +11,7 @@ import { store, type Run } from "../state.js";
 import CodeBlock from "./CodeBlock.vue";
 import Icon from "./Icon.vue";
 import RichText from "./RichText.js";
+import Tabs from "./Tabs.vue";
 import TypeTree from "./TypeTree.vue";
 
 const props = defineProps<{ op: ContractOperation; run: Run | undefined }>();
@@ -29,6 +30,7 @@ const responses = computed(() =>
     typeDoc: r.body.kind === "none" || r.body.kind === "binary" ? undefined : docOf(store.model!.document, r.body.use.typeId)?.summary,
   })),
 );
+const viewTabs = computed(() => [{ id: "example", label: t().example }, { id: "schema", label: t().schema }] as const);
 // an example is made when its row is first opened, and kept (it does not change under the reader); a plain cache, not state
 const examples = new Map<string, string>();
 function exampleText(r: (typeof responses.value)[number]): string {
@@ -65,10 +67,7 @@ const statusClass = (status: number): string => "s" + String(status)[0];
       <div v-if="r.node && opened[r.id]" class="outcome-body">
         <RichText v-if="r.typeDoc" class="body-doc" :text="r.typeDoc" inline />
         <div class="row">
-          <div class="tabs" role="tablist" :aria-label="t().declaredBody">
-            <button type="button" role="tab" :aria-selected="(views[r.id] ?? 'example') === 'example'" :class="{ on: (views[r.id] ?? 'example') === 'example' }" @click="views[r.id] = 'example'">{{ t().example }}</button>
-            <button type="button" role="tab" :aria-selected="views[r.id] === 'schema'" :class="{ on: views[r.id] === 'schema' }" @click="views[r.id] = 'schema'">{{ t().schema }}</button>
-          </div>
+          <Tabs :tabs="viewTabs" :selected="views[r.id] ?? 'example'" :label="t().declaredBody" @select="(view) => (views[r.id] = view)" />
           <code class="faint small">{{ r.mediaType }}</code>
         </div>
         <div v-if="views[r.id] === 'schema'" class="type-tree"><TypeTree :node="r.node" /></div>

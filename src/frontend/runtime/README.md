@@ -30,7 +30,8 @@ if (result.kind === "response") {
 A call resolves to a declared response case (`kind: "response"`, `caseId`, `status`, `data`) or to one of the failure
 kinds; responses are read with byte, depth, token and number-length limits (`ClientOptions.limits`). Redirects are never
 followed. Node's fetch says so (`transport-failure`, `reason: "redirect"`); browsers report a redirect, a CORS refusal and an
-unreachable server alike (`reason: "network"`, "Failed to fetch"), and only their developer console names the cause.
+unreachable server alike (`reason: "network"`, "Failed to fetch"), and only their developer console names the cause. An error that
+your own event handler or download sink throws is a `transport-failure` with `reason: "handler"` and the error as its `cause`.
 
 Getting started (server registration, `export`, `init`, `generate`):
 https://github.com/kkdev92/tisilia/blob/main/docs/getting-started.md

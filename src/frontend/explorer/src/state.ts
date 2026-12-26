@@ -7,6 +7,7 @@ import { credentialShapes, parseAuthHints, tokenField, type AuthHint, type Crede
 import { apiBaseOf, buildArgs, execute, executionStatus, loadExplorer, preview, summarize, type BuiltArgs, type Execution, type ExecutionStatus, type ExplorerModel, type OperationSummary } from "./explorer.js";
 import { exampleOf, formJsonErrors, FormSchema, parseFormJson, prettyJson, sanitize, type FormJson } from "./forms.js";
 import { t } from "./i18n.js";
+import { outcomeText } from "./outcome.js";
 
 export interface Draft {
   formValues: Record<string, string>;
@@ -18,6 +19,8 @@ export interface Draft {
   binaryLoading: boolean;
   /** Editor text per parameter ("" = not sent). */
   parameters: Record<string, string>;
+  /** Nullable parameters that are sent as null, whatever their text is. */
+  nulls: Record<string, boolean>;
   /** The body as the form holds it; undefined = no body. */
   body: FormJson | undefined;
   /** The body as the JSON editor holds it (when that editor is open). */
@@ -75,6 +78,8 @@ export const store = reactive({
   /** The operation a deep link (#/op/<id>) or the filter's Enter asked for, until its block has scrolled into view. */
   focusId: undefined as string | undefined,
   toast: undefined as { text: string; detail?: string } | undefined,
+  /** The last call in a line, for a screen reader: that it waits, and what came back. */
+  announcement: "",
 });
 
 const drafts = new Map<string, Draft>();
@@ -153,7 +158,7 @@ window.addEventListener("hashchange", applyHash);
 
 function freshDraft(op: ContractOperation): Draft {
   const body = (op.requestBody.kind === "json" || op.requestBody.kind === "xml") && store.schema !== undefined ? exampleOf(store.schema.body(op.requestBody.use)) : undefined;
-  return { formValues: Object.create(null) as Record<string, string>, formUploads: Object.create(null) as Draft["formUploads"], parameters: Object.create(null) as Record<string, string>, body, bodyText: body === undefined ? "" : prettyJson(sanitize(body)), editor: "json", raw: false, jsonError: undefined, touched: {}, attempted: false, edited: false, binaryFiles: undefined, binaryBody: undefined, binaryError: undefined, binaryLoading: false };
+  return { formValues: Object.create(null) as Record<string, string>, formUploads: Object.create(null) as Draft["formUploads"], parameters: Object.create(null) as Record<string, string>, nulls: Object.create(null) as Record<string, boolean>, body, bodyText: body === undefined ? "" : prettyJson(sanitize(body)), editor: "json", raw: false, jsonError: undefined, touched: {}, attempted: false, edited: false, binaryFiles: undefined, binaryBody: undefined, binaryError: undefined, binaryLoading: false };
 }
 
 export async function selectFormFiles(draft: Draft, name: string, files: FileList | null): Promise<void> {
@@ -235,37 +240,38 @@ export function switchEditor(draft: Draft, editor: "form" | "json"): void {
 /** The arguments the draft stands for, with every input error (built by the codecs, never by the page). */
 export function argsOf(op: ContractOperation, draft: Draft): BuiltArgs {
   const model = store.model!;
+  const parameters = { parameters: draft.parameters, nulls: draft.nulls };
   if (draft.editor === "form") {
     const errors = formJsonErrors(draft.body);
     if (errors.length > 0) {
-      const built = buildArgs(model, op, { parameters: draft.parameters, body: "" });
+      const built = buildArgs(model, op, { ...parameters, body: "" });
       return { args: built.args, errors: [...built.errors.filter(e => e.code !== "body-required"), ...errors] };
     }
   }
   if (draft.raw && op.requestBody.kind === "json") {
     // Raw JSON bypasses just the body codec. Parameter errors must still block execution.
-    const built = buildArgs(model, op, { parameters: draft.parameters, body: "" });
+    const built = buildArgs(model, op, { ...parameters, body: "" });
     return { args: built.args, errors: built.errors.filter(e => e.code !== "body-required") };
   }
   if (op.requestBody.kind === "form") {
-    const built = buildArgs(model, op, { parameters: draft.parameters, body: "", formValues: draft.formValues, formFiles: Object.fromEntries(Object.entries(draft.formUploads).filter(([, s]) => s.values !== undefined).map(([name, s]) => [name, s.values!])) });
+    const built = buildArgs(model, op, { ...parameters, body: "", formValues: draft.formValues, formFiles: Object.fromEntries(Object.entries(draft.formUploads).filter(([, s]) => s.values !== undefined).map(([name, s]) => [name, s.values!])) });
     const errors = Object.entries(draft.formUploads).flatMap(([name, s]) => s.loading || s.error !== undefined ? [{ path: "/body/" + name, message: s.loading ? t().uploadReading : s.error! }] : []);
     return { args: built.args, errors: [...errors, ...built.errors] };
   }
   if (op.requestBody.kind === "binary") {
-    const built = buildArgs(model, op, { parameters: draft.parameters, body: "", ...(draft.binaryBody === undefined ? {} : { bodyBytes: draft.binaryBody }) });
+    const built = buildArgs(model, op, { ...parameters, body: "", ...(draft.binaryBody === undefined ? {} : { bodyBytes: draft.binaryBody }) });
     const issue = draft.binaryLoading ? t().uploadReading : draft.binaryError;
     return issue === undefined ? built : { args: built.args, errors: [{ path: "/body", message: issue }, ...built.errors] };
   }
   if (draft.editor === "json") {
     const parsed = parseFormJson(draft.bodyText);
     if ("error" in parsed && draft.bodyText.trim().length > 0) {
-      const built = buildArgs(model, op, { parameters: draft.parameters, body: "" });
+      const built = buildArgs(model, op, { ...parameters, body: "" });
       return { args: built.args, errors: [...built.errors.filter((e) => !e.path.startsWith("/body")), { path: "/body", message: "invalid JSON: " + parsed.error, code: "invalid-json" }] };
     }
-    return buildArgs(model, op, { parameters: draft.parameters, body: draft.bodyText });
+    return buildArgs(model, op, { ...parameters, body: draft.bodyText });
   }
-  return buildArgs(model, op, { parameters: draft.parameters, body: "", ...(draft.body !== undefined ? { bodyJson: sanitize(draft.body) } : {}) });
+  return buildArgs(model, op, { ...parameters, body: "", ...(draft.body !== undefined ? { bodyJson: sanitize(draft.body) } : {}) });
 }
 
 export function rawBodyOf(draft: Draft): string {
@@ -300,6 +306,7 @@ export async function send(op: ContractOperation): Promise<SendOutcome> {
   if (built.errors.length > 0) {
     // the fields say what is wrong, the first one gets the focus, and the request line counts them: no toast on top
     draft.attempted = true;
+    store.announcement = `${op.id}: ${t().fieldsNeedAttention(built.errors.length)}`;
     return "invalid";
   }
   const credentials = store.credentials;
@@ -307,6 +314,7 @@ export async function send(op: ContractOperation): Promise<SendOutcome> {
   const controller = new AbortController();
   controllers.set(op.id, controller);
   store.running[op.id] = true;
+  store.announcement = `${op.id}: ${t().waiting}`;
   try {
     const execution = await execute(operation, built.args, {
       baseUrl: store.apiBase,
@@ -325,6 +333,7 @@ export async function send(op: ContractOperation): Promise<SendOutcome> {
       op.id,
       markRaw({ operationId: op.id, at: new Date(), execution, status: executionStatus(execution), args: raw ? undefined : built.args, credentials: credentialShapes(credentials), token: tokenField(data) }),
     );
+    store.announcement = `${op.id}: ${outcomeText(execution)}`;
   } finally {
     if (controllers.get(op.id) === controller) {
       store.running[op.id] = false;
@@ -341,6 +350,7 @@ export function cancel(op: ContractOperation): void {
 /** "Clear": forgets the operation's last response. */
 export function clearRun(op: ContractOperation): void {
   runs.delete(op.id);
+  store.announcement = "";
 }
 
 // ---------------------------------------------------------------- credentials (memory only)
@@ -358,6 +368,7 @@ export function signOut(): void {
     controller.abort();
   }
   runs.clear();
+  store.announcement = "";
   notify(t().signedOut);
 }
 

@@ -3,7 +3,7 @@
 // by side on wide screens, stacked on narrow ones. Inputs are editable at once (no extra step before trying), the request line shows
 // what Execute will send as the values change, and the answer appears next to the inputs. Inputs are built by the same codecs and
 // request encoder a generated client uses; raw mode sends the edited text as written.
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, useId, watch } from "vue";
 import { writeJson, type ContractOperation } from "@kkdev92/tisilia-runtime";
 import { credentialShapes } from "../auth.js";
 import { docOf, isDeprecated } from "../docs.js";
@@ -16,6 +16,7 @@ import DeclaredResponses from "./DeclaredResponses.vue";
 import Icon from "./Icon.vue";
 import LiveResponse from "./LiveResponse.vue";
 import ScalarInput from "./ScalarInput.vue";
+import Tabs from "./Tabs.vue";
 import TypeTree from "./TypeTree.vue";
 import RichText from "./RichText.js";
 import ValueEditor from "./ValueEditor.vue";
@@ -49,6 +50,9 @@ const errors = computed(() =>
   built.value.errors.filter((e) => draft.value.attempted || !missing(e.message) || draft.value.touched[e.path] === true || (e.path.startsWith("/body") && draft.value.touched["/body"] === true)),
 );
 const bodyErrors = computed(() => errorsByPath(errors.value.map((e) => ({ path: e.path, message: t().fieldError(e) }))));
+// the messages have ids, so that the fields they are about can point at them
+const errorId = useId();
+const bodyErrorIds = computed(() => new Map([...bodyErrors.value.keys()].map((path, i) => [path, `${errorId}-body-${i}`] as const)));
 const uploadNote = computed(() => formUploadNote(props.op.requestBody));
 const paramError = (name: string): string | undefined => {
   const error = errors.value.find((e) => e.path === "/" + name);
@@ -57,7 +61,7 @@ const paramError = (name: string): string | undefined => {
 
 const locations = ["path", "query", "header"] as const;
 const parameters = computed(() =>
-  props.op.parameters.map((p) => {
+  props.op.parameters.map((p, index) => {
     const binder = store.model?.document.binders.find((b) => b.id === p.binderId);
     const node = store.schema!.parameter(p.use, binder?.grammarId);
     const serverDefault = p.serverDefault === undefined ? undefined : writeJson(p.serverDefault);
@@ -69,6 +73,9 @@ const parameters = computed(() =>
       required: p.presence === "required",
       nullable: p.use.semanticNullable,
       repeated: binder?.cardinality === "repeated",
+      // several controls, which a <label> cannot name: the name is their group's
+      several: binder?.cardinality === "repeated" || node.widget === "flags",
+      errorId: `${errorId}-${index}`,
       // an enum's default is its domain value — the integer, or the name where the client holds names: shown as the member it names
       serverDefault: node.choices?.find((c) => (c.number !== undefined && c.number === serverDefault) || writeJson(c.value) === serverDefault)?.label ?? serverDefault,
       node,
@@ -104,6 +111,8 @@ function selectBodyTab(tab: "json" | "form" | "schema"): void {
   }
 }
 
+const bodyTabs = computed(() => [{ id: "json", label: "JSON" }, { id: "form", label: t().form }, { id: "schema", label: t().schema }] as const);
+
 // ---------------------------------------------------------------- the request Execute will send
 
 const previewed = computed(() => previewOf(props.op, draft.value, built.value));
@@ -124,6 +133,21 @@ function setParam(name: string, text: string): void {
   draft.value.parameters[name] = text;
   edited("/" + name);
 }
+
+/** Null is a switch of its own beside the field: a text field has no text that stands for it, and `null` can be meant as a text. */
+function setNull(name: string, on: boolean): void {
+  if (on) {
+    draft.value.nulls[name] = true;
+  } else {
+    delete draft.value.nulls[name];
+  }
+  edited("/" + name);
+}
+
+const isNull = (name: string): boolean => draft.value.nulls[name] === true;
+const isEmpty = (name: string): boolean => !isNull(name) && (draft.value.parameters[name] ?? "").length === 0;
+/** The id of the one field that a parameter's name labels: none where it has several, or null in the place of one. */
+const fieldIdOf = (p: { name: string; several: boolean }): string | undefined => (p.several || isNull(p.name) ? undefined : "param-" + domKey.value + "-" + p.name);
 
 function listOf(name: string): string[] {
   const text = draft.value.parameters[name];
@@ -148,10 +172,10 @@ function setListItem(name: string, index: number, value: string | undefined): vo
 }
 
 // empty parameters get an example of their kind (a fresh GUID, today, the first enum member); filled ones are left alone
-const someEmpty = computed(() => parameters.value.some((p) => (draft.value.parameters[p.name] ?? "").length === 0));
+const someEmpty = computed(() => parameters.value.some((p) => isEmpty(p.name)));
 function fillExamples(): void {
   for (const p of parameters.value) {
-    if ((draft.value.parameters[p.name] ?? "").length === 0) {
+    if (isEmpty(p.name)) {
       draft.value.parameters[p.name] = scalarText(exampleOf(p.node));
       edited("/" + p.name);
     }
@@ -271,42 +295,44 @@ watch(() => store.focusId, focusIfLinked);
           <div v-for="g in groups" :key="g.location" class="params">
             <h4 class="sub-head">{{ t().locations[g.location] }}</h4>
             <div class="fields">
-              <div v-for="p in g.params" :key="p.name" class="field" :class="{ absent: !p.required && (draft.parameters[p.name] ?? '').length === 0 }">
+              <div v-for="p in g.params" :key="p.name" class="field" :class="{ absent: !p.required && isEmpty(p.name) }">
                 <div class="field-label">
-                  <label class="field-name" :class="{ deprecated: isDeprecated(p.doc?.text) }" :for="p.repeated ? undefined : 'param-' + domKey + '-' + p.name">{{ p.name }}<span v-if="p.required" class="req" :title="t().required">*</span></label>
+                  <component :is="fieldIdOf(p) === undefined ? 'span' : 'label'" class="field-name" :class="{ deprecated: isDeprecated(p.doc?.text) }" :for="fieldIdOf(p)">{{ p.name }}<span v-if="p.required" class="req" :title="t().required">*</span></component>
                   <span class="field-type">{{ p.node.typeLabel }}{{ p.nullable ? " | null" : "" }}<span v-if="p.repeated" class="chip">{{ t().list }}</span></span>
                 </div>
                 <div class="field-control">
                   <RichText v-if="p.doc?.summary" class="field-doc" :text="p.doc.summary" inline />
-                  <template v-if="p.repeated">
+                  <div v-if="p.repeated" class="field-control" role="group" :aria-label="p.name" :aria-describedby="paramError(p.name) ? p.errorId : undefined">
                     <div v-for="(item, i) in listOf(p.name)" :key="i" class="control-row">
-                      <ScalarInput class="grow" :node="p.node" :text="item" @update:text="(t) => setListItem(p.name, i, t)" />
-                      <button type="button" class="btn small icon ghost" :title="t().removeThisItem" @click="setListItem(p.name, i, undefined)"><Icon name="trash" :size="13" /></button>
+                      <ScalarInput class="grow" :node="p.node" :text="item" :label="p.name + ' ' + (i + 1)" @update:text="(t) => setListItem(p.name, i, t)" />
+                      <button type="button" class="btn small icon ghost" :title="t().removeThisItem" :aria-label="t().removeThisItem + ': ' + p.name + ' ' + (i + 1)" @click="setListItem(p.name, i, undefined)"><Icon name="trash" :size="13" /></button>
                     </div>
                     <div class="row">
-                      <button type="button" class="btn small" @click="setListItem(p.name, listOf(p.name).length, '')"><Icon name="plus" :size="13" />{{ t().add }}</button>
+                      <button type="button" class="btn small" :aria-label="t().add + ': ' + p.name" @click="setListItem(p.name, listOf(p.name).length, '')"><Icon name="plus" :size="13" />{{ t().add }}</button>
                       <span v-if="listOf(p.name).length === 0" class="field-hint">{{ t().sentAs(p.name) }}</span>
                     </div>
-                  </template>
+                  </div>
                   <template v-else>
-                    <div v-if="draft.parameters[p.name] === 'null' && p.nullable" class="input mono faint">null</div>
+                    <div v-if="p.nullable && isNull(p.name)" class="input mono faint">null</div>
                     <ScalarInput
                       v-else
-                      :id="'param-' + domKey + '-' + p.name"
+                      :id="fieldIdOf(p)"
                       :node="p.node"
                       :text="draft.parameters[p.name] ?? ''"
+                      :label="p.name"
                       :invalid="paramError(p.name) !== undefined"
+                      :describedby="paramError(p.name) ? p.errorId : undefined"
                       :optional="!p.required"
                       :placeholder="t().hint(p.node.hint)"
                       @update:text="(t) => setParam(p.name, t)"
                     />
                     <label v-if="p.nullable" class="switch small">
-                      <input type="checkbox" :checked="draft.parameters[p.name] === 'null'" @change="setParam(p.name, ($event.target as HTMLInputElement).checked ? 'null' : '')" />{{ t().sendNull }}
+                      <input type="checkbox" :aria-label="t().sendNull + ': ' + p.name" :checked="isNull(p.name)" @change="setNull(p.name, ($event.target as HTMLInputElement).checked)" />{{ t().sendNull }}
                     </label>
                   </template>
                   <span v-if="p.serverDefault !== undefined" class="field-hint">{{ t().serverDefault }} <code>{{ p.serverDefault }}</code></span>
                   <RichText v-if="p.doc?.text" class="field-hint" :text="p.doc.text" inline />
-                  <span v-if="paramError(p.name)" class="field-error"><Icon name="alert" :size="13" />{{ paramError(p.name) }}</span>
+                  <span v-if="paramError(p.name)" :id="p.errorId" class="field-error"><Icon name="alert" :size="13" />{{ paramError(p.name) }}</span>
                 </div>
               </div>
             </div>
@@ -314,29 +340,25 @@ watch(() => store.focusId, focusIfLinked);
 
           <div v-if="op.requestBody.kind === 'form'" class="body">
             <div class="sub-head-row"><h4 class="sub-head">{{ t().form }}</h4><code class="body-type">{{ op.requestBody.mediaType }}</code></div>
-            <FormFieldsEditor :fields="op.requestBody.fields" :draft="draft" :dom-key="domKey" />
+            <FormFieldsEditor :fields="op.requestBody.fields" :draft="draft" :dom-key="domKey" :error-ids="bodyErrorIds" />
             <p v-if="uploadNote !== undefined" class="field-hint">{{ uploadNote }}</p>
-            <span v-for="[path, message] in bodyErrors" :key="path" class="field-error">{{ path === "" ? "" : path + ": " }}{{ message }}</span>
+            <span v-for="[path, message] in bodyErrors" :id="bodyErrorIds.get(path)" :key="path" class="field-error">{{ path === "" ? "" : path + ": " }}{{ message }}</span>
           </div>
           <div v-if="op.requestBody.kind === 'binary'" class="body">
             <div class="sub-head-row">
               <label class="sub-head" :for="'upload-' + domKey">{{ t().uploadBodyLabel }}<span v-if="op.requestBody.presence === 'required'" class="req" :title="t().required">*</span></label>
               <code class="body-type">{{ op.requestBody.mediaType }}</code>
             </div>
-            <input :id="'upload-' + domKey" ref="binaryInput" class="input" type="file" :files="draft.binaryFiles" :aria-label="t().uploadBodyLabel" @change="selectBinaryFile(draft, ($event.target as HTMLInputElement).files)" />
+            <input :id="'upload-' + domKey" ref="binaryInput" class="input" :class="{ invalid: bodyErrors.size > 0 }" type="file" :files="draft.binaryFiles" :aria-label="t().uploadBodyLabel" :aria-invalid="bodyErrors.size > 0 || undefined" :aria-describedby="[...bodyErrorIds.values()].join(' ') || undefined" @change="selectBinaryFile(draft, ($event.target as HTMLInputElement).files)" />
             <p class="field-hint">{{ t().uploadHint }}</p>
-            <span v-for="[path, message] in bodyErrors" :key="path" class="field-error">{{ path === "" ? "" : path + ": " }}{{ message }}</span>
+            <span v-for="[path, message] in bodyErrors" :id="bodyErrorIds.get(path)" :key="path" class="field-error">{{ path === "" ? "" : path + ": " }}{{ message }}</span>
           </div>
           <div v-if="(op.requestBody.kind === 'json' || op.requestBody.kind === 'xml') && bodyNode" class="body">
             <div class="sub-head-row">
               <h4 class="sub-head">{{ t().body }}<span v-if="op.requestBody.presence !== 'optional'" class="req" :title="t().required">*</span></h4>
               <code class="body-type" :title="op.requestBody.mediaType">{{ bodyType }}</code>
               <span class="grow" />
-              <div class="tabs" role="tablist" :aria-label="t().bodyEditor">
-                <button type="button" role="tab" :aria-selected="bodyTab === 'json'" :class="{ on: bodyTab === 'json' }" @click="selectBodyTab('json')">JSON</button>
-                <button type="button" role="tab" :aria-selected="bodyTab === 'form'" :class="{ on: bodyTab === 'form' }" @click="selectBodyTab('form')">{{ t().form }}</button>
-                <button type="button" role="tab" :aria-selected="bodyTab === 'schema'" :class="{ on: bodyTab === 'schema' }" @click="selectBodyTab('schema')">{{ t().schema }}</button>
-              </div>
+              <Tabs :tabs="bodyTabs" :selected="bodyTab" :label="t().bodyEditor" @select="selectBodyTab" />
             </div>
             <RichText v-if="bodyDoc?.summary" class="body-doc" :text="bodyDoc.summary" inline />
             <p v-if="op.requestBody.kind === 'xml'" class="field-hint">{{ t().xmlBodyHint(op.requestBody.mediaType) }}</p>
@@ -351,7 +373,7 @@ watch(() => store.focusId, focusIfLinked);
                 <Icon name="alert" :size="16" />
                 <div class="notice-body"><strong>{{ t().jsonDoesNotParse }}</strong><p>{{ draft.jsonError }}</p></div>
               </div>
-              <div v-if="bodyTab === 'form'" class="body-form"><ValueEditor :node="bodyNode" :value="draft.body" path="" :errors="bodyErrors" @update="setBody" /></div>
+              <div v-if="bodyTab === 'form'" class="body-form"><ValueEditor :node="bodyNode" :value="draft.body" path="" :errors="bodyErrors" :label="t().body" @update="setBody" /></div>
               <template v-else>
                 <textarea
                   v-model="draft.bodyText"
@@ -360,9 +382,11 @@ watch(() => store.focusId, focusIfLinked);
                   :rows="Math.min(24, Math.max(6, draft.bodyText.split('\n').length + 1))"
                   spellcheck="false"
                   :aria-label="t().requestBodyLabel"
+                  :aria-invalid="bodyErrors.size > 0 || undefined"
+                  :aria-describedby="[...bodyErrorIds.values()].join(' ') || undefined"
                   @input="draft.jsonError = undefined; edited('/body')"
                 />
-                <span v-for="[path, message] in bodyErrors" :key="path" class="field-error"><Icon name="alert" :size="13" />{{ path === "" ? "" : path + ": " }}{{ message }}</span>
+                <span v-for="[path, message] in bodyErrors" :id="bodyErrorIds.get(path)" :key="path" class="field-error"><Icon name="alert" :size="13" />{{ path === "" ? "" : path + ": " }}{{ message }}</span>
               </template>
               <div class="body-tools">
                 <button v-if="formatted !== undefined" type="button" class="btn small ghost" :title="t().formatTitle" @click="formatBody"><Icon name="braces" :size="13" />{{ t().format }}</button>

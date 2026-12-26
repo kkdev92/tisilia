@@ -288,7 +288,9 @@ export function curlSnippet(prepared: PreparedRequest, options: SnippetOptions):
   // `-X HEAD` changes only the word that is sent, and curl then waits for the body that the answer to a HEAD request never has
   const lines = [`curl ${prepared.method === "HEAD" ? "--head" : `-X ${prepared.method}`} ${quoteShell(prepared.url.href)}`];
   for (const [name, value] of prepared.headers) {
-    lines.push(`  -H ${quoteShell(`${name}: ${options.reveal || knownSafeHeaders.has(name) ? value : hidden}`)}`);
+    const shown = options.reveal || knownSafeHeaders.has(name) ? value : hidden;
+    // `name:` tells curl to leave a header out; `name;` is how it sends one without a value
+    lines.push(`  -H ${quoteShell(shown === "" ? `${name};` : `${name}: ${shown}`)}`);
   }
   for (const p of credentialPlaceholders(options.credentials)) {
     lines.push(`  -H "${p.name}: ${p.value}"`);

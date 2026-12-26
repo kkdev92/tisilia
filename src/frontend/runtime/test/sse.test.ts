@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { decodeEventsResponse, SseParser } from "../src/http/sse.js";
 import { execute, subscribe, type OperationDescriptor } from "../src/http/client.js";
+import { AdapterFailure } from "../src/http/adapterFailure.js";
 import { scalarCodec } from "../src/codec/scalars.js";
 import { createHydrationEnvelope } from "../src/hydration.js";
 
@@ -42,6 +43,10 @@ describe("server-sent events", () => {
     const text = "data: 9007199254740993\n\ndata:\n\n";
     const buffered = await execute(operation, {}, options(text));
     expect(buffered).toMatchObject({ kind: "response", data: [{ data: 9007199254740993n }, { data: null }] });
+    // an event of any JSON has the JSON null as its value
+    const anyJson: OperationDescriptor = { ...operation, responses: [{ ...operation.responses[0]!, body: { kind: "sse", decode: decodeEventsResponse, mediaType: "text/event-stream", dataFormat: "json", codec: scalarCodec("json-value"), nullable: false } }] };
+    expect(await execute(anyJson, {}, options("data: null\n\n"))).toMatchObject({ kind: "response", data: [{ data: { kind: "null" } }] });
+    expect(await execute(anyJson, {}, options("data:\n\n"))).toMatchObject({ kind: "codec-failure", caseId: "events.ok", code: "null-not-allowed", path: "" });
     const events: unknown[] = [];
     expect(await subscribe(operation, {}, options(text), e => { events.push(e); })).toMatchObject({ kind: "subscription", eventsReceived: 2 });
     expect(events).toEqual("data" in buffered ? buffered.data : undefined);
@@ -76,6 +81,26 @@ describe("server-sent events", () => {
     });
     expect(result.kind).toBe(mode === "throw" ? "transport-failure" : mode);
     expect(JSON.stringify(result)).not.toContain("SECRET"); expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("gives back what an event handler threw, and tells it from a connection that broke", async () => {
+    const own = new Error("SECRET of the page");
+    for (const thrown of [own, "a string", undefined, new AdapterFailure(own)]) {
+      for (const handler of [() => { throw thrown; }, async () => { await Promise.resolve(); throw thrown; }]) {
+        const result = await subscribe(operation, {}, options("data: 1\n\ndata: 2\n\n"), handler);
+        expect(result).toMatchObject({ kind: "transport-failure", operationId: "events", reason: "handler", metadata: { status: 200 } });
+        expect(result.kind === "transport-failure" && "cause" in result ? [result.cause] : []).toEqual([thrown]);
+        expect(result.kind === "transport-failure" ? result.message : "").toBe("the event handler or the download sink threw");
+      }
+    }
+    // the stream breaks after an event that the handler took
+    let pulls = 0;
+    const broken = new ReadableStream<Uint8Array>({ pull(c) { if (++pulls === 1) { c.enqueue(encoder.encode("data: 1\n\n")); } else { c.error(own); } } }, { highWaterMark: 0 });
+    const events: unknown[] = [];
+    const result = await subscribe(operation, {}, { baseUrl: "http://api.test", transport: { fetch: async () => new Response(broken, { headers: { "content-type": "text/event-stream" } }) } }, e => { events.push(e.data); });
+    expect(events).toEqual([1n]);
+    expect(result).toMatchObject({ kind: "transport-failure", reason: "read" });
+    expect("cause" in result).toBe(false);
   });
 
   it("delivers a complete event before a UTF-8 error regardless of the chunk boundary", () => {
@@ -292,7 +317,7 @@ describe("reconnecting a dropped event stream", () => {
     expect(await subscribe(resumable, {}, { baseUrl: "http://api.test", transport: { fetch: eof.fetch }, reconnect: { maxAttempts: 3, delayMs: 1 } }, collect().sink)).toMatchObject({ kind: "subscription", eventsReceived: 1, reconnections: 0 });
     expect(eof.fetch).toHaveBeenCalledTimes(1);
     const failing = connections("id: 1\ndata: 1\n\nid: 2\ndata: 2\n\n", "id: 3\ndata: 3\n\n");
-    expect(await subscribe(resumable, {}, { baseUrl: "http://api.test", transport: { fetch: failing.fetch }, reconnect: { maxAttempts: 3, delayMs: 1 } }, () => { throw new Error("handler"); })).toMatchObject({ kind: "transport-failure" });
+    expect(await subscribe(resumable, {}, { baseUrl: "http://api.test", transport: { fetch: failing.fetch }, reconnect: { maxAttempts: 3, delayMs: 1 } }, () => { throw new Error("handler"); })).toMatchObject({ kind: "transport-failure", reason: "handler" });
     expect(failing.fetch).toHaveBeenCalledTimes(1);
     for (const reconnect of [{ maxAttempts: 0 }, { maxAttempts: 1.5 }, { maxAttempts: 1, delayMs: -1 }, { maxAttempts: 1, delayMs: Number.NaN }]) {
       await expect(subscribe(resumable, {}, { baseUrl: "http://api.test", reconnect }, collect().sink)).rejects.toThrow(TypeError);

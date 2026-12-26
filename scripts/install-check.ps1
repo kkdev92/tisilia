@@ -93,6 +93,9 @@ try {
       # the source generator travels as an analyzer of the package, and the compiler API it builds against is no dependency
       if ($id -eq 'Kkdev92.Tisilia.AspNetCore' -and $entries -notcontains 'analyzers/dotnet/cs/Tisilia.AspNetCore.SourceGenerator.dll') { throw "$id has no source generator in analyzers/dotnet/cs" }
       if (@($nuspec.package.metadata.dependencies.group.dependency | Where-Object { $_.id -like 'Microsoft.CodeAnalysis*' }).Count -ne 0) { throw "$id depends on Microsoft.CodeAnalysis" }
+      # the comments on the public API, which an editor shows; the tool has none to reference
+      $xml = "lib/net11.0/$($id -replace '^Kkdev92\.').xml"
+      if ($id -ne 'Kkdev92.Tisilia.Tool' -and $entries -notcontains $xml) { throw "$id has no $xml" }
     } finally {
       $zip.Dispose()
     }

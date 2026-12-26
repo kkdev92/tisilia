@@ -1,6 +1,6 @@
 import { useRequestHeaders, useRuntimeConfig } from "nuxt/app";
 import type { ClientOptions, OperationDescriptor } from "@kkdev92/tisilia-runtime";
-import { decodeIdentityKey, noForwardedHeaders, operationHeaders, partitionForwardedHeaders, type ForwardedHeaders } from "../core.js";
+import { addressOf, decodeIdentityKey, noForwardedHeaders, operationHeaders, partitionForwardedHeaders, type ForwardedHeaders } from "../core.js";
 
 interface TisiliaRuntimeConfigView {
   public: { tisilia?: { baseUrl?: string; semanticHashHeader?: string; semanticHashHeaderPolicy?: ClientOptions["semanticHashHeaderPolicy"] } };
@@ -56,10 +56,14 @@ export function useTisiliaRequestScope(): TisiliaRequestScope {
   };
 }
 
-/** The origins of the configured API: the public address and, during SSR, the one that only the server knows. */
-export function configuredOrigins(): readonly string[] {
+/** The addresses of the configured API: the public one and, during SSR, the one that only the server knows. */
+export function configuredAddresses(): readonly string[] {
   const config = useRuntimeConfig() as unknown as TisiliaRuntimeConfigView;
-  return [config.public.tisilia?.baseUrl, config.tisilia?.serverBaseUrl].flatMap((base) => (base !== undefined && URL.canParse(base) ? [new URL(base).origin] : []));
+  return [config.public.tisilia?.baseUrl, config.tisilia?.serverBaseUrl].flatMap((base) => {
+    if (base === undefined || !URL.canParse(base)) { return []; }
+    const { origin, path } = addressOf(base);
+    return [origin + path];
+  });
 }
 
 /** Client options for one operation in the current request scope (per-operation header allowlist applied). */
