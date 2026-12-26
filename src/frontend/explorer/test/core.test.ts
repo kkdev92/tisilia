@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createCodecContext, decimalFromString, guid, int64, parseDateOnly, parseDuration, parseJson, prepareRequest, TisiliaMap, uint64, writeJson, type ContractDocument, type JsonValue, type ContractFormField, type ContractModel, type ContractOperation, type ContractTypeUse, type ContractWire, type ContractWireRef, type PreparedRequest } from "@kkdev92/tisilia-runtime";
 import { credentialHeaders, credentialProblem, parseAuthHints, tokenField } from "../src/auth.js";
 import { buildArgs, describeValue, documentationOf, filterOperations, formUploadNote, loadExplorer, mapEntryKey, summarize, type DisplayNode, type ExplorerModel } from "../src/explorer.js";
-import { branchIndex, branchValue, cyclic, errorsByPath, exampleOf, flagsOf, formJsonErrors, FormSchema, grammarKind, isLongText, nowText, prettyJson, sanitize, scalarText, withFlag, type InputNode, type ScalarNode } from "../src/forms.js";
+import { branchIndex, branchValue, cyclic, errorsByPath, exampleOf, flagsOf, formJsonErrors, FormSchema, grammarKind, isLongText, nowText, prettyJson, sanitize, scalarText, scalarValue, withFlag, type InputNode, type ScalarNode } from "../src/forms.js";
 import { highlightJson } from "../src/highlight.js";
 import { prefs } from "../src/prefs.js";
 import { clientFactoryName, clientSnippet, curlSnippet, fetchSnippet, operationMethodName, tsLiteral } from "../src/snippets.js";
@@ -226,6 +226,8 @@ describe("unions that do not name their case", () => {
     Reading: [cases(use("std.int32"), use("std.string")), branches(["number", "std.int32.read"], ["string", "std.string.read"])],
     Key: [cases(use("std.int64"), use("std.guid")), branches(["number", "std.int64.read"], ["string", "std.guid.read"])],
     Count: [cases(use("std.int64", "std.int64.codec.r"), use("Dog")), branches(["string", "std.int64.read.string"], ["number", "std.int64.read"], ["object", "Dog.read"])],
+    // under AllowNamedFloatingPointLiterals a string holds the numbers that JSON has no digits for
+    Ratio: [cases(use("std.float64", "std.float64.codec.n"), use("Dog")), branches(["string", "std.float64.read.named"], ["number", "std.float64.read"], ["object", "Dog.read"])],
     Only: [cases(use("Dog")), dog[1]],
     Branch: [cases(use("Node"), use("std.string")), branches(["object", "Node.read"], ["string", "std.string.read"])],
     ShapeOrIds: [cases(use("demo.portable.Shape"), use("Ids")), branches(["object", "Shape.read"], ["array", "Ids.read"])],
@@ -236,7 +238,7 @@ describe("unions that do not name their case", () => {
     Ids: [{ kind: "array", element: use("std.int64") }, { kind: "array", element: read("std.int64.read") }] as [ContractModel["shape"], ContractWire["shape"]],
     Sample: members({
       reading: [use("Reading"), "Reading.read"], key: [use("Key"), "Key.read"], count: [use("Count"), "Count.read"], only: [use("Only"), "Only.read"], branch: [use("Branch"), "Branch.read"],
-      shapeOrIds: [use("ShapeOrIds"), "ShapeOrIds.read"], maybe: [orNull(use("Reading")), "Reading.read.or-null"], shape: [orNull(use("demo.portable.Shape")), "Shape.read.or-null"],
+      shapeOrIds: [use("ShapeOrIds"), "ShapeOrIds.read"], maybe: [orNull(use("Reading")), "Reading.read.or-null"], shape: [orNull(use("demo.portable.Shape")), "Shape.read.or-null"], ratio: [use("Ratio"), "Ratio.read"],
     }),
   };
 
@@ -245,6 +247,8 @@ describe("unions that do not name their case", () => {
     const wires: Record<string, ContractWire["shape"]> = {
       ...Object.fromEntries(Object.entries(declared).map(([name, [, wire]]) => [name + ".read", wire])),
       "Shape.read": document.wires.find((w) => w.id === shapeWire.wireId && w.direction === shapeWire.direction)!.shape,
+      "std.float64.read.named": { kind: "string", grammarId: "tisilia.grammar.float64-named@0.1" } as ContractWire["shape"],
+      "std.float64.read.n": branches(["number", "std.float64.read"], ["string", "std.float64.read.named"]),
       "Reading.read.or-null": branches(["null", "std.null.read"], ["number", "std.int32.read"], ["string", "std.string.read"]),
       "Shape.read.or-null": branches(["null", "std.null.read"], ["object", "Shape.read"]),
     };
@@ -254,7 +258,7 @@ describe("unions that do not name their case", () => {
       ...document,
       types: [...document.types, ...Object.entries(declared).map(([name, [shape]]) => ({ id: name, tsName: name, clrIdentity: name, shape }))],
       wires: [...document.wires, ...Object.entries(wires).map(([id, shape]) => ({ id, direction: "server-read" as const, shape }))],
-      codecs: [...document.codecs, ...Object.keys(declared).map((name) => codec(name + ".codec", name, name + ".read")), codec("Reading.codec.nullable", "Reading", "Reading.read.or-null"), codec("demo.portable.Shape.codec.nullable", "demo.portable.Shape", "Shape.read.or-null")],
+      codecs: [...document.codecs, codec("std.float64.codec.n", "std.float64", "std.float64.read.n"), ...Object.keys(declared).map((name) => codec(name + ".codec", name, name + ".read")), codec("Reading.codec.nullable", "Reading", "Reading.read.or-null"), codec("demo.portable.Shape.codec.nullable", "demo.portable.Shape", "Shape.read.or-null")],
       operations: [{ ...operation, id: "samples.put", requestBody: { ...operation.requestBody, use: use("Sample") } }],
     } as unknown as ContractDocument;
   };
@@ -274,6 +278,7 @@ describe("unions that do not name their case", () => {
     // a number that the server reads from a string as well is one field, which writes a number
     expect(shown(member("count"))).toEqual([["int64", ["string", "number"], "integer"], ["Dog", ["object"], "object Dog"]]);
     expect(((member("count") as Extract<InputNode, { kind: "choice" }>).branches[0]!.node as ScalarNode).token).toBe("number");
+    expect(shown(member("ratio"))).toEqual([["float64", ["string", "number"], "float"], ["Dog", ["object"], "object Dog"]]);
     expect(shown(member("only"))).toBe("object Dog");
     expect(shown(member("branch"))).toEqual([["Node", ["object"], "object Node"], ["string", ["string"], "text"]]);
     // a polymorphic type names its cases itself
@@ -323,15 +328,31 @@ describe("unions that do not name their case", () => {
     expect(branchValue(count, 0, { kind: "number", text: "12a" })).toEqual({ kind: "number", text: "12a" });
   });
 
+  it("send a number that JSON has no digits for, typed in its field or as JSON", async () => {
+    const { model, form, member } = await formOf();
+    const example = sanitize(exampleOf(form, fixed)) as Extract<JsonValue, { kind: "object" }>;
+    const ratio = member("ratio") as Extract<InputNode, { kind: "choice" }>;
+    const sent = (value: JsonValue) => buildArgs(model, model.operations[0]!, { parameters: {}, body: "", bodyJson: { ...example, entries: example.entries.map((e) => (e.name === "ratio" ? { name: e.name, value } : e)) } });
+    for (const text of ["NaN", "Infinity", "-Infinity"]) {
+      const typed = sanitize(branchValue(ratio, 0, scalarValue(ratio.branches[0]!.node as ScalarNode, text))!);
+      for (const value of [typed, parseJson(`"${text}"`)]) {
+        const { args, errors } = sent(value);
+        expect(errors).toEqual([]);
+        expect((args["body"] as { ratio: unknown }).ratio).toBe(Number(text));
+      }
+    }
+    expect(sent({ kind: "string", value: "nan" }).errors).toMatchObject([{ path: "/body/ratio" }]);
+  });
+
   it("write and show a value by the case it is of", async () => {
     const { document } = (await formOf()).model;
     const id = guid("550e8400-e29b-41d4-a716-446655440000");
     // the last two have the members of a JSON value and of a circle, and an int64 that a snippet writes through its helper
     const sample = {
-      reading: "a", key: int64(5n), count: { name: "Rex", tag: int64(1n) }, only: { name: "string", tag: int64(2n) }, branch: { name: "a", next: "b" }, shapeOrIds: [int64(3n)], maybe: null, shape: null,
+      reading: "a", key: int64(5n), count: { name: "Rex", tag: int64(1n) }, only: { name: "string", tag: int64(2n) }, branch: { name: "a", next: "b" }, shapeOrIds: [int64(3n)], maybe: null, shape: null, ratio: Number.NaN,
     };
     const code = (body: unknown): string => clientSnippet({ document, apiId: "shop", operationId: "samples.put", baseUrl: "http://example.test", credentials: [], reveal: true, args: { body } }).replace(/\s+/g, " ");
-    expect(code(sample)).toContain('body: { reading: "a", key: int64(5n), count: { name: "Rex", tag: int64(1n), }, only: { name: "string", tag: int64(2n), }, branch: { name: "a", next: "b", }, shapeOrIds: [ int64(3n), ], maybe: null, shape: null, }');
+    expect(code(sample)).toContain('body: { reading: "a", key: int64(5n), count: { name: "Rex", tag: int64(1n), }, only: { name: "string", tag: int64(2n), }, branch: { name: "a", next: "b", }, shapeOrIds: [ int64(3n), ], maybe: null, shape: null, ratio: Number.NaN, }');
     expect(code({ ...sample, key: id, count: int64(7n) })).toContain('key: guid("550e8400-e29b-41d4-a716-446655440000"), count: int64(7n),');
     const shown = (value: unknown, of: ContractTypeUse): unknown => { const node = describeValue(value, "", { document, use: of }); return node.children?.map((c) => [c.label, c.kind, c.text]) ?? [node.kind, node.text]; };
     expect(shown({ kind: "string", value: "x", name: "Rex", tag: int64(1n) }, use("Only"))).toHaveLength(4);

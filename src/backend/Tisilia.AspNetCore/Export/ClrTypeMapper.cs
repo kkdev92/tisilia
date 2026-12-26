@@ -1391,8 +1391,9 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             : new IgnoreAdditional();
         // what the server constructs from {} — initializers, constructor defaults and constructor logic — observed once per type
         var constructedFromEmpty = direction == WireDirection.ServerRead && typeRegistration is null ? new Lazy<object?>(() => ConstructFromEmpty(type)) : null;
-        // members the server writes but never reads: (CLR name, wire name)
+        // members the server writes but never reads, and members it reads and has no getter for: (CLR name, wire name)
         var computed = new List<(string Member, string Wire)>();
+        var hidden = new List<(string Member, string Wire)>();
         foreach (var prop in info.Properties)
         {
             var pPath = path + "/" + prop.Name;
@@ -1506,7 +1507,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
             // An omitted wrapper member is the wrapper's absent state: an initializer or constructor that sets it changes the received value
             if (wrapper is not null && constructedFromEmpty is not null && presence == Presence.Optional && !populate && memberRegistration is null
-                && constructedFromEmpty.Value is { } built && prop.Get?.Invoke(built) is { } held && wrapper.IsPresent(held))
+                && constructedFromEmpty.Value is { } built && Conformance.DomainProjector.GetterOf(prop)?.Invoke(built) is { } held && wrapper.IsPresent(held))
             {
                 bag.Error(TisiliaCodes.BehaviorEffect, "SV19", pPath, $"member '{type.Name}.{prop.Name}' is optional in the request, but when the client leaves it out the server holds a present '{CleanName(wrapper.OpenType)}' instead of its absent state (an initializer, a constructor default or constructor logic)", [id],
                     "remove the default, or make the member required");
@@ -1533,9 +1534,18 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                     $"declare it '{(prop.PropertyType == typeof(object) ? "object" : nameof(JsonNode))}?' where null is a value the server takes, or JsonElement, which holds a null; else check the value before it is sent");
             }
 
+            // Without a getter of any kind, the runner cannot see what the server made of the value, whatever a registration says of it (an opaque one claims nothing
+            // already)
+            if (direction == WireDirection.ServerRead && Conformance.DomainProjector.GetterOf(prop) is null)
+            {
+                if (memberRegistration?.Effect != BehaviorEffect.Opaque && typeRegistration?.Effect != BehaviorEffect.Opaque)
+                {
+                    hidden.Add((memberName ?? prop.Name, prop.Name));
+                }
+            }
             // What a hand-written setter stores cannot be read from metadata (auto-property accessors are
             // [CompilerGenerated]); without a registration the request claim rests on the conformance suite alone
-            if (direction == WireDirection.ServerRead && memberRegistration is null && typeRegistration is null && prop.AssociatedParameter is null && prop.Set is not null
+            else if (direction == WireDirection.ServerRead && memberRegistration is null && typeRegistration is null && prop.AssociatedParameter is null && prop.Set is not null
                 && memberInfo is PropertyInfo { SetMethod: { } setter } && !setter.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), inherit: false))
             {
                 bag.Warning(TisiliaCodes.BehaviorEffect, "SV19", pPath, $"property '{type.Name}.{prop.Name}' has a hand-written setter: what it stores cannot be read from metadata, so the request claim rests on the conformance suite", [id],
@@ -1599,6 +1609,15 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             var one = computed.Count == 1;
             bag.Warning(TisiliaCodes.BehaviorEffect, "SV19", path, $"'{type.Name}' writes {members} but System.Text.Json never reads {(one ? "it" : "them")} (no setter, init accessor or constructor parameter, or [JsonIgnore(Condition = WhenReading)]): {(one ? "its value comes" : "their values come")} from the type itself (an initializer or a computed getter), so the conformance runner cannot build a server value from a generated one and the response claims no round trip (G1, notPreserved {string.Join(", ", aspects)})", [id],
                 $"to claim G2, let System.Text.Json read {(one ? "it" : "each of them")} (an init accessor or a constructor parameter), or register a BehaviorRegistration of kind 'getter' for {(one ? "the member" : "each member")} (normalized, with a projection that computes the value)");
+        }
+
+        if (hidden.Count > 0)
+        {
+            var aspects = hidden.Select(h => "member-value:" + h.Wire).ToList();
+            DowngradeToG1(id + ".request", aspects);
+            var one = hidden.Count == 1;
+            bag.Warning(TisiliaCodes.BehaviorEffect, "SV19", path, $"'{type.Name}' takes {string.Join(", ", hidden.Select(h => h.Member))} but has no getter for {(one ? "it" : "them")}: the type alone knows what the server made of the value, so the conformance runner cannot compare it with what the client sent and the request claims no round trip (G1, notPreserved {string.Join(", ", aspects)})", [id],
+                $"to claim G2, give {(one ? "the member" : "each member")} a getter; a private one is enough, and the member stays out of responses");
         }
 
         if (opaque)
@@ -1748,8 +1767,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     {
         try
         {
-            var held = constructed is not null ? prop.Get?.Invoke(constructed) : prop.AssociatedParameter is { HasDefaultValue: true } parameter ? parameter.DefaultValue : null;
-            return held is { } value && JsonSerializer.Serialize(value, value.GetType(), profile.Options) is not "null" and var json ? Trimmed(json, 80) : null;
+            var held = constructed is not null ? Conformance.DomainProjector.GetterOf(prop)?.Invoke(constructed) : prop.AssociatedParameter is { HasDefaultValue: true } parameter ? parameter.DefaultValue : null;
+            return held is { } value && JsonSerializer.Serialize(value, value.GetType(), Conformance.MetadataFallback.OptionsFor(value.GetType(), profile.Options)) is not "null" and var json ? Trimmed(json, 80) : null;
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {

@@ -170,7 +170,7 @@ public sealed class DomainFactory(ContractIndex index, IReadOnlyCollection<Paire
             o.Converters.Insert(0, new PairedDomainConverterFactory(root));
         }
 
-        o.TypeInfoResolver = (source.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()).WithAddedModifier(SwapMemberConverters).WithAddedModifier(written.Modify);
+        o.TypeInfoResolver = MetadataFallback.ResolverOf(source).WithAddedModifier(SwapMemberConverters).WithAddedModifier(written.Modify);
         o.MakeReadOnly(populateMissingResolver: true);
         return o;
     }

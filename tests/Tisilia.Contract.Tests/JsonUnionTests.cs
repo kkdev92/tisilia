@@ -146,13 +146,16 @@ public sealed partial class JsonUnionTests : IDisposable
         await SuiteRun.PassesAsync(_dir, export);
     }
 
+    /// <summary>A union claims no more than its cases. One of these has a member with a setter alone, so that nothing shows what the server made of it.</summary>
     [Fact]
-    public async Task What_the_runner_cannot_read_of_a_case_is_reported_as_of_any_type()
+    public async Task A_case_that_hides_a_value_lowers_the_claim_of_the_union()
     {
         await using var app = await StartAsync(app => app.MapPost("/keys", (KeyOrFlag value) => TypedResults.Ok()).WithTisiliaOperation("keys"));
-        var failures = await SuiteRun.FailuresAsync(_dir, Export(app), Options(app));
-        Assert.NotEmpty(failures);
-        Assert.All(failures, f => Assert.Contains("projection.member-missing", f));
+        var export = Export(app);
+        var union = Assert.Single(export.Index!.Types.Values, t => t.Shape is UnionShape);
+        var claim = Assert.Single(export.Index.Equivalences.Values, e => e.Scope == EquivalenceScope.Request && e.DomainTypeId == union.Id);
+        Assert.Equal((Grade.G1, true), (claim.Grade, claim.NotPreserved.Contains("member-value:secret")));
+        await SuiteRun.PassesAsync(_dir, export, Options(app));
     }
 
     /// <summary>The metadata that the source generator writes for a union says what the reflected one does.</summary>

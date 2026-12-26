@@ -20,7 +20,7 @@ namespace Tisilia.Contract.Tests;
 /// The members of a JSON body that a request leaves out, sends as null or adds to those the type has. Oracle: what Kestrel answers, under
 /// each setting of the application's <see cref="JsonSerializerOptions"/> that decides over it.
 /// </summary>
-public sealed class RequestMemberTests : IDisposable
+public sealed partial class RequestMemberTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "tisilia-request-members-" + Guid.NewGuid().ToString("N"));
 
@@ -64,6 +64,31 @@ public sealed class RequestMemberTests : IDisposable
         Assert.Equal(held.Order(StringComparer.Ordinal), errors.Select(Member).Order(StringComparer.Ordinal));
         Assert.Contains("the server constructs \"d\" instead of null", errors.Single(e => Member(e) == "Built.id").Message, StringComparison.Ordinal);
         Assert.Contains("the server constructs 3 instead of null", errors.Single(e => Member(e) == "Guarded.count").Message, StringComparison.Ordinal);
+    }
+
+    // no response shows the value, and the server's own code has it instead of the null of the client
+    [Fact]
+    public async Task A_default_of_a_member_with_a_private_getter_is_reported()
+    {
+        await using var app = await StartAsync(_ => { }, map => map.MapPost("/quiet", (Quiet value) => value.InUse).WithTisiliaOperation("quiet.post"));
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var response = await client.PostAsync("/quiet", Json("""{"name":"a"}"""));
+        Assert.Equal("en", await response.Content.ReadAsStringAsync());
+
+        var error = Assert.Single(Export(app).Diagnostics.Items, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Equal(("SV19", "Quiet.locale"), (error.Rule, Member(error)));
+        Assert.Contains("the server constructs \"en\" instead of null", error.Message, StringComparison.Ordinal);
+    }
+
+    // the context names the type of the member, and not that of the list the server puts there
+    [Fact]
+    public async Task A_default_is_reported_with_a_source_generated_context_alone()
+    {
+        await using var app = await StartAsync(o => o.TypeInfoResolver = ListedContext.Default, map => map.MapPost("/listed", (Listed value) => value).WithTisiliaOperation("listed.post"));
+        Assert.Null(ListedContext.Default.GetTypeInfo(typeof(List<int>)));
+        var error = Assert.Single(Export(app).Diagnostics.Items, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Equal(("SV19", "Listed.items"), (error.Rule, Member(error)));
+        Assert.Contains("the server constructs [1] instead of null", error.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -166,6 +191,25 @@ public sealed class RequestMemberTests : IDisposable
         public int? Count { get; } = count;
         public int? None { get; } = none;
     }
+
+    public sealed class Quiet
+    {
+        public required string Name { get; set; }
+        public string? Locale { private get; set; } = "en";
+        public string? None { private get; set; }
+
+        internal string? InUse => None ?? Locale;
+    }
+
+    public sealed class Listed
+    {
+        public required string Name { get; set; }
+        public IReadOnlyCollection<int>? Items { get; set; } = new List<int> { 1 };
+    }
+
+    [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+    [JsonSerializable(typeof(Listed))]
+    internal sealed partial class ListedContext : JsonSerializerContext;
 
     public sealed record Plain(string Name);
 
