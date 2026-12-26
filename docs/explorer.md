@@ -49,16 +49,17 @@ to them, and the search and *Authorize* stay in the top bar while scrolling.
   body's shape (*Schema*) and the declared responses — one row per case with its status, case id and body type, opening to
   an example value or the
   schema (members, required/optional, null, formats such as "int64 as a JSON string", enum members, union variants by
-  discriminator, recursion). *Schemas* at the end of the page lists every named model with its CLR type.
+  discriminator, the cases of a C# `union` by the kind of their JSON, recursion). *Schemas* at the end of the page lists every
+  named model with its CLR type.
 - **Fill in**: parameters grouped by location (path, query, headers), built from the request wire the server reads and
   the domain types: GUIDs get a generator, dates and times a "now", enums and flags their members, numbers keep the
   digits typed (never rounded through `number`), nullable values a null switch (the text `null` in a field is a text),
   lists add/remove. *Fill examples* gives every empty parameter an example of its kind. The body starts as an example of
   every field (format-correct for Version, IP address, URI …) and is edited as JSON (*Format* lays it out again) or as a
   form generated from the type (optional members add/remove, arrays and dictionaries add/remove/reorder, polymorphic
-  bodies a variant picker that writes the discriminator). *Reset* brings the starting values back. Errors come back from
-  the codecs at the field they name; a merely missing value is pointed out once the user executes or edits the field,
-  and *Execute* then moves the focus to the first field that needs attention.
+  bodies a variant picker that writes the discriminator, a C# `union` a picker of its cases). *Reset* brings the starting values
+  back. Errors come back from the codecs at the field they name; a merely missing value is pointed out once the user executes or
+  edits the field, and *Execute* then moves the focus to the first field that needs attention.
 - **Execute**: *Execute* or `Ctrl`/`⌘ Enter`. Above the button the request line shows the URL the call will go to as the
   values change (or how many fields need attention), and *Headers and body this request sends* shows what the generated
   request encoder writes. The response appears beside the inputs on wide screens and below them on

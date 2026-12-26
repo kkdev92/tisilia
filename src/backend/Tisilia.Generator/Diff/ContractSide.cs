@@ -51,6 +51,11 @@ internal sealed class ContractSide
             ? union.Branches.First(b => b.Token != JsonToken.Null).Wire.WireId
             : wireId;
 
+    /// <summary>Whether two wires are the same form, whatever their ids.</summary>
+    public bool SameWire(string a, string b) => a == b || Remainder.Same(Remainder.Without(Record("wires", a), "id"), Remainder.Without(Record("wires", b), "id"));
+
+    public Model? Type(string id) => Index.Types.GetValueOrDefault(id);
+
     public bool Has((string Registry, string Id) key) => _records.ContainsKey(key);
 
     public IEnumerable<(string Registry, string Id)> Keys => _records.Keys;

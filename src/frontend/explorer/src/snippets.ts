@@ -229,10 +229,12 @@ function typedLiteral(value: unknown, type: ValueType | undefined, imports: Impo
     case "map":
       return mapLiteral(value as TisiliaMap<unknown, unknown>, helpers, indent, (k, inner) => typedLiteral(k, shape.key, imports, inner), (v, inner) => typedLiteral(v, shape.value, imports, inner));
     case "object":
+      return membersLiteral(value as Record<string, unknown>, indent, (name, v, inner) => typedLiteral(v, contract.member(shape, name), imports, inner));
     case "union": {
-      const record = value as Record<string, unknown>;
-      const object = contract.objectOf(type, record);
-      return membersLiteral(record, indent, (name, v, inner) => typedLiteral(v, object === undefined ? undefined : contract.member(object, name), imports, inner));
+      const held = contract.typeOf(type, value);
+      if (held !== type) {
+        return typedLiteral(value, held, imports, indent);
+      }
     }
   }
   return tsLiteral(value, helpers, indent);

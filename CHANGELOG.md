@@ -8,6 +8,33 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Compatibility
+
+A contract with a C# `union` needs the tools and the runtime of this version. The CLI of an earlier version generates no client
+from it (SV13), and an earlier `@kkdev92/tisilia-runtime` has no codec for it. Update the CLI, the NuGet packages and the npm
+packages together. The contract of an application without such a union keeps its hash.
+
+### Added
+
+- Export takes a C# `union` whose cases are JSON of different kinds, such as a number, a string and an object. In the client it is
+  the union of its cases, `number | string | MeasurementRequest`, and its value is that of the case. Export refused every `union`.
+  Of one whose cases the JSON does not tell apart, it now names those cases and says what to do instead (SV03). See
+  [C# unions](docs/getting-started.md#c-unions).
+- The Explorer has a form for each case of such a union, the suite of `conformance` has values of each, and `tisilia diff` judges a
+  case that comes or goes by the side that reads it.
+
+### Fixed
+
+- `conformance` ended with a stack overflow for types whose members hold each other and are never null, such as an `Order` with a
+  `Customer` that has an `Order`, or a derived type with a member of its base type. The suite takes a value that ends. Where a
+  type has none, it lists the round trips of the type as not applicable (`no-finite-value`).
+- `conformance` reported `projection.not-an-object` for a type whose paired codec has the shape of a union, when the value was a
+  text or a number.
+- For such a type, the form of the Explorer had a field for one case alone, and its client snippet wrote the text `x` as
+  `{ "0": "x" }`.
+- The client snippet of the Explorer wrote the members of a polymorphic value that may be null without their types, such as `1n` in
+  the place of `int64(1n)`, and did not compile.
+
 ## [0.13.0-alpha] - 2026-12-26
 
 Contracts describe the responses and the JSON of more applications as the server writes them: the successes beside declared

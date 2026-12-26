@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using Tisilia.Contract;
 using Tisilia.Documents;
 using Tisilia.Generator.Conformance;
@@ -93,6 +94,12 @@ public sealed class DomainProjector(ContractIndex index, RunnerAdapterTable adap
 
             case BrandShape b:
                 return Project(value, b.Base, options, profileId, path);
+            case UnionShape u when options.GetTypeInfo(value.GetType()) is { Kind: JsonTypeInfoKind.Union, UnionDeconstructor: { } deconstruct } union:
+            {
+                var (type, held) = deconstruct(value);
+                return type is null ? DomainAst.Null : Project(held, u.Variants[union.UnionCases.Index().First(c => c.Item.CaseType == type).Index].Use, options, profileId, path);
+            }
+
             case UnionShape u:
             {
                 var clrName = CleanName(value.GetType());
@@ -180,11 +187,12 @@ public sealed class DomainProjector(ContractIndex index, RunnerAdapterTable adap
             ? profile.Scopes.Where(s => s.Kind == ScopeKind.Member && s.PresenceWrapper is not null).GroupBy(s => s.ClrPath, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().PresenceWrapper!, StringComparer.Ordinal)
             : new Dictionary<string, PresenceWrapper>(StringComparer.Ordinal)).GetValueOrDefault(clrPath);
 
+    /// <summary>The discriminator that names a type in its polymorphic type; null for any other type, such as a case of a union whose JSON names none.</summary>
     private string? TagFor(string variantModelId)
     {
         foreach (var t in index.Types.Values)
         {
-            if (t.Shape is UnionShape u)
+            if (t.Shape is UnionShape u && UnionCases.Named(index, t.Id))
             {
                 var v = u.Variants.FirstOrDefault(x => x.Use.TypeId == variantModelId);
                 if (v is not null)

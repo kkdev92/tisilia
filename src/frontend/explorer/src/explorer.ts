@@ -621,7 +621,7 @@ function describe(value: unknown, label: string, type: ValueType | undefined, de
     return { label, kind: "reference", text: t().sameValue(first) };
   }
   const captured = type !== undefined && "captured" in type ? type.captured : undefined;
-  const use = type !== undefined && "typeId" in type ? type : undefined;
+  const use = type !== undefined && "typeId" in type ? types?.typeOf(type, value) : undefined;
   const shape = types?.shapeOf(use?.typeId);
   if (value instanceof TisiliaMap) {
     const map = value;
@@ -641,7 +641,7 @@ function describe(value: unknown, label: string, type: ValueType | undefined, de
     return { label, kind: "array", children: childrenOf((function* () { for (let i = 0; i < items.length; i++) yield [String(i), items[i], item] as const; })(), items.length, depth, path, display) };
   }
   const record = value as Record<string, unknown>;
-  const object = use === undefined ? undefined : types?.objectOf(use, record);
+  const object = shape?.kind === "object" ? shape : undefined;
   if (object === undefined) {
     const kind = record["kind"];
     if (isDecimalRecord(value)) {

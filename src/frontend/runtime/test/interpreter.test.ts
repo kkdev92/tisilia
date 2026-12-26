@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { unionCasesOf } from "../src/contract/cases.js";
 import { createContractRegistry, type ContractDocument, type ContractRequestBody, type ContractResponseBody } from "../src/contract/interpreter.js";
-import { createCodecContext, type CodecContext } from "../src/codec/abi.js";
+import { createCodecContext, type Codec, type CodecContext } from "../src/codec/abi.js";
 import { parseJson } from "../src/json/parser.js";
 import { writeJson } from "../src/json/writer.js";
 import { formatDecimal, type Decimal } from "../src/primitives/decimal.js";
@@ -96,5 +97,69 @@ describe("contract interpreter (the same registry/codecs as the generated client
   it("refuses module codecs whose module is not installed instead of guessing", () => {
     const { registry } = createContractRegistry(document);
     expect(() => registry.get("demo.Money.codec")).toThrow(/not installed/);
+  });
+});
+
+describe("the cases of a union without a discriminator", () => {
+  const use = (typeId: string) => ({ typeId, codecId: typeId + ".codec", semanticNullable: false });
+  const scalar = (name: string) => ({ id: "std." + name, tsName: name, shape: { kind: "primitive", primitiveId: `tisilia.${name}@0.1` } });
+  const names = ["string", "char", "guid", "datetime", "datetime-utc", "datetime-unspecified", "datetime-local-wire", "boolean", "decimal", "bytes", "date-only", "time-only", "datetime-offset", "duration", "json-value", "int32", "int64", "float64"];
+  const shapes = new Map<string, unknown>([
+    ...names.map((name) => [name, scalar(name).shape] as const),
+    ["integers", { kind: "enum" }], ["names", { kind: "enum", nameDomain: true }], ["list", { kind: "array" }], ["map", { kind: "map" }], ["dog", { kind: "object" }], ["cat", { kind: "object" }],
+    ["brand", { kind: "brand", base: use("guid") }], ["pet", { kind: "union", variants: [{ use: use("dog") }, { use: use("cat") }] }], ["mixed", { kind: "union", variants: [{ use: use("dog") }, { use: use("string") }] }],
+  ]);
+  const casesOf = (cases: readonly string[], value: unknown): string[] =>
+    unionCasesOf((id) => shapes.get(id) as ReturnType<Parameters<typeof unionCasesOf>[0]>, cases.map((id) => ({ use: use(id) })), value).map((c) => c.use.typeId);
+
+  it.each<[string, readonly string[], unknown, readonly string[]]>([
+    ["a number", ["string", "int32"], 1, ["int32"]],
+    ["a bigint", ["string", "int64"], 1n, ["int64"]],
+    ["an enum of integers", ["string", "integers"], 1, ["integers"]],
+    ["an enum of names", ["names", "boolean"], "High", ["names"]],
+    ["a brand", ["brand", "boolean"], "a", ["brand"]],
+    ["bytes", ["bytes", "list"], new Uint8Array(1), ["bytes"]],
+    ["an array", ["bytes", "list"], [1], ["list"]],
+    ["a map", ["dog", "map"], new Map(), ["map"]],
+    ["a value of the runtime", ["duration", "dog"], { kind: "duration", ticks: 1n }, ["duration"]],
+    ["any kind of DateTime", ["datetime", "dog"], { kind: "datetime-local-wire" }, ["datetime"]],
+    ["an object with a kind", ["int32", "dog"], { kind: "duration" }, ["dog"]],
+    ["a polymorphic type", ["pet", "int32"], { $type: "cat" }, ["pet"]],
+    ["the cases of a polymorphic type", ["dog", "cat"], { $type: "cat" }, ["dog", "cat"]],
+    ["any JSON value, which names no case", ["json-value", "dog"], 1, []],
+    ["a union of several forms, which names no case", ["mixed", "int32"], { x: 1 }, []],
+    ["null", ["dog", "int32"], null, []],
+  ])("finds that of %s", (_, cases, value, found) => {
+    expect(casesOf(cases, value)).toEqual(found);
+  });
+
+  it("tells every scalar from an object", () => {
+    const values: Record<string, unknown> = {
+      string: "a", char: "a", guid: "a", boolean: true, bytes: new Uint8Array(1), int32: 1, int64: 1n, float64: 0.5, datetime: { kind: "datetime-utc" }, "datetime-local-wire": { kind: "datetime-local-wire" },
+      ...Object.fromEntries(["datetime-utc", "datetime-unspecified", "datetime-offset", "date-only", "time-only", "decimal", "duration"].map((kind) => [kind, { kind }])),
+    };
+    for (const [name, value] of Object.entries(values)) {
+      expect(casesOf([name, "dog"], value), name).toEqual([name]);
+    }
+  });
+
+  /** The codec of a union with one case, of a scalar with this wire. */
+  const unionOf = (scalar: string, shape: unknown): Codec<unknown> => {
+    const codec = (id: string, bindingId: string) => ({ id: id + ".codec", typeId: id, origin: "builtin", bindingId, dependencies: [], profileIds: [], capabilities: { response: { wire: { wireId: "case.write", direction: "server-write" } } } });
+    const contract = {
+      ...document, types: [...document.types, { id: "case", tsName: "Case", shape: { kind: "primitive", primitiveId: `tisilia.${scalar}@0.1` } }, { id: "u", tsName: "U", shape: { kind: "union", variants: [{ tag: "case", use: use("case") }] } }],
+      wires: [...document.wires, { id: "case.write", direction: "server-write", shape }], codecs: [...document.codecs, codec("case", `tisilia.${scalar}.builtin@0.1`), codec("u", "tisilia.union.builtin@0.1")],
+    } as unknown as ContractDocument;
+    return createContractRegistry(contract, { modules }).registry.get("u.codec");
+  };
+
+  it("reads a case that is always written as one value", () => {
+    const codec = unionOf("string", { kind: "literal", value: { kind: "string", value: "none" } });
+    expect(codec.decodeResponse!(parseJson('"none"'), createCodecContext())).toBe("none");
+    expect(() => codec.decodeResponse!(parseJson("1"), createCodecContext())).toThrow("no case of the union is a JSON number");
+  });
+
+  it("refuses a union whose case is any JSON value, which nothing tells apart", () => {
+    expect(() => unionOf("json-value", { kind: "lossless-json", maxDepth: 64 }).decodeResponse!(parseJson("1"), createCodecContext())).toThrow("union codec 'u.codec' does not tell its case 'case' apart: it has no discriminator, and the case is any JSON value");
   });
 });

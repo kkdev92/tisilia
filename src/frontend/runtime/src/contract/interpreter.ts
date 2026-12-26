@@ -5,10 +5,11 @@ import { createCodecContext, withContext, type Codec, type CodecContext } from "
 import { CodecError } from "../codec/errors.js";
 import { CodecRegistry } from "../codec/registry.js";
 import { scalarCodec, type NumberProfile, type ScalarName } from "../codec/scalars.js";
-import { arrayCodec, brandCodec, enumCodec, enumNameCodec, extensionPropertyOf, mapCodec, nullableCodec, objectCodec, taggedUnionCodec, type AdditionalPolicy, type DuplicatePolicy, type EnumMember, type NameMatching, type Presence, type PropertyDescriptor } from "../codec/structural.js";
+import { arrayCodec, brandCodec, enumCodec, enumNameCodec, extensionPropertyOf, mapCodec, nullableCodec, objectCodec, taggedUnionCodec, untaggedUnionCodec, type AdditionalPolicy, type DuplicatePolicy, type EnumMember, type NameMatching, type Presence, type PropertyDescriptor, type UntaggedUnionCase } from "../codec/structural.js";
 import { xmlElementCodec, xmlEnumCodec, xmlItemsCodec, xmlTextCodec, type XmlMemberDescriptor } from "../codec/xml.js";
 import type { XmlScalarGrammar } from "../xml/lexical.js";
 import type { KeyComparer } from "../codec/map.js";
+import { clientValueOf } from "./cases.js";
 import { codecBinder, enumBinder, standardBinder, type EmptyPolicy, type NullPolicy, type ParameterLocation } from "../http/binders.js";
 import type { HttpMethod, OperationDescriptor, ParameterDescriptor, ResponseBodyDescriptor, ResponseCaseDescriptor } from "../http/client.js";
 import { decodeFileResponse } from "../http/filename.js";
@@ -609,7 +610,7 @@ function buildBuiltin(lookup: ContractLookup, codec: ContractCodec): Codec<unkno
     case "union": {
       const wire = wireShape(lookup, (caps.response ?? caps.request)?.wire);
       if (wire?.kind !== "tagged-union") {
-        throw new CodecError("unsupported", "", `union codec '${codec.id}' has no tagged-union wire`, codec.id);
+        return untaggedUnionCodec({ id: codec.id, typeId: codec.typeId, cases: shape.variants.map((v) => untaggedCase(lookup, codec, v.use)) }) as Codec<unknown>;
       }
       return taggedUnionCodec({
         id: codec.id,
@@ -626,6 +627,37 @@ function buildBuiltin(lookup: ContractLookup, codec: ContractCodec): Codec<unkno
     }
     case "brand":
       return brandCodec(codec.id, codec.typeId, () => registry.get(shape.base.codecId));
+  }
+}
+
+/** A case of a union without a discriminator: the kind of its value, and of its JSON in the direction the union is used in. */
+function untaggedCase(lookup: ContractLookup, union: ContractCodec, use: ContractTypeUse): UntaggedUnionCase {
+  const caps = lookup.codecs.get(use.codecId)?.capabilities;
+  const value = clientValueOf((id) => lookup.types.get(id)?.shape, use.typeId);
+  const tokens = wireTokens(wireShape(lookup, (union.capabilities.response !== undefined ? caps?.response : caps?.request)?.wire));
+  if (value === undefined || tokens === undefined) {
+    throw new CodecError("unsupported", "", `union codec '${union.id}' does not tell its case '${use.typeId}' apart: it has no discriminator, and the case is any JSON value`, union.id);
+  }
+  return { value, tokens, codec: () => lookup.registry.get(use.codecId) };
+}
+
+function wireTokens(shape: ContractWireShape | undefined): UntaggedUnionCase["tokens"] | undefined {
+  switch (shape?.kind) {
+    case "null":
+    case "boolean":
+    case "string":
+    case "number":
+    case "array":
+    case "object":
+      return [shape.kind];
+    case "tagged-union":
+      return ["object"];
+    case "literal":
+      return [shape.value.kind];
+    case "token-union":
+      return shape.branches.map((b) => b.token as UntaggedUnionCase["tokens"][number]);
+    default:
+      return undefined;
   }
 }
 

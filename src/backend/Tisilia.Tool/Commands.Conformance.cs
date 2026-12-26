@@ -240,7 +240,7 @@ public static partial class Commands
             var suite = await executor.FilterAsync(candidate, CancellationToken.None).ConfigureAwait(false);
             var leftOut = suite.LeftOut ?? [];
             var refused = leftOut.Sum(entry => entry.Cases);
-            log.WriteLine($"tisilia conformance: {suite.Cases.Count} cases ({candidate.Cases.Count - suite.Cases.Count - refused} candidates outside the module domain rules, {refused} that the server's types leave out), {suite.RequiredTests.Count} required categories, {suite.NotApplicable.Count} round trip(s) not claimed (G1)");
+            log.WriteLine($"tisilia conformance: {suite.Cases.Count} cases ({candidate.Cases.Count - suite.Cases.Count - refused} candidates outside the module domain rules, {refused} that the server's types leave out), {suite.RequiredTests.Count} required categories, {suite.NotApplicable.Count} round trip(s) not claimed");
             foreach (var entry in suite.NotApplicable)
             {
                 log.WriteLine($"  not applicable: {entry.CodecId} / {entry.EquivalenceId} ({entry.Reason})");

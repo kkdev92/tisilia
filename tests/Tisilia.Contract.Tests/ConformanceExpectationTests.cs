@@ -157,6 +157,47 @@ public sealed class ConformanceExpectationTests : IDisposable
         return app;
     }
 
+    /// <summary>
+    /// A term holds other terms until a constant, and the types written first go on: the values of a suite end at the type that does. The run ended in a stack
+    /// overflow before it asked anything.
+    /// </summary>
+    [Fact]
+    public async Task The_values_of_a_type_that_holds_itself_end()
+        => await PassesAsync(app => app.MapPost("/terms", (Term value) => TypedResults.Ok(value)).WithTisiliaOperation("terms"));
+
+    /// <summary>
+    /// The same for two types whose members hold each other and are never null: a request may leave such a member out, but the server has a null in its place then, which
+    /// the contract has no value for. The suite sends neither type, and says so.
+    /// </summary>
+    [Fact]
+    public async Task Two_types_that_hold_each_other_have_no_value_to_send()
+    {
+        await using var app = await StartAsync(app => app.MapPost("/orders", (Order value) => TypedResults.Ok(value)).WithTisiliaOperation("orders"));
+        var export = Export(app);
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        var suite = SuiteBuilder.Build(export.Index!, ContractClosure.Compute(export.Index!, ["orders"]), new SuiteOptions());
+        Assert.Equal(["Customer.request.codec: no-finite-value", "Order.request.codec: no-finite-value"], suite.NotApplicable.Select(n => $"{n.CodecId.Split('_')[^1]}: {n.Reason}"));
+        await SuiteRun.PassesAsync(_dir, export);
+    }
+
+    /// <summary>What holds such a type ends before it: an empty list or map, a null, and another case of a union.</summary>
+    [Fact]
+    public async Task A_value_ends_before_a_type_that_has_none()
+    {
+        await using var app = await StartAsync(app => app.MapPost("/shelves", (Shelf value) => TypedResults.Ok(value)).WithTisiliaOperation("shelves"), configure: o => o.Collections.RespectNullableAnnotations = true);
+        var export = Export(app);
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        await SuiteRun.PassesAsync(_dir, export);
+    }
+
+    private async Task PassesAsync(Action<WebApplication> map)
+    {
+        await using var app = await StartAsync(map);
+        var export = Export(app);
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        await SuiteRun.PassesAsync(_dir, export);
+    }
+
     private static ExportResult Export(WebApplication app) => app.Services.GetRequiredService<TisiliaContractExporter>().ExportFresh();
 
     public enum Level
@@ -216,4 +257,44 @@ public sealed class ConformanceExpectationTests : IDisposable
     public sealed record Circle(int Radius) : Figure;
 
     public sealed record Square(int Side) : Figure;
+
+    [JsonDerivedType(typeof(Sum), "sum")]
+    [JsonDerivedType(typeof(Negated), "negated")]
+    [JsonDerivedType(typeof(Constant), "constant")]
+    public abstract record Term;
+
+    public sealed record Sum(Term Left, Term Right) : Term;
+
+    public sealed record Negated(Term Of) : Term;
+
+    public sealed record Constant(int Value) : Term;
+
+    public sealed class Order
+    {
+        public int Id { get; set; }
+
+        public Customer Customer { get; set; } = null!;
+    }
+
+    public sealed class Customer
+    {
+        public string Name { get; set; } = "";
+
+        public Order LastOrder { get; set; } = null!;
+    }
+
+    public union OrderOrCount(Order, int);
+
+    public sealed class Shelf
+    {
+        public List<Order> Orders { get; set; } = [];
+
+        public List<Order?> Places { get; set; } = [];
+
+        public Dictionary<string, Order> ByName { get; set; } = [];
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public Order? Last { get; set; }
+
+        public OrderOrCount Either { get; set; } = new(0);
+    }
 }

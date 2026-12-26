@@ -180,6 +180,21 @@ public sealed class PresenceWrapperTests : IDisposable
         }
     }
 
+    /// <summary>Two types whose wrapped members hold each other have values: a wrapped member is left out where they would not end.</summary>
+    [Fact]
+    public async Task A_wrapped_member_ends_the_values_of_types_that_hold_each_other()
+    {
+        await using var app = await StartAsync(rooms: true);
+        var export = Export(app);
+        Assert.False(export.Diagnostics.HasErrors, string.Join("\n", export.Diagnostics.Items));
+        var suite = SuiteBuilder.Build(export.Index!, ContractClosure.Compute(export.Index!, ["rooms"]), new SuiteOptions());
+        Assert.Empty(suite.NotApplicable);
+        var rooms = suite.Cases.OfType<RequestRoundTripCase>().Select(c => c.Domain).OfType<JsonObjectValue>().Where(room => DomainAst.Entry(room, "id") is not null).ToList();
+        Assert.Contains(rooms, room => DomainAst.Entry(room, "door") is null);
+        Assert.Contains(rooms, room => DomainAst.Entry(room, "door") is JsonObjectValue door && DomainAst.Entry(door, "room") is not null);
+        await SuiteRun.PassesAsync(_dir, export, null, "rooms");
+    }
+
     [Fact]
     public async Task A_presence_wrapper_marks_member_scopes_only()
     {
@@ -237,7 +252,7 @@ public sealed class PresenceWrapperTests : IDisposable
         return document.RootElement.GetProperty("data").GetRawText();
     }
 
-    internal static async Task<WebApplication> StartAsync(bool declare = true, bool omitAbsent = true, bool defaulted = false, bool ignoreNulls = false, bool writeSince = false, bool elsewhere = false, bool removeSince = false)
+    internal static async Task<WebApplication> StartAsync(bool declare = true, bool omitAbsent = true, bool defaulted = false, bool ignoreNulls = false, bool writeSince = false, bool elsewhere = false, bool removeSince = false, bool rooms = false)
     {
         var builder = WebApplication.CreateBuilder(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Logging.ClearProviders();
         IJsonTypeInfoResolver? resolver = null;
@@ -282,6 +297,12 @@ public sealed class PresenceWrapperTests : IDisposable
             // a body, a list element and a dictionary value are not object members
             app.MapPost("/elsewhere", ([FromBody] Maybe<int> body) => TypedResults.Ok(new Dictionary<string, List<Maybe<long>>>())).WithTisiliaOperation("elsewhere");
         }
+
+        if (rooms)
+        {
+            app.MapPost("/rooms", (Room room) => TypedResults.Ok(room)).WithTisiliaOperation("rooms");
+        }
+
         await app.StartAsync();
         return app;
     }
@@ -412,5 +433,19 @@ public sealed class PresenceWrapperTests : IDisposable
     {
         public required int Id { get; init; }
         public Maybe<string?> Note { get; init; } = Maybe<string?>.Of("set by the server");
+    }
+
+    public sealed class Room
+    {
+        public int Id { get; init; }
+
+        public Maybe<Door> Door { get; init; }
+    }
+
+    public sealed class Door
+    {
+        public string Name { get; init; } = "";
+
+        public Maybe<Room> Room { get; init; }
     }
 }

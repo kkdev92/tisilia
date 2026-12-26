@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Tisilia.AspNetCore;
 using Tisilia.AspNetCore.Bindings;
+using Tisilia.AspNetCore.Codecs;
 using Tisilia.AspNetCore.Export;
 using Tisilia.Generator.Canonical;
 using Tisilia.Generator.Diagnostics;
@@ -125,6 +126,41 @@ public sealed class ContractDiffCompatibilityTests(ContractDiffCompatibilityTest
     public sealed class OnlyNames<T>() : JsonStringEnumConverter<T>(null, allowIntegerValues: false)
         where T : struct, Enum;
 
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    public union NumberOrText(int, string);
+
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    public union FlagTextOrNumber(bool, string, int);
+
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    public union NumberOrOptionalText(int, string?);
+
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    public union LongOrText(long, string);
+
+    /// <summary>Reads its number from a JSON string as well, as the web defaults do.</summary>
+    public union NumberOrFlag(int, bool);
+
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    public union StrictNumberOrFlag(int, bool);
+
+    public union NameOrFlag(Name, bool);
+
+    public union GivenOrFlag(Given, bool);
+
+    public union FullNameOrFlag(FullName, bool);
+
+    public sealed record Given(string First);
+
+    [JsonNumberHandling(JsonNumberHandling.Strict)]
+    public union NumberAlone(int);
+
+    public union NameAlone(Name);
+
+    public union FullNameAlone(FullName);
+
+    public union LinkOrFlag(Uri, bool);
+
     /// <summary>The contracts of one API and of the next version of it, in which one thing changed in each operation, and what the diff says of them.</summary>
     public sealed class Versions : IAsyncLifetime
     {
@@ -214,6 +250,33 @@ public sealed class ContractDiffCompatibilityTests(ContractDiffCompatibilityTest
             Value<Open, Closed>("additional-properties-refused");
             Value<Dense, Closed>("unknown-properties-refused");
             Value<One<Name>, One<Dense>>("another-type");
+
+            Value<One<NumberOrText>, One<FlagTextOrNumber>>("case-added");
+            Value<One<FlagTextOrNumber>, One<NumberOrText>>("case-removed");
+            Value<One<NumberOrText>, One<LongOrText>>("case-widened");
+            Value<One<NumberOrText>, One<NameOrFlag>>("cases-of-other-kinds");
+            Value<One<NumberOrFlag>, One<StrictNumberOrFlag>>("case-no-longer-from-text");
+            Value<One<NameOrFlag>, One<GivenOrFlag>>("case-renamed");
+            Value<One<NameOrFlag>, One<FullNameOrFlag>>("case-with-another-property");
+            Value<One<NumberOrText>, One<NumberOrOptionalText>>("case-now-null");
+            Value<One<NumberOrOptionalText>, One<NumberOrText>>("case-no-longer-null");
+            Value<One<NumberOrText?>, One<NumberOrOptionalText?>>("null-in-either");
+            Value<One<int>, One<NumberOrFlag>>("number-now-a-case");
+            Value<One<NumberOrFlag>, One<int>>("number-no-longer-a-case");
+            Operation("read.object-now-a-case", ReadName, ReadUnion);
+            Operation("written.object-now-a-case", WriteName, WriteUnion);
+            Operation("read.object-no-longer-a-case", ReadUnion, ReadName);
+            Operation("written.object-no-longer-a-case", WriteUnion, WriteName);
+            Value<One<Name?>, One<NameOrFlag?>>("object-or-null-now-a-case");
+            Value<One<Uri?>, One<LinkOrFlag?>>("link-or-null-now-a-case");
+            Value<One<LinkOrFlag?>, One<Uri?>>("link-or-null-no-longer-a-case");
+            Value<One<NumberAlone?>, One<NumberOrText?>>("case-added-beside-null");
+            Value<One<NameAlone>, One<FullNameAlone>>("only-case-with-another-property");
+
+            static IEndpointConventionBuilder ReadName(WebApplication app) => app.MapPost("/name", (Name name) => name.First);
+            static IEndpointConventionBuilder ReadUnion(WebApplication app) => app.MapPost("/name", (NameOrFlag name) => name is Name ? "name" : "flag");
+            static IEndpointConventionBuilder WriteName(WebApplication app) => app.MapGet("/name", () => new Name("Ada"));
+            static IEndpointConventionBuilder WriteUnion(WebApplication app) => app.MapGet("/name", () => new NameOrFlag(true));
         }
 
         private void Requests()
@@ -298,6 +361,7 @@ public sealed class ContractDiffCompatibilityTests(ContractDiffCompatibilityTest
             builder.Services.AddTisilia(o =>
             {
                 o.ApiId = "versions";
+                o.Codecs.AddAdditionalCodecs(folder);
                 // read and written by name alone, and held by name
                 Type[] names = [typeof(TwoOnlyNames), typeof(ThreeOnlyNames), typeof(LoudOnlyNames)];
                 Array.ForEach(names, type => o.Enums.Add(type, EnumDomain.Names));
@@ -386,6 +450,69 @@ public sealed class ContractDiffCompatibilityTests(ContractDiffCompatibilityTest
     [InlineData("unknown-properties-refused", Review, Compatible, "JSON form additional properties kind \"ignore\" → \"reject\"")]
     [InlineData("another-type", Review, Breaking, "property 'first' removed")]
     public void A_property_counts_by_what_its_reader_does_without_it_or_with_it(string change, string read, string written, string says) => Counts(change, read, written, says);
+
+    /// <summary>The JSON of a C# union names no case: a case is the one of its kind of JSON, whatever its type is named.</summary>
+    [Theory]
+    [InlineData("case-added", Compatible, Breaking, "variant 'System.Boolean' added, written as boolean")]
+    [InlineData("case-removed", Breaking, Compatible, "variant 'System.Boolean' removed, which was read as boolean")]
+    [InlineData("case-widened", Compatible, Breaking, "variant 'System.Int32': type changed (tisilia.int32@0.1 → tisilia.int64@0.1); the server reads every value of the old one")]
+    [InlineData("cases-of-other-kinds", Breaking, Breaking, "variant 'System.String' removed, which was read as string")]
+    [InlineData("case-no-longer-from-text", Review, Compatible, "no longer read as string, and a client generated from the old contract writes a number as a number")]
+    [InlineData("case-renamed", Compatible, Compatible, "Given, was ")]
+    [InlineData("case-with-another-property", Compatible, Compatible, "optional property 'last' added")]
+    [InlineData("case-now-null", Compatible, Breaking, "may now be null")]
+    [InlineData("case-no-longer-null", Breaking, Compatible, "may no longer be null")]
+    [InlineData("null-in-either", Compatible, Compatible, "the C# type is ")]
+    [InlineData("number-now-a-case", Compatible, Breaking, "variant 'System.Boolean' added, written as boolean")]
+    [InlineData("number-no-longer-a-case", Breaking, Compatible, "variant 'System.Boolean' removed, which was read as boolean")]
+    [InlineData("object-now-a-case", Compatible, Breaking, "variant 'System.Boolean' added, written as boolean")]
+    [InlineData("object-no-longer-a-case", Breaking, Compatible, "variant 'System.Boolean' removed, which was read as boolean")]
+    [InlineData("object-or-null-now-a-case", Compatible, Breaking, "variant 'System.Boolean' added, written as boolean")]
+    [InlineData("link-or-null-now-a-case", Compatible, Breaking, "variant 'System.Boolean' added, written as boolean")]
+    [InlineData("link-or-null-no-longer-a-case", Breaking, Compatible, "); compared case by case")]
+    public void A_case_of_a_union_counts_by_the_kind_of_its_JSON(string change, string read, string written, string says) => Counts(change, read, written, says);
+
+    /// <summary>The JSON of a union is that of its cases, and what one of them says of it is not said of the union again.</summary>
+    [Theory]
+    [InlineData("case-added", "boolean", 1)]
+    [InlineData("case-removed", "boolean", 1)]
+    [InlineData("only-case-with-another-property", "'last'", 1)]
+    [InlineData("case-added-beside-null", " null", 0)]
+    public void What_a_case_says_of_the_JSON_is_said_once(string change, string what, int times)
+        => Assert.All(new[] { "read.", "written." }, side => Assert.Equal(times, Of(side + change).Said.Count(message => message.Contains(what, StringComparison.Ordinal))));
+
+    /// <summary>The JSON of a union that a converter of the application writes need not be that of its cases: it is compared as the union has it.</summary>
+    [Theory]
+    [InlineData("wire", "read as a number (tisilia.grammar.int64@0.1), was a number (tisilia.grammar.int32@0.1); the server reads every value of the old one", "written as a number (tisilia.grammar.int64@0.1), was a number (tisilia.grammar.int32@0.1)")]
+    [InlineData("any", "read as any JSON value (tisilia.json-rfc8259@0.1), was ", "written as any JSON value (tisilia.json-rfc8259@0.1), was ")]
+    public async Task A_form_that_no_case_has_is_compared_as_the_union_has_it(string form, string read, string written)
+    {
+        static void Map(WebApplication app)
+        {
+            app.MapPost("/read", (NumberOrText value) => TypedResults.NoContent()).WithTisiliaOperation("read");
+            app.MapGet("/written", () => TypedResults.Ok(new NumberOrText(1))).WithTisiliaOperation("written");
+            // for the wires of a long and of any JSON value
+            app.MapPost("/others", (One<long> value) => TypedResults.Ok(value)).WithTisiliaOperation("others");
+        }
+
+        var result = await CompareAsync(Map, Map, (name, contract) =>
+        {
+            foreach (var wire in name == "after.json" ? contract["wires"]!.AsArray().Where(w => ((string)w!["id"]!).Contains("NumberOrText", StringComparison.Ordinal)) : [])
+            {
+                if (form == "any")
+                {
+                    wire!["shape"] = new JsonObject { ["kind"] = "lossless-json", ["grammarId"] = "tisilia.json-rfc8259@0.1" };
+                }
+                else
+                {
+                    var number = wire!["shape"]!["branches"]![0]!["wire"]!;
+                    number["wireId"] = ((string)number["wireId"]!).Replace("int32", "int64", StringComparison.Ordinal);
+                }
+            }
+        });
+        Assert.Contains(result.Compatible, e => e.Id == "read" && e.Message.Contains(read, StringComparison.Ordinal));
+        Assert.Contains(result.Breaking, e => e.Id == "written" && e.Message.Contains(written, StringComparison.Ordinal));
+    }
 
     private void Counts(string change, string read, string written, string says)
     {

@@ -54,25 +54,7 @@ internal sealed partial class ContractComparison
         // one of several forms by the first JSON token: a form on its own is the one for its token
         if ((a.Shape is TokenUnionWire || b.Shape is TokenUnionWire) && Branches(a) is { } before && Branches(b) is { } after)
         {
-            var gone = before.Where(o => after.All(n => n.Token != o.Token) && !(nullSaid && o.Token == JsonToken.Null)).ToList();
-            var came = after.Where(n => before.All(o => o.Token != n.Token) && !(nullSaid && n.Token == JsonToken.Null)).ToList();
-            // a request loses a form the server read; a response gains a form the server writes: either is unknown to the other side
-            Tokens(gone, "no longer", walk.Reads ? before : null);
-            Tokens(came, "now also", walk.Reads ? null : after);
-            foreach (var branch in before)
-            {
-                foreach (var match in after.Where(n => n.Token == branch.Token))
-                {
-                    var findings = walk.Findings.Count;
-                    Form(walk, branch.WireId, match.WireId, place, path, nullSaid: false, of);
-                    if (gone.Count + came.Count > 0 && branch.Token == JsonToken.Number && of is not null)
-                    {
-                        // that the forms of the enum changed is said: the integer is compared by the rules about the enum
-                        walk.Findings.RemoveRange(findings, walk.Findings.Count - findings);
-                    }
-                }
-            }
-
+            TokenForms(walk, before, after, place, path, at, nullSaid, of);
             if (a.Shape is TokenUnionWire && b.Shape is TokenUnionWire)
             {
                 Leftovers(walk, a.Id, b.Id, at);
@@ -131,22 +113,6 @@ internal sealed partial class ContractComparison
 
         Leftovers(walk, a.Id, b.Id, at);
 
-        void Tokens(List<(JsonToken Token, string WireId)> forms, string what, List<(JsonToken Token, string WireId)>? written)
-        {
-            var index = walk.Reads ? old.Index : @new.Index;
-            var seldom = written is null ? [] : forms.Select(f => (f.Token, Why: Seldom(index, written, f, walk.Reads, of is not null))).Where(f => f.Why is not null).ToList();
-            var others = forms.Where(f => !seldom.Any(s => s.Token == f.Token)).ToList();
-            if (others.Count > 0)
-            {
-                walk.Add(breaking: written is not null, At(at, $"{what} {walk.Verb} as {string.Join(", ", others.Select(f => Lower(f.Token)))}"));
-            }
-
-            foreach (var (token, why) in seldom)
-            {
-                walk.Review(At(at, $"{what} {walk.Verb} as {Lower(token)}, {why}"));
-            }
-        }
-
         void Grammars(string before, string after)
         {
             var (from, to) = walk.Reads ? (Name(before), Name(after)) : (Name(after), Name(before));
@@ -162,6 +128,45 @@ internal sealed partial class ContractComparison
         }
 
         static string? Integer(NumberWire wire, EnumShape shape) => Name(wire.GrammarId) is { } name && name != "enum-number" ? name : Name(shape.UnderlyingPrimitiveId);
+    }
+
+    /// <summary>The forms of one value by its first JSON token, each compared with the one for that token on the other side.</summary>
+    private void TokenForms(Walk walk, List<(JsonToken Token, string WireId)> before, List<(JsonToken Token, string WireId)> after, string place, string path, string at, bool nullSaid, (EnumShape Old, EnumShape New)? of)
+    {
+        var gone = before.Where(o => after.All(n => n.Token != o.Token) && !(nullSaid && o.Token == JsonToken.Null)).ToList();
+        var came = after.Where(n => before.All(o => o.Token != n.Token) && !(nullSaid && n.Token == JsonToken.Null)).ToList();
+        // a request loses a form the server read; a response gains a form the server writes: either is unknown to the other side
+        Tokens(gone, "no longer", walk.Reads ? before : null);
+        Tokens(came, "now also", walk.Reads ? null : after);
+        foreach (var branch in before)
+        {
+            foreach (var match in after.Where(n => n.Token == branch.Token))
+            {
+                var findings = walk.Findings.Count;
+                Form(walk, branch.WireId, match.WireId, place, path, nullSaid: false, of);
+                if (gone.Count + came.Count > 0 && branch.Token == JsonToken.Number && of is not null)
+                {
+                    // that the forms of the enum changed is said: the integer is compared by the rules about the enum
+                    walk.Findings.RemoveRange(findings, walk.Findings.Count - findings);
+                }
+            }
+        }
+
+        void Tokens(List<(JsonToken Token, string WireId)> forms, string what, List<(JsonToken Token, string WireId)>? written)
+        {
+            var index = walk.Reads ? old.Index : @new.Index;
+            var seldom = written is null ? [] : forms.Select(f => (f.Token, Why: Seldom(index, written, f, walk.Reads, of is not null))).Where(f => f.Why is not null).ToList();
+            var others = forms.Where(f => !seldom.Any(s => s.Token == f.Token)).ToList();
+            if (others.Count > 0)
+            {
+                walk.Add(breaking: written is not null, At(at, $"{what} {walk.Verb} as {string.Join(", ", others.Select(f => Lower(f.Token)))}"));
+            }
+
+            foreach (var (token, why) in seldom)
+            {
+                walk.Review(At(at, $"{what} {walk.Verb} as {Lower(token)}, {why}"));
+            }
+        }
     }
 
     private const string NumbersAreNumbers = "a client generated from the old contract writes a number as a number";

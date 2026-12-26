@@ -37,6 +37,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     /// <summary>Each paired registration this mapper bound a type with: what doctor checks for the delegates conformance runs need.</summary>
     internal List<(PairedCodecRegistration Registration, Type ClrType)> PairedBound { get; } = [];
     private readonly HashSet<(Type, string, WireDirection)> _inProgress = [];
+    private readonly HashSet<string> _recursive = new(StringComparer.Ordinal); // the models that hold a value of themselves
     private readonly HashSet<string> _pairedRegistered = new(StringComparer.Ordinal);
     private readonly HashSet<PairedCodecRegistration> _pairedRefused = [];
     private readonly HashSet<Type> _enumDomainWarned = [];
@@ -275,6 +276,8 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
             nullable = direction == WireDirection.ServerWrite ? member.IsGetNullable || !profile.Options.RespectNullableAnnotations : member.IsSetNullable;
         }
 
+        // a union with a case that may be null is read from null as that case, and written as null for it
+        nullable |= NamedConverter(member) is null && UnionInfo(type)?.UnionCases.Any(c => c.IsNullable) == true;
         var position = new Position(NumbersAt(type, member, owner, holder), member is null && holder is { } outer ? outer.DateTime : DateTimeScalar(member, owner));
         var use = MapCore(type, Annotations(type, annotated), direction, path, isRoot, member, position);
         if (use is null)
@@ -288,7 +291,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         }
 
         var nullableUse = builder.Nullable(use);
-        RecordAdapter(nullableUse, type.IsValueType ? typeof(Nullable<>).MakeGenericType(type) : type, position.Numbers, options.Codecs.Paired.FirstOrDefault(r => r.ModelId == use.TypeId), NamedConverter(member));
+        RecordAdapter(nullableUse, underlying is not null ? typeof(Nullable<>).MakeGenericType(type) : type, position.Numbers, options.Codecs.Paired.FirstOrDefault(r => r.ModelId == use.TypeId), NamedConverter(member));
         return nullableUse;
     }
 
@@ -425,7 +428,12 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     }
 
     /// <summary>The metadata of a type that System.Text.Json writes with its own collection or dictionary converters; null for any other type.</summary>
-    private JsonTypeInfo? CollectionInfo(Type type)
+    private JsonTypeInfo? CollectionInfo(Type type) => Metadata(type) is { Kind: JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary } info ? info : null;
+
+    /// <summary>The metadata of a C# union, which System.Text.Json writes as the case it holds; null for any other type, also for a union with a converter of its own.</summary>
+    private JsonTypeInfo? UnionInfo(Type type) => Metadata(type) is { Kind: JsonTypeInfoKind.Union } info ? info : null;
+
+    private JsonTypeInfo? Metadata(Type type)
     {
         if (type.IsEnum || type == typeof(DateTime) || ScalarNameOf(type) is not null)
         {
@@ -434,7 +442,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
         try
         {
-            return profile.Options.GetTypeInfo(type) is { Kind: JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary } info ? info : null;
+            return profile.Options.GetTypeInfo(type);
         }
         catch (Exception e) when (e is InvalidOperationException or NotSupportedException)
         {
@@ -443,12 +451,12 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     }
 
     /// <summary>
-    /// What a position adds to the id of a collection whose items it writes in another way than the type by itself has them; empty for any
-    /// other type. The same CLR type is a model of its own for each such way.
+    /// What a position adds to the id of a collection or a union whose items or cases it writes in another way than the type by itself has
+    /// them; empty for any other type. The same CLR type is a model of its own for each such way.
     /// </summary>
     private string ItemVariant(Type type, Position position)
     {
-        if (CollectionInfo(type) is null)
+        if (CollectionInfo(type) is null && UnionInfo(type) is null)
         {
             return "";
         }
@@ -457,10 +465,12 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         return numbers + (position.DateTime != DateTimeScalar(null) && HoldsDateTime(type, []) ? "." + position.DateTime : "");
     }
 
-    /// <summary>Whether a collection has DateTime items or keys, itself or in the collections it holds.</summary>
+    /// <summary>Whether a collection has DateTime items or keys, or a union a DateTime case, itself or in the collections and unions it holds.</summary>
     private bool HoldsDateTime(Type type, HashSet<Type> seen)
-        => seen.Add(type) && CollectionInfo(type) is { } info
-            && new[] { info.KeyType, info.ElementType }.OfType<Type>().Select(t => Nullable.GetUnderlyingType(t) ?? t).Any(t => t == typeof(DateTime) || HoldsDateTime(t, seen));
+    {
+        var held = !seen.Add(type) ? [] : UnionInfo(type) is { } union ? union.UnionCases.Select(c => c.CaseType) : CollectionInfo(type) is { } info ? new[] { info.KeyType, info.ElementType }.OfType<Type>() : [];
+        return held.Select(t => Nullable.GetUnderlyingType(t) ?? t).Any(t => t == typeof(DateTime) || HoldsDateTime(t, seen));
+    }
 
     /// <summary>The annotations to map a type with: none without the option, so that items stay what System.Text.Json allows; unknown ones where <paramref name="annotated"/> is another type.</summary>
     private AnnotatedType? Annotations(Type type, AnnotatedType? annotated)
@@ -565,6 +575,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         if (_inProgress.Contains(key))
         {
             var id = ModelId(type, annotated, direction, variant);
+            _recursive.Add(id);
             return new TypeUse { TypeId = id, CodecId = id + ".codec", SemanticNullable = false };
         }
 
@@ -668,6 +679,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 JsonTypeInfoKind.Enumerable => MapEnumerable(type, annotated, info, direction, path, position, variant),
                 JsonTypeInfoKind.Dictionary => MapDictionary(type, annotated, info, direction, path, position, variant),
                 JsonTypeInfoKind.Object => MapObject(type, annotated, info, direction, path),
+                JsonTypeInfoKind.Union => MapUnion(type, annotated, info, direction, path, position, variant),
                 _ when type.IsEnum => MapEnum(type),
                 _ => Unsupported(type, path, $"type '{type}' ({TisiliaContractExporter.FriendlyName(info.Converter.GetType())}) is not a standard Tisilia type",
                     type == typeof(Int128) || type == typeof(UInt128) || type == typeof(Half) || type == typeof(Uri) || type == typeof(Version)
@@ -697,16 +709,11 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
 
     /// <summary>
     /// What System.Text.Json writes for a type through a converter of its own, in a form that the metadata of the type does not show, and
-    /// what to use in its place: a C# union, and the unions and options of F# (FSharpCoreReflectionProxy.DetectFSharpKind, dotnet/runtime
-    /// v11.0.0), whose metadata has their .NET properties.
+    /// what to use in its place: the unions and options of F# (FSharpCoreReflectionProxy.DetectFSharpKind, dotnet/runtime v11.0.0), whose
+    /// metadata has their .NET properties.
     /// </summary>
     private static (string Form, string Fix)? UndescribedForm(Type type, JsonTypeInfo info)
     {
-        if (info.Kind == JsonTypeInfoKind.Union)
-        {
-            return ("a union, whose JSON is that of the case it holds", "make the cases derived types of one base, with [JsonDerivedType] and a discriminator for each, or answer them in operations of their own");
-        }
-
         if (type.IsGenericType && type.GetGenericTypeDefinition().FullName is "Microsoft.FSharp.Core.FSharpOption`1" or "Microsoft.FSharp.Core.FSharpValueOption`1")
         {
             return ("an F# option, whose JSON is its value or null", "use a type with null, whose JSON is the same: Nullable<T>, or a reference type");
@@ -1733,15 +1740,16 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
     }
 
     /// <summary>
-    /// The member's value in the object constructed from {} as JSON, or null when it is null or cannot be read. Where the constructor
-    /// takes no empty object (it refuses a null argument, say), the default of the parameter that the member is read into.
+    /// The member's value in the object constructed from {} as JSON, or null when it is null — as the default of a union is, whose JSON is
+    /// null — or cannot be read. Where the constructor takes no empty object (it refuses a null argument, say), the default of the
+    /// parameter that the member is read into.
     /// </summary>
     private string? ConstructedMemberValue(JsonPropertyInfo prop, object? constructed)
     {
         try
         {
             var held = constructed is not null ? prop.Get?.Invoke(constructed) : prop.AssociatedParameter is { HasDefaultValue: true } parameter ? parameter.DefaultValue : null;
-            return held is { } value ? Trimmed(JsonSerializer.Serialize(value, value.GetType(), profile.Options), 80) : null;
+            return held is { } value && JsonSerializer.Serialize(value, value.GetType(), profile.Options) is not "null" and var json ? Trimmed(json, 80) : null;
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -1846,6 +1854,13 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         var unionInfo = profile.Options.GetTypeInfo(type);
         var unionReferences = direction == WireDirection.ServerRead ? ReadsReferenceMetadata(type, unionInfo, direction, referenceOnly: true) : WritesReferenceMetadata(type, unionInfo.Converter, direction, path);
         builder.AddWire(new Wire { Id = wireId, Direction = direction, Shape = new TaggedUnionWire { Discriminator = discriminator, Variants = wireVariants, ReferenceMetadata = unionReferences ? true : null } });
+        return AddUnionCodec(type, annotated, id, new WireRef { WireId = wireId, Direction = direction }, deps);
+    }
+
+    /// <summary>The codec of a union in the direction of its wire, over the codecs of its cases.</summary>
+    private TypeUse AddUnionCodec(Type type, AnnotatedType? annotated, string id, WireRef wire, IEnumerable<string> cases)
+    {
+        var direction = wire.Direction;
         var eqId = id + "." + DirectionSuffix(direction);
         builder.AddEquivalence(new Equivalence
         {
@@ -1863,7 +1878,7 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
         });
         var valueCap = new ValueCapability
         {
-            Wire = new WireRef { WireId = wireId, Direction = direction },
+            Wire = wire,
             Implementation = new BuiltinImpl { Id = Builtins.CodecImpl("union", direction == WireDirection.ServerRead ? "encode" : "decode") },
             NullBehavior = NullBehavior.Reject,
             EquivalenceId = eqId,
@@ -1882,11 +1897,163 @@ public sealed class ClrTypeMapper(ContractBuilder builder, ProfileContext profil
                 Response = direction == WireDirection.ServerWrite ? valueCap : null,
                 RequestInput = new InputCapability { Implementation = new BuiltinImpl { Id = Builtins.CodecImpl("union", "parse-input") }, InputKind = InputKind.JsonValue, EditorId = Builtins.EditorJson },
             },
-            Dependencies = deps.Distinct(StringComparer.Ordinal).ToList(),
+            Dependencies = cases.Distinct(StringComparer.Ordinal).ToList(),
             ProfileIds = [],
         });
         RecordTypeScope(type, annotated);
         return new TypeUse { TypeId = id, CodecId = id + ".codec", SemanticNullable = false };
+    }
+
+    private const string OtherUnion = "make the cases derived types of one base, with [JsonDerivedType] and a discriminator for each, or give the union a converter of its own with a paired codec (TisiliaOptions.Codecs.AddPaired)";
+
+    /// <summary>A case of a union: <paramref name="Json"/> has a wire for each kind of JSON the case is, and <paramref name="Form"/> is what its value is in the client.</summary>
+    private sealed record UnionCase(Type Type, string Name, string Tag, TypeUse Use, IReadOnlyList<TokenBranch> Json, string Form);
+
+    /// <summary>
+    /// A C# union. Its JSON is that of the case it holds, and nothing in it names the case (JsonUnionConverter, dotnet/runtime v11.0.1), so the
+    /// contract describes the unions whose cases are JSON of different kinds: by the kind System.Text.Json finds the case to read
+    /// (JsonTypeInfo.BuildUnionValueTypeMap), and the client the case it is given. Of any other union it names the cases that are not told apart.
+    /// </summary>
+    private TypeUse? MapUnion(Type type, AnnotatedType? annotated, JsonTypeInfo info, WireDirection direction, string path, Position position, string variant)
+    {
+        var cases = new List<UnionCase>();
+        foreach (var given in info.UnionCases)
+        {
+            if (MapCase(type, annotated, info, given.CaseType, direction, path, position) is not { } mapped)
+            {
+                return null;
+            }
+
+            cases.Add(mapped);
+        }
+
+        if (cases.Count == 0)
+        {
+            return Unsupported(type, path, $"union '{type}' has no cases", "give it a public constructor for each case");
+        }
+
+        if (UnionProblem(info, cases, direction) is var (problem, fix))
+        {
+            return Unsupported(type, path, $"union '{type}' {problem}", fix);
+        }
+
+        // what tells the cases apart is gone where references are kept: a list is an object then, and a value written before is {"$ref"} whatever it was
+        if (cases.FirstOrDefault(c => profile.Options.GetTypeInfo(c.Type) is var held && (WritesReferenceMetadata(c.Type, held.Converter, direction, path) || ReadsReferenceMetadata(c.Type, held, direction))) is { } kept)
+        {
+            bag.Error(TisiliaCodes.ReferencePreserve, "SV20", path, $"union '{type}' has the case {kept.Name}, whose JSON has reference metadata under ReferenceHandler.Preserve, and its kind no longer tells the case", [NeutralModelId(type)],
+                "leave ReferenceHandler.Preserve out of the options this position uses, or " + OtherUnion);
+            return null;
+        }
+
+        var id = ModelId(type, annotated, direction, variant);
+        var branches = cases.SelectMany(c => c.Json).ToList();
+        var wire = new WireRef { WireId = id + (direction == WireDirection.ServerRead ? ".read" : ".write"), Direction = direction };
+        // one kind of JSON is no choice: such a union has the wire of its only case, which is there unless the case holds the union
+        var only = branches.Count == 1 && !_recursive.Contains(id) ? builder.GetWire(branches[0].Wire.WireId) : null;
+        if (branches.Count == 1 && only is null)
+        {
+            return Unsupported(type, path, $"union '{type}' has the case {cases[0].Name} alone, which holds the union itself", $"use {cases[0].Name} in place of the union");
+        }
+
+        builder.AddWire(only is not null ? only with { Id = wire.WireId } : new Wire { Id = wire.WireId, Direction = direction, Shape = new TokenUnionWire { Branches = branches } });
+        builder.AddType(new Model { Id = id, TsName = Names.Object(id, type, annotated, direction), ClrIdentity = CleanName(type, annotated), Shape = new UnionShape { Variants = [.. cases.Select(c => new UnionVariant { Tag = c.Tag, Use = c.Use })] } });
+        Documented.Add(new DocumentedType(id, type, []));
+        return AddUnionCodec(type, annotated, id, wire, cases.Select(c => c.Use.CodecId));
+    }
+
+    private UnionCase? MapCase(Type type, AnnotatedType? annotated, JsonTypeInfo info, Type given, WireDirection direction, string path, Position position)
+    {
+        var caseType = Nullable.GetUnderlyingType(given) ?? given;
+        var name = TisiliaContractExporter.FriendlyName(caseType);
+        path += "/" + name;
+        if (UnionInfo(caseType) is not null)
+        {
+            // System.Text.Json reads no case that is a union either
+            Unsupported(type, path, $"union '{type}' has the case {name}, which is a union itself: the JSON names neither its case nor that of the other", OtherUnion);
+            return null;
+        }
+
+        var parameter = type.GetConstructors().Select(c => c.GetParameters()).FirstOrDefault(p => p.Length == 1 && p[0].ParameterType == given)?[0];
+        var named = parameter is null ? null : annotated?.Member(parameter.Member, parameter);
+        // the number handling of a union is its own, or that of the options: the one of a collection around it does not reach its cases
+        // (JsonUnionConverter.OnTryRead). A number case is not asked for the "NaN" of a JSON string unless it reads numbers from strings
+        // (GetSupportedJsonValueTypes of the number converters)
+        var numbers = NumbersAt(caseType, owner: info);
+        var asked = direction == WireDirection.ServerRead && NumberTypes.Contains(caseType) && !numbers.ReadFromString ? numbers with { NamedLiterals = false } : numbers;
+        var use = Map(caseType, named, direction, path, isRoot: false, owner: asked == numbers ? info : null, holder: new Position(NumberTypes.Contains(caseType) ? asked : profile.Numbers, position.DateTime));
+        if (use is null)
+        {
+            return null;
+        }
+
+        if (builder.WireOf(use, direction) is not { } wire)
+        {
+            Unsupported(type, path, $"the case {name} of union '{type}' has no {DirectionSuffix(direction)} wire", OtherUnion);
+            return null;
+        }
+
+        // a type under construction, which has this union as a member, is known by its metadata alone
+        var kind = builder.GetWire(wire.WireId) is null ? profile.Options.GetTypeInfo(caseType).Kind : JsonTypeInfoKind.None;
+        var form = kind switch
+        {
+            JsonTypeInfoKind.None => UnionCases.ClientForm(use.TypeId, builder.GetType),
+            JsonTypeInfoKind.Enumerable => "array",
+            JsonTypeInfoKind.Dictionary => "map",
+            _ => "object",
+        };
+        IReadOnlyList<TokenBranch>? json = kind != JsonTypeInfoKind.None ? [new TokenBranch { Token = kind == JsonTypeInfoKind.Enumerable ? JsonToken.Array : JsonToken.Object, Wire = wire }]
+            : builder.GetWire(wire.WireId)!.Shape is TokenUnionWire several ? several.Branches
+            : UnionCases.Tokens(builder.GetWire(wire.WireId)!.Shape) is [var token] ? [new TokenBranch { Token = token, Wire = wire }]
+            : null;
+        if (json is null || form is null)
+        {
+            Unsupported(type, path, $"union '{type}' has the case {name}, {(json is null ? "which is any JSON value" : "whose values are of more than one kind")}: nothing tells it from the other cases", OtherUnion);
+            return null;
+        }
+
+        return new UnionCase(caseType, name, CleanName(caseType, named?.WithoutNullable()), use, json, form);
+    }
+
+    /// <summary>Why the cases of a union are not told apart, and what to do about it; null where they are.</summary>
+    private (string Problem, string Fix)? UnionProblem(JsonTypeInfo info, IReadOnlyList<UnionCase> cases, WireDirection direction)
+    {
+        static string Listed(IReadOnlyList<UnionCase> some) => string.Join(", ", some.SkipLast(1).Select(c => c.Name)) + " and " + some[^1].Name;
+        var reading = direction == WireDirection.ServerRead;
+        foreach (var token in new[] { JsonToken.Number, JsonToken.String, JsonToken.Boolean, JsonToken.Array, JsonToken.Object })
+        {
+            var same = cases.Where(c => c.Json.Any(j => j.Token == token)).ToList();
+            if (same.Count > 1)
+            {
+                var strict = token == JsonToken.String && same.Count(c => !NumberTypes.Contains(c.Type)) == 1;
+                return ($"does not tell its cases {Listed(same)} apart: each is {(reading ? "read from" : "written as")} a JSON {token.ToString().ToLowerInvariant()}, and nothing in the JSON names the case",
+                    strict ? "put [JsonNumberHandling(JsonNumberHandling.Strict)] on the union, so that its numbers are JSON numbers alone (the web defaults of ASP.NET Core read a number from a JSON string as well)" : OtherUnion);
+            }
+        }
+
+        // a converter that is not System.Text.Json's own is asked for JSON of any kind (JsonConverter.GetSupportedJsonValueTypes)
+        if (reading && cases.Count > 1 && cases.FirstOrDefault(c => !IsBuiltinConverter(profile.Options.GetTypeInfo(c.Type).Converter)) is { } own)
+        {
+            return ($"is not read by the kind of its JSON: its case {own.Name} has a converter of its own, which System.Text.Json takes to read JSON of any kind", OtherUnion);
+        }
+
+        if (reading && info.TypeClassifier is not null)
+        {
+            return ("is read through a type classifier: the case the server reads is decided by the application's code, which the contract cannot describe",
+                "remove the type classifier, which cases of different JSON kinds do not need, or receive the request as a type without one");
+        }
+
+        if (cases.GroupBy(c => c.Form, StringComparer.Ordinal).FirstOrDefault(f => f.Count() > 1) is { } form)
+        {
+            return ($"does not tell its cases {Listed([.. form])} apart in the client: each is a {form.Key} in the client", OtherUnion);
+        }
+
+        // the client's own values are objects with a kind; the number, the string and the others need none
+        return cases.FirstOrDefault(c => c.Form is not ("number" or "string" or "boolean" or "array" or "bytes" or "map" or "object")) is { } value && cases.FirstOrDefault(c => c.Form == "object" && HasKind(c.Type)) is { } kinded
+            ? ($"does not tell its cases {Listed([value, kinded])} apart in the client, which knows a {value.Name} by its member 'kind': {kinded.Name} has one too", OtherUnion)
+            : null;
+
+        bool HasKind(Type type) => profile.Options.GetTypeInfo(type) is var held && (held.Properties.Any(p => p.Name == "kind") || held.PolymorphismOptions is { } derived
+            && (derived.TypeDiscriminatorPropertyName == "kind" || derived.DerivedTypes.Any(d => d.DerivedType != type && HasKind(d.DerivedType))));
     }
 
     /// <summary>A derived type as an object model whose wire carries the discriminator as a required literal property (SV13/SV50).</summary>

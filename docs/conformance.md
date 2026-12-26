@@ -60,9 +60,10 @@ dates/times/durations the System.Text.Json writer text, enums their integer valu
 writes for it), objects carry members in model
 order (absent members omitted, captured extension data under `extensions`, or `extensions2` where a member has that name),
 maps use the key codec's canonical text,
-unions carry the discriminator first. Values are rebuilt from the AST by trusted factories — the registration's
-`Construct` for paired types, and for everything else a copy of the profile options that reads canonical number/named
-float forms and swaps paired converters for the domain factory. That factory is not the HTTP body reader.
+unions carry the discriminator first, and a C# union, whose JSON has none, is the value of its case. Values are rebuilt from
+the AST by trusted factories — the registration's `Construct` for paired types, and for everything else a copy of the profile
+options that reads canonical number/named float forms and swaps paired converters for the domain factory. That factory is not
+the HTTP body reader.
 
 ## Standard suite
 
@@ -124,6 +125,9 @@ The suite also derives these from the contract rather than from the code:
   direction: a G1 dependency — a set or stack (the server's read drops duplicates or reorders), keys renamed by
   `DictionaryKeyPolicy` on write, an opaque behavior — makes every equivalence containing it G1, with the dependency's
   `notPreserved` aspects. The suite reads the grade, so a value containing a set has no request round-trip claim.
+- **Types without an end**. When each value of a type holds another one, such as two types that are members of each other and are
+  never null, there is no value to send or to answer with. The suite lists the round trips of such a type under `notApplicable`
+  as `no-finite-value`.
 - **Members the server writes but never reads**. A get-only member (an initializer such as
   ASP.NET Core's `AccessTokenResponse.TokenType { get; } = "Bearer"`, or a computed getter) or one with
   `[JsonIgnore(Condition = WhenReading)]` has no setter, init accessor or constructor parameter that System.Text.Json

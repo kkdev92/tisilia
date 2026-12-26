@@ -3,7 +3,7 @@
 // emitted upwards, and the codecs' errors come back by JSON pointer (`errors`) to show next to the field they name.
 import { computed, ref, useId, watch } from "vue";
 import { writeJson } from "@kkdev92/tisilia-runtime";
-import { exampleOf, findEntry, parseFormJson, prettyJson, sanitize, scalarText, scalarValue, toFormJson, variantIndex, type FormJson, type InputNode, type ObjectNode, type ScalarNode } from "../forms.js";
+import { branchIndex, branchValue, exampleOf, findEntry, parseFormJson, prettyJson, sanitize, scalarText, scalarValue, toFormJson, variantIndex, type ChoiceNode, type FormJson, type InputNode, type ObjectNode, type ScalarNode } from "../forms.js";
 import { t } from "../i18n.js";
 import Icon from "./Icon.vue";
 import ScalarInput from "./ScalarInput.vue";
@@ -36,7 +36,7 @@ function typeOf(node: InputNode): string {
     case "literal":
       return t().constant;
     case "choice":
-      return node.branches.map((b) => b.token).join(" | ");
+      return node.branches.map((b) => b.label).join(" | ");
     default:
       return node.kind;
   }
@@ -121,14 +121,7 @@ function setNull(on: boolean): void {
   }
 }
 
-const branch = computed(() => {
-  if (props.node.kind !== "choice") {
-    return 0;
-  }
-  const kind = props.value?.kind;
-  const index = props.node.branches.findIndex((b) => b.token === kind);
-  return index < 0 ? 0 : index;
-});
+const branch = computed(() => (props.node.kind === "choice" ? branchIndex(props.node, props.value) : 0));
 
 function chooseBranch(index: number): void {
   if (props.node.kind === "choice") {
@@ -287,10 +280,10 @@ watch(
     <ValueEditor v-if="node.variants[variant]" :node="node.variants[variant]!.node" :value="value" :path="path" :errors="new Map([...errors].filter(([k]) => k !== path))" :label="label" :depth="depth" @update="(v) => emit('update', v)" />
   </div>
 
-  <!-- token choice -->
+  <!-- cases by the kind of the JSON -->
   <div v-else-if="node.kind === 'choice'" class="field-control">
-    <Tabs :tabs="node.branches.map((b, i) => ({ id: i, label: b.token }))" :selected="branch" :label="label" @select="chooseBranch" />
-    <ValueEditor v-if="node.branches[branch]" :node="node.branches[branch]!.node" :value="value" :path="path" :errors="errors" :label="label" :depth="depth" @update="(v) => emit('update', v)" />
+    <Tabs :tabs="node.branches.map((b, i) => ({ id: i, label: b.label }))" :selected="branch" :label="label" @select="chooseBranch" />
+    <ValueEditor v-if="node.branches[branch]" :node="node.branches[branch]!.node" :value="value" :path="path" :errors="errors" :label="label" :depth="depth" @update="(v) => emit('update', v && branchValue(node as ChoiceNode, branch, v))" />
   </div>
 
   <!-- free JSON -->

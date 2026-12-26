@@ -3,7 +3,7 @@ import { createCodecContext, type Codec } from "../src/codec/abi.js";
 import { CodecError } from "../src/codec/errors.js";
 import { TisiliaMap } from "../src/codec/map.js";
 import { scalarCodec, webNumbers } from "../src/codec/scalars.js";
-import { arrayCodec, brandCodec, enumCodec, enumNameCodec, extensionPropertyOf, mapCodec, nullableCodec, objectCodec, taggedUnionCodec } from "../src/codec/structural.js";
+import { arrayCodec, brandCodec, enumCodec, enumNameCodec, extensionPropertyOf, mapCodec, nullableCodec, objectCodec, taggedUnionCodec, untaggedUnionCodec } from "../src/codec/structural.js";
 import { parseJson } from "../src/json/parser.js";
 import { writeJson } from "../src/json/writer.js";
 import { decimalFromString } from "../src/primitives/decimal.js";
@@ -505,6 +505,93 @@ describe("tagged union", () => {
     expect(() => shape.parseRequestInput!(parseJson('{"$type":"nope","r":1}'), ctx)).toThrow(/discriminator/);
     expect(() => shape.parseRequestInput!(parseJson('{"r":1}'), ctx)).toThrow(/discriminator/);
     expect(() => shape.parseRequestInput!(parseJson('"circle"'), ctx)).toThrow(/object required/);
+  });
+});
+
+describe("union without a discriminator", () => {
+  const point = (directions: { readonly request: boolean; readonly response: boolean }) => objectCodec<{ x: number }>({
+    id: "point", typeId: "point", properties: [{ name: "x", codec: scalarCodec("int32"), presence: "required", nullable: false }],
+    nameMatching: "ordinal", duplicates: "reject", readAdditional: "ignore", writeAdditional: "ignore", ...directions,
+  });
+  const both = point({ request: true, response: true });
+  const any = untaggedUnionCodec<unknown>({
+    id: "any", typeId: "any", cases: [
+      { value: "number", tokens: ["number"], codec: scalarCodec("int64") },
+      { value: "boolean", tokens: ["boolean"], codec: scalarCodec("boolean") },
+      { value: "bytes", tokens: ["string"], codec: scalarCodec("bytes") },
+      { value: "array", tokens: ["array"], codec: arrayCodec<number>({ id: "list", typeId: "list", element: scalarCodec("int32"), elementNullable: false }) },
+      { value: "object", tokens: ["object"], codec: () => both },
+    ],
+  });
+  const own = untaggedUnionCodec<unknown>({
+    id: "own", typeId: "own", cases: [
+      // a decimal that the server reads from a string as well
+      { value: "decimal", tokens: ["number", "string"], codec: scalarCodec("decimal", { numbers: webNumbers }) },
+      { value: "map", tokens: ["object"], codec: mapCodec<string, number>({ id: "map", typeId: "map", key: scalarCodec("string"), value: scalarCodec("int32"), valueNullable: false, comparer: "ordinal" }) },
+    ],
+  });
+  const zoned = untaggedUnionCodec<unknown>({
+    id: "zoned", typeId: "zoned", cases: [
+      { value: "datetime", tokens: ["string"], codec: scalarCodec("datetime") },
+      { value: "object", tokens: ["object"], codec: both },
+    ],
+  });
+
+  it.each([
+    ["any", "5", 5n], ["any", "true", true], ["any", '"AAE="', new Uint8Array([0, 1])], ["any", "[1,2]", [1, 2]], ["any", '{"x":1}', { x: 1 }],
+    ["own", "1.50", decimalFromString("1.50")], ["zoned", '{"x":2}', { x: 2 }],
+  ] as const)("reads and writes the case of %s that is %s", (name, json, value) => {
+    const union = { any, own, zoned }[name];
+    expect(union.decodeResponse!(parseJson(json), ctx)).toEqual(value);
+    expect(union.parseRequestInput!(parseJson(json), ctx)).toEqual(value);
+    expect(union.validateDomain(value, ctx)).toEqual(value);
+    expect(writeJson(union.encodeRequest!(value, ctx))).toBe(json);
+  });
+
+  it("takes a case that is of two kinds of JSON from both", () => {
+    expect([own.parseRequestInput!(parseJson('"1.50"'), ctx), own.parseRequestInput!(parseJson("1.50"), ctx)]).toEqual([decimalFromString("1.50"), decimalFromString("1.50")]);
+  });
+
+  it("knows every kind of a DateTime as the one case", () => {
+    for (const [json, kind] of [["2026-12-26T09:00:00Z", "datetime-utc"], ["2026-12-26T09:00:00", "datetime-unspecified"]]) {
+      const value = zoned.decodeResponse!(parseJson(JSON.stringify(json)), ctx);
+      expect(value).toMatchObject({ kind });
+      expect(writeJson(zoned.encodeRequest!(value, ctx))).toBe(JSON.stringify(json));
+    }
+  });
+
+  it("takes a map, and an object that has a kind of its own, for what they are", () => {
+    const map = own.decodeResponse!(parseJson('{"a":1}'), ctx);
+    expect(map).toBeInstanceOf(TisiliaMap);
+    for (const value of [map, new Map([["a", 1]])]) {
+      expect(writeJson(own.encodeRequest!(value, ctx))).toBe('{"a":1}');
+    }
+    // an object of the application with a member called kind is an object, unless a case is the runtime's value of that kind
+    expect(any.validateDomain({ x: 1, kind: "decimal" }, ctx)).toEqual({ x: 1 });
+    expect(() => own.validateDomain({ x: 1, kind: "other" }, ctx)).toThrow("the value is none of the union's cases (decimal, map)");
+  });
+
+  it("names a value and a JSON kind that no case has, and tries no case in order", () => {
+    for (const value of [null, undefined, "text", Symbol("a"), () => 1]) {
+      expect(() => any.encodeRequest!(value, ctx)).toThrow(expect.objectContaining({ code: "type-mismatch" }));
+      expect(() => any.validateDomain(value, ctx)).toThrow("the value is none of the union's cases (number, boolean, bytes, array, object)");
+    }
+    for (const read of [any.decodeResponse!, any.parseRequestInput!]) {
+      expect(() => read(parseJson("null"), ctx)).toThrow("no case of the union is a JSON null");
+    }
+    // the case of the kind says what is wrong with the value, and where
+    expect(() => any.decodeResponse!(parseJson('{"x":"1"}'), ctx)).toThrow(expect.objectContaining({ path: "/x" }));
+    expect(() => any.encodeRequest!(1.5, ctx)).toThrow(CodecError);
+    // text alone does not say whether 42 is a number or a string
+    expect(() => any.parseRequestInput!("42", ctx)).toThrow("union input requires a JSON value editor");
+  });
+
+  it("names a case whose codec does not go the way that is asked", () => {
+    const oneWay = (directions: { readonly request: boolean; readonly response: boolean }) => untaggedUnionCodec<unknown>({ id: "u", typeId: "u", cases: [{ value: "object", tokens: ["object"], codec: point(directions) }] });
+    expect(() => oneWay({ request: false, response: true }).encodeRequest!({ x: 1 }, ctx)).toThrow("codec 'point' has no request capability");
+    expect(() => oneWay({ request: true, response: false }).decodeResponse!(parseJson('{"x":1}'), ctx)).toThrow("codec 'point' has no response capability");
+    const { parseRequestInput: _, ...noInput } = both;
+    expect(() => untaggedUnionCodec<unknown>({ id: "u", typeId: "u", cases: [{ value: "object", tokens: ["object"], codec: noInput }] }).parseRequestInput!(parseJson('{"x":1}'), ctx)).toThrow("codec 'point' has no request input capability");
   });
 });
 

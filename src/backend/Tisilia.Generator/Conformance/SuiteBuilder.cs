@@ -194,9 +194,18 @@ public sealed class SuiteBuilder
     private readonly HashSet<string> _ids = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ILookup<(ScopeKind Kind, string ClrPath), Scope>> _scopes = new(StringComparer.Ordinal);
 
-    /// <summary>A G1 equivalence makes no round-trip claim (an opaque behavior on the path, SV19): no round-trip or discrimination cases, recorded as not applicable.</summary>
+    /// <summary>
+    /// A G1 equivalence makes no round-trip claim (an opaque behavior on the path, SV19), and neither does the one of a type without a value to send: no round-trip or
+    /// discrimination cases, recorded as not applicable.
+    /// </summary>
     private bool ClaimsRoundTrip(string codecId, string equivalenceId)
     {
+        if (Endless(_index.Codecs[codecId].TypeId))
+        {
+            _notApplicable.Add(new NotApplicableEntry(codecId, equivalenceId, "no-finite-value"));
+            return false;
+        }
+
         if (_index.Equivalences.TryGetValue(equivalenceId, out var eq) && eq.Grade == Grade.G1)
         {
             _notApplicable.Add(new NotApplicableEntry(codecId, equivalenceId, "grade-g1-no-round-trip-claim"));
@@ -475,8 +484,12 @@ public sealed class SuiteBuilder
             }
 
             // validate-domain: one valid value, invalid values of every other AST kind
-            var valid = Generate(use with { SemanticNullable = false }, GenMode.Response, 0, 0, profileId);
-            Add(new DomainValidationCase { Id = $"validate.{codecId}.valid", Category = "domain-validation:" + tag, ProfileId = profileId, CodecId = codecId, Domain = valid, ExpectValid = true });
+            if (!Endless(model.Id))
+            {
+                var valid = Generate(use with { SemanticNullable = false }, GenMode.Response, 0, 0, profileId);
+                Add(new DomainValidationCase { Id = $"validate.{codecId}.valid", Category = "domain-validation:" + tag, ProfileId = profileId, CodecId = codecId, Domain = valid, ExpectValid = true });
+            }
+
             foreach (var (invalid, reason) in InvalidDomains(model, use))
             {
                 Add(new DomainValidationCase { Id = $"validate.{codecId}.{reason}", Category = "domain-validation:" + tag, ProfileId = profileId, CodecId = codecId, Domain = invalid, ExpectValid = false });
@@ -533,7 +546,7 @@ public sealed class SuiteBuilder
         {
             if (depth > 8 || !visiting.Add(m.Id))
             {
-                return true; // recursion is fine: generation terminates through optional/null/empty branches
+                return true; // recursion is fine: generation ends through null, empty and absent values and the cases of a union (Levels)
             }
 
             switch (m.Shape)
@@ -615,9 +628,52 @@ public sealed class SuiteBuilder
         }
     }
 
+    private Dictionary<string, int>? _levels;
+
+    /// <summary>
+    /// How many levels a value of a type has at least. A member that is never null has to be there, with those of its own type; a union has the ones of its shortest case,
+    /// and a collection ends where it is empty. <see cref="int.MaxValue"/> where every value holds another one of the type, such as two types that are members of each other.
+    /// </summary>
+    private int Levels(string typeId)
+    {
+        if (_levels is null)
+        {
+            _levels = _index.Types.Keys.ToDictionary(id => id, _ => int.MaxValue, StringComparer.Ordinal);
+            int Of(TypeUse use) => use.SemanticNullable ? 0 : _levels.GetValueOrDefault(use.TypeId);
+            static int Above(int levels) => levels == int.MaxValue ? levels : levels + 1;
+            // a member that a presence wrapper holds may be left out
+            int Member(Model model, DomainProperty member)
+            {
+                var levels = Of(member.Use);
+                return levels > 0 && _index.Profiles.Keys.Any(profile => KeepsAbsence(model, member.Name, profile)) ? 0 : levels;
+            }
+
+            for (var changed = true; changed;)
+            {
+                changed = false;
+                foreach (var model in _index.Types.Values)
+                {
+                    var levels = model.Shape switch
+                    {
+                        ObjectShape o => Above(o.Properties.Select(p => Member(model, p)).DefaultIfEmpty().Max()),
+                        UnionShape u => Above(u.Variants.Select(v => Of(v.Use)).DefaultIfEmpty().Min()),
+                        BrandShape b => Of(b.Base),
+                        _ => 0,
+                    };
+                    changed |= levels < _levels[model.Id];
+                    _levels[model.Id] = levels;
+                }
+            }
+        }
+
+        return _levels.GetValueOrDefault(typeId);
+    }
+
+    private bool Endless(string typeId) => Levels(typeId) == int.MaxValue;
+
     private JsonValue Generate(TypeUse use, GenMode mode, int index, int depth, string profileId)
     {
-        if (use.SemanticNullable && mode != GenMode.Key && !_plain && (index == 1 || (index > 1 && _rng.Chance(20))))
+        if (use.SemanticNullable && mode != GenMode.Key && (Endless(use.TypeId) || (!_plain && (index == 1 || (index > 1 && _rng.Chance(20))))))
         {
             return DomainAst.Null;
         }
@@ -633,7 +689,7 @@ public sealed class SuiteBuilder
                 return ObjectValue(model, o, use.CodecId, mode, index, depth, profileId);
             case ArrayShape a:
             {
-                var count = depth > 3 ? 0 : index == 0 || _plain ? 2 : index == 1 ? 0 : _rng.Next(5);
+                var count = depth > 3 || (Endless(a.Element.TypeId) && !a.Element.SemanticNullable) ? 0 : index == 0 || _plain ? 2 : index == 1 ? 0 : _rng.Next(5);
                 if (ReadNormalizesItems(use.TypeId))
                 {
                     count = Math.Min(count, 1);
@@ -649,9 +705,12 @@ public sealed class SuiteBuilder
                 return AdditionalModule.Sample(b.BrandId, index, _rng.Next, FixedStrings(use.CodecId)) ?? Generate(b.Base with { SemanticNullable = false }, mode, index, depth, profileId);
             case UnionShape u:
             {
-                var variant = u.Variants[index % u.Variants.Count];
+                var cases = u.Variants.Where(v => !Endless(v.Use.TypeId)).ToList();
+                // a case may hold the union again: deep down the shortest one ends the value
+                var variant = depth > 4 ? cases.MinBy(v => Levels(v.Use.TypeId))! : cases[index % cases.Count];
                 var value = Generate(variant.Use with { SemanticNullable = false }, mode, index, depth + 1, profileId);
-                return WithDiscriminator(value, model, variant);
+                // nothing in the JSON names the case of a C# union
+                return CodecOfValue(use.CodecId)?.Origin == CodecOrigin.Builtin && !UnionCases.Named(_index, model.Id) ? value : WithDiscriminator(value, variant);
             }
 
             default:
@@ -659,7 +718,7 @@ public sealed class SuiteBuilder
         }
     }
 
-    private JsonValue WithDiscriminator(JsonValue value, Model unionModel, UnionVariant variant)
+    private JsonValue WithDiscriminator(JsonValue value, UnionVariant variant)
     {
         if (value is not JsonObjectValue obj)
         {
@@ -678,7 +737,6 @@ public sealed class SuiteBuilder
         JsonValue tag = isNumber ? DomainAst.Number(variant.Tag) : DomainAst.String(variant.Tag);
         var entries = obj.Entries.Where(e => e.Name != discriminator.Name).Select(e => (e.Name, e.Value)).ToList();
         entries.Insert(0, (discriminator.Name, tag));
-        _ = unionModel;
         return DomainAst.Object(entries);
     }
 
@@ -776,11 +834,16 @@ public sealed class SuiteBuilder
                 // request: the server reads a missing optional member as its CLR default; only nullable members have a
                 // representable expectation (null), so only those are omitted — and, in both directions, members a presence wrapper
                 // holds, whose absent state the server keeps and leaves out
-                omit = (KeepsAbsence(model, prop.Name, profileId) || (mode == GenMode.Request && prop.Use.SemanticNullable)) && !_plain && (index == 1 || (index > 1 && _rng.Chance(30)));
+                var absent = KeepsAbsence(model, prop.Name, profileId);
+                omit = (absent || (mode == GenMode.Request && prop.Use.SemanticNullable)) && !_plain && (index == 1 || (index > 1 && _rng.Chance(30)));
                 // recursion terminates through optional members
                 if (depth > 4 && prop.Use.SemanticNullable)
                 {
                     omit = mode == GenMode.Request;
+                }
+                else if (absent && (depth > 4 ? Levels(prop.Use.TypeId) > 0 : Endless(prop.Use.TypeId)))
+                {
+                    omit = true;
                 }
             }
 
@@ -791,7 +854,7 @@ public sealed class SuiteBuilder
 
             var childIndex = index == 0 ? 0 : index + i + 1;
             JsonValue value;
-            if (depth > 4 && prop.Use.SemanticNullable)
+            if (prop.Use.SemanticNullable && (depth > 4 || Endless(prop.Use.TypeId)))
             {
                 value = DomainAst.Null;
             }
@@ -863,7 +926,7 @@ public sealed class SuiteBuilder
         var keyPolicy = keyModel.Shape is not EnumShape && _index.Profiles.TryGetValue(profileId, out var prof) && prof.Options.DictionaryKeyPolicyId != Builtins.NamingNone;
         var mixedDateTimeKeys = keyModel.Shape is PrimitiveShape primitive && ScalarName(primitive) == "datetime";
         var localWireKeys = keyModel.Shape is PrimitiveShape localPrimitive && ScalarName(localPrimitive) == "datetime-local-wire";
-        var count = depth > 3 || keyPolicy ? 0 : _plain ? 1 : index == 0 ? 2 : index == 1 ? 0 : index == 2 && mixedDateTimeKeys ? 1 : _rng.Next(4);
+        var count = depth > 3 || keyPolicy || (Endless(m.Value.TypeId) && !m.Value.SemanticNullable) ? 0 : _plain ? 1 : index == 0 ? 2 : index == 1 ? 0 : index == 2 && mixedDateTimeKeys ? 1 : _rng.Next(4);
         var entries = new List<(string, JsonValue)>();
         var seen = new HashSet<string>(ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var instants = new List<long>();
@@ -1436,31 +1499,13 @@ public sealed class SuiteBuilder
                 return DomainAst.Object(mobj.Entries.Select(e => (ExpectedMapKey(e.Name, m.Key), ExpectedAfterWrite(e.Value, m.Value, profileId))));
             case BrandShape b:
                 return ExpectedAfterWrite(domain, b.Base, profileId);
-            case UnionShape u when domain is JsonObjectValue uo:
-            {
-                foreach (var variant in u.Variants)
-                {
-                    var vm = _index.Types[variant.Use.TypeId];
-                    if (vm.Shape is ObjectShape vs && vs.Properties.Count > 0 && DomainAst.Entry(uo, vs.Properties[0].Name) is { } tagValue && TagMatches(tagValue, variant.Tag))
-                    {
-                        return ExpectedAfterWrite(domain, variant.Use, profileId);
-                    }
-                }
-
-                return domain;
-            }
+            case UnionShape u:
+                return UnionCases.Of(u, domain, _index.Types.GetValueOrDefault) is { } variant ? ExpectedAfterWrite(domain, variant.Use, profileId) : domain;
 
             default:
                 return domain;
         }
     }
-
-    private static bool TagMatches(JsonValue value, string tag) => value switch
-    {
-        JsonStringValue s => s.Value == tag,
-        JsonNumberValue n => n.Text == tag,
-        _ => false,
-    };
 
     /// <summary>
     /// What the C# projection shows after the server read the value: missing nullable members are their CLR default, null —
@@ -1511,19 +1556,8 @@ public sealed class SuiteBuilder
                 return DomainAst.Object(mobj.Entries.Select(e => (ExpectedMapKey(e.Name, m.Key), ExpectedAfterRead(e.Value, m.Value, profileId))));
             case BrandShape b:
                 return ExpectedAfterRead(domain, b.Base, profileId);
-            case UnionShape u when domain is JsonObjectValue uo:
-            {
-                foreach (var variant in u.Variants)
-                {
-                    var vm = _index.Types[variant.Use.TypeId];
-                    if (vm.Shape is ObjectShape vs && vs.Properties.Count > 0 && DomainAst.Entry(uo, vs.Properties[0].Name) is { } tagValue && TagMatches(tagValue, variant.Tag))
-                    {
-                        return ExpectedAfterRead(domain, variant.Use, profileId);
-                    }
-                }
-
-                return domain;
-            }
+            case UnionShape u:
+                return UnionCases.Of(u, domain, _index.Types.GetValueOrDefault) is { } variant ? ExpectedAfterRead(domain, variant.Use, profileId) : domain;
 
             default:
                 return domain;
@@ -1882,22 +1916,8 @@ public sealed class SuiteBuilder
     {
         // a brand's values have the AST kind of its base
         var shape = model.Shape is BrandShape brand && _index.Types.TryGetValue(brand.Base.TypeId, out var baseModel) ? baseModel.Shape : model.Shape;
-        var valid = shape switch
-        {
-            PrimitiveShape p => ScalarName(p) switch
-            {
-                "string" or "char" or "guid" or "bytes" or "date-only" or "time-only" or "datetime" or "datetime-utc" or "datetime-unspecified" or "datetime-local-wire" or "datetime-offset" or "duration" => JsonToken.String,
-                "boolean" => JsonToken.Boolean,
-                "json-value" => (JsonToken?)null,
-                _ => JsonToken.Number,
-            },
-            EnumShape { NameDomain: true } => JsonToken.String,
-            EnumShape => JsonToken.Number,
-            ObjectShape or MapShape or UnionShape => JsonToken.Object,
-            ArrayShape => JsonToken.Array,
-            _ => (JsonToken?)null,
-        };
-        if (valid is null)
+        var valid = (shape is UnionShape union ? union.Variants.Select(v => v.Use.TypeId) : [model.Shape is BrandShape b ? b.Base.TypeId : model.Id]).Select(id => UnionCases.Kind(id, _index.Types.GetValueOrDefault)).ToList();
+        if (valid.Contains(null))
         {
             yield break;
         }
@@ -1905,7 +1925,7 @@ public sealed class SuiteBuilder
         var candidates = new (JsonToken, JsonValue)[] { (JsonToken.String, DomainAst.String("x")), (JsonToken.Number, DomainAst.Number("1")), (JsonToken.Boolean, DomainAst.Boolean(true)), (JsonToken.Array, DomainAst.Array([])), (JsonToken.Object, DomainAst.Object()) };
         foreach (var (token, value) in candidates)
         {
-            if (token != valid.Value)
+            if (!valid.Contains(token))
             {
                 yield return (value, "kind-" + token.ToString().ToLowerInvariant());
             }
