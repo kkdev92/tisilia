@@ -1,6 +1,8 @@
 # Tisilia project guide
 
-Start here before taking action in this project. Read the section for your task: [reporting a problem](#reporting-a-problem), [verifying a change](#verifying-a-change), [development instructions](#development-instructions), or [security and private reports](#security-and-private-reports). Consult this guide again if your task changes.
+Before taking action, read the section for your task. Return here if the task changes.
+
+[Report a problem](#reporting-a-problem) · [Develop](#development-instructions) · [Verify a change](#verifying-a-change) · [Edit documentation](#editing-documentation) · [Report privately](#security-and-private-reports)
 
 ## Reporting a problem
 
@@ -25,6 +27,12 @@ Use the rows that apply to your change when preparing a merge candidate.
 | Diagnostics, generated output or packing | Check that credentials cannot enter diagnostics, generated files, contracts, payloads or browser storage. Follow the packing checks for changes to NuGet or npm contents. |
 
 See the [shared contribution guidelines](https://github.com/kkdev92/.github/blob/main/CONTRIBUTING.md) for the two pull request options.
+
+## Editing documentation
+
+Keep the [order walkthrough](docs/getting-started.md) consistent with the README. The [generation guide](docs/generation.md) also covers a weather API and controllers. Update the relevant [topic](docs/README.md) and retain existing inbound anchors when moving material.
+
+Follow the order walkthrough from an empty folder, including the compile and HTTP steps. Verify both the bigint and the trailing decimal zero. `ReleaseVersionTests` checks the README status and whether the changelog calls for a main-branch notice. NuGet uses `src/backend/PACKAGE-README.md` and each npm workspace has its own README. Check those links when a page moves.
 
 ## Development instructions
 
