@@ -6,13 +6,14 @@ name: release
 # Jobs, split by what each one is trusted with:
 #
 #   verify          contents: read,  no secrets         build, test, pack, install the packages into fresh projects
+#   attest          contents: read,  signing identity   sign the statement of where the packages were built
 #   publish-github  contents: write, no registry key    create the draft release, attach the artefacts
 #   publish-nuget   no repo write,   NuGet key          push to nuget.org
 #   publish-npm     no repo write,   npm OIDC           publish to npm
 #   finalize        contents: write, no secrets         take the release out of draft
 #
-# None of the build — targets, analysers, npm install scripts — needs write access or a registry credential, so none of it
-# runs where they are. A compromised dependency in the build cannot publish.
+# None of the build — targets, analysers, npm install scripts — needs write access, a registry credential or an identity, so
+# none of it runs where they are. A compromised dependency in the build cannot publish, nor sign anything as this workflow.
 
 on:
   push:
@@ -44,10 +45,6 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      # For build provenance. Signed here rather than in a publishing job because the claim being made is about where these
-      # bytes were built, and this is the job that built them.
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -236,18 +233,6 @@ jobs:
         shell: pwsh
         run: ./scripts/install-check.ps1 -PackagesFrom artifacts
 
-      # A signed statement that these exact bytes came out of this workflow, at this commit, in this repository —
-      # verifiable with `gh attestation verify`. Only on a tag: an attestation for a dry run would claim provenance for
-      # something that was never released.
-      - name: Attest the packages
-        if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            artifacts/*.nupkg
-            artifacts/*.snupkg
-            artifacts/*.tgz
-
       # Everything downstream consumes this rather than rebuilding. The packages that were tested are the packages that
       # get published.
       - name: Upload packages
@@ -318,10 +303,42 @@ jobs:
             npm publish "./artifacts/kkdev92-tisilia-${name}-${version}.tgz" --access public --tag "$tag" --dry-run
           done
 
-  # Before the registries, because this is the half that can be undone.
+  # A signed statement that these exact bytes came out of this workflow, at this commit, in this repository — verifiable with
+  # `gh attestation verify`. Only on a tag: an attestation for a dry run would claim provenance for something that was never
+  # released.
+  #
+  # A job of its own, because every step of a job can ask for the identity that signs. In verify those are the build, the tests
+  # and the install scripts of their dependencies. What is signed is the same: it names the workflow, the commit and the run, not
+  # the job.
+  attest:
+    name: attest the packages
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # No checkout, as in the publishing jobs: nothing from the repository runs here.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: artifacts
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            artifacts/*.nupkg
+            artifacts/*.snupkg
+            artifacts/*.tgz
+
+  # Before the registries, because this is the half that can be undone. After the attestation, so that nothing is published
+  # without one.
   publish-github:
     name: attach to a draft GitHub release
-    needs: verify
+    needs: [verify, attest]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
