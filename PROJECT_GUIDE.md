@@ -225,17 +225,18 @@ connections, `nosniff`, `no-referrer` and `no-store`.
 
 ## Nuxt dependency advisories
 
-As of 2026-12-09, Nuxt 4.5 through 4.7 bring two packages with upstream advisories into a consumer installation, and
+As of 2026-12-31, Nuxt 4.5 through 4.7 bring two packages with upstream advisories into a consumer installation, and
 no release that the dependency ranges admit fixes them:
 
 - `minimatch` 10.x. Before 11.0.1 it can spend excessive CPU time and memory preprocessing a pattern crafted to
   multiply its parts ([GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249)), and before 11.0.8
   `minimatch.escape()` can return a pattern that matches more or less than the text it was given
   ([GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4)).
-- `tar` 7.x. Twenty-two advisories published from 2026-12-01 to 2026-12-07 apply to 7.5.24, the newest 7.x release:
+- `tar` 7.x. Thirty-three advisories published from 2026-12-01 to 2026-12-30 apply to 7.5.24, the newest 7.x release:
   a crafted archive can make it create links that leave the extraction directory, forge or misread entries, hang,
-  crash or exhaust memory ([GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm) was the first,
-  and `npm audit` lists each). 8.0.0 fixes twenty-one of them and 8.0.2 the last.
+  crash or exhaust memory, and on Windows a crafted file name can give an entry of an archive that it creates a path
+  with a drive letter ([GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm) was the first, and
+  `npm audit` lists each). 8.0.0 fixes twenty-two of them, and later releases up to 8.2.1 fix the other eleven.
 
 Nitro uses `minimatch` only while it builds the server, through `glob` when `@vercel/nft` traces the server's
 dependencies and through an archive package that zips the output for the Azure Functions preset. The patterns come from
@@ -288,6 +289,10 @@ size that is not finite passes validation in earlier 7.x releases. The advisorie
 matcher that later calls with the same pattern get from a shared cache
 ([GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w), published on 2026-12-04). It comes through
 the `glob` 14 that `@vercel/nft` depends on, and every `glob` 14 release admits 11.0.10.
+`minimatch` 11.0.25 is another. From 11.0.0 on, it can block for seconds while it compiles one crafted pattern
+([GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr), published on 2026-12-30). Taking it clears
+the report, but a build runs the copy of `minimatch` that `glob` carries inside its own bundle, and the one in `glob`
+14.0.9, the newest 14.x release, is still slow with that pattern.
 Nuxt DevTools 3.4.3 and later are another: every Nuxt 4.5 and 4.6 release admits them, and they no longer depend on
 `simple-git`, which carried [GHSA-858h-whjf-mvg5](https://github.com/advisories/GHSA-858h-whjf-mvg5),
 [GHSA-g4wm-2vf7-vfgr](https://github.com/advisories/GHSA-g4wm-2vf7-vfgr),
