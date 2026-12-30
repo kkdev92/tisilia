@@ -21,6 +21,8 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   switch to another branch does, and did not say so. A contract whose directory was not there at the start, and what was written
   while a run read the files, went unnoticed too. It now looks at its files twice a second and no longer depends on what the file
   system reports.
+- `serverResult` of `useTisiliaOperation` was always `undefined` in a Nuxt application whose `useAsyncData` is deep by default
+  (`experimental.defaults.useAsyncData.deep`). The composable now keeps its envelope in a shallow ref whatever that default is.
 
 ## [0.14.0-alpha] - 2026-12-26
 

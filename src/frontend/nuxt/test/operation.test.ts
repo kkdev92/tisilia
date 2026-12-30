@@ -22,16 +22,18 @@ const app = { isHydrating: true, payload: { data: {} as Record<string, unknown> 
 let cause = "initial";
 let config: object = { public: { tisilia: { baseUrl: "https://example.test" } } };
 let lastKey = "";
+let deepByDefault = false;
 
 vi.mock("nuxt/app", () => ({
   useNuxtApp: () => app,
   useRuntimeConfig: () => config,
   useState: () => nonce,
-  // Like Nuxt, skip the initial fetch on a cache hit. Keep the envelope in a shallow ref.
+  // Like Nuxt, skip the initial fetch on a cache hit, and keep the envelope in a shallow ref unless the option or the
+  // application's default for it (experimental.defaults.useAsyncData.deep) says otherwise.
   useAsyncData(key: Ref<string>, handler: (app: unknown, options: { signal: AbortSignal }) => Promise<HydrationEnvelope>,
-    options: { getCachedData: (key: string, instance: typeof app, ctx: { cause: string }) => HydrationEnvelope | undefined }) {
+    options: { deep?: boolean; getCachedData: (key: string, instance: typeof app, ctx: { cause: string }) => HydrationEnvelope | undefined }) {
     lastKey = key.value;
-    const data = shallowRef<HydrationEnvelope>();
+    const data = (options.deep ?? deepByDefault ? ref : shallowRef)<HydrationEnvelope>();
     const cached = options.getCachedData(key.value, app, { cause });
     const result = cached === undefined ? handler(app, { signal: new AbortController().signal }) : Promise.resolve(cached);
     return Object.assign(result.then(value => { data.value = value; }), { data });
@@ -58,6 +60,20 @@ describe("Nuxt envelope reuse", () => {
     expect(fetch).toHaveBeenCalledTimes(calls);
     expect(result.result.value?.kind).toBe(value === serverOnly ? "hydration-failure" : "response");
     if (calls) expect(result.serverResult.value).toMatchObject({ kind: "response", status: 204 });
+  });
+});
+
+describe("an application whose useAsyncData is deep by default", () => {
+  it("gets the outcome on the server as any other", async () => {
+    app.payload.data = {};
+    cause = "initial";
+    deepByDefault = true;
+    try {
+      const fetch = async () => new Response(null, { status: 403 });
+      const result = await useTisiliaOperation(api, operation, {}, { key: "deep", client: { transport: { fetch } } });
+      expect(result.result.value).toMatchObject({ kind: "hydration-failure" });
+      expect(result.serverResult.value).toMatchObject({ kind: "response", status: 403 });
+    } finally { deepByDefault = false; }
   });
 });
 
