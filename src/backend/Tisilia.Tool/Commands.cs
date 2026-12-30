@@ -48,7 +48,7 @@ public static partial class Commands
         }
 
         Output.Report(bag, json, new { output = config.OutputRoot, files = plan.Output.Files.Count, operations = plan.Index.Operations.Count, semanticHash = plan.Contract.Document.SemanticHash, targetMode = config.Config.Target.ModuleMode.ToString().ToLowerInvariant(), coverage = plan.Output.Manifest.Coverage },
-            $"generated {plan.Output.Files.Count} files in {config.OutputRoot} ({config.Config.Target.ModuleMode.ToString().ToLowerInvariant()}): {CoverageSummary(plan.Index.Operations.Count, plan.Output.Manifest.Coverage)}");
+            [$"generated {plan.Output.Files.Count} files in {config.OutputRoot} ({config.Config.Target.ModuleMode.ToString().ToLowerInvariant()}): {CoverageSummary(plan.Index.Operations.Count, plan.Output.Manifest.Coverage)}"]);
         return ExitCodes.Success;
     }
 
@@ -84,8 +84,13 @@ public static partial class Commands
         var qualifiedWithoutEvidence = differences.Count > 0 && evidencePaths.Count == 0 && WarnQualifiedWithoutEvidence(config.OutputRoot, plan.Output.Manifest, bag);
         Output.Report(bag, json, new { upToDate = differences.Count == 0, differences, coverage = plan.Output.Manifest.Coverage },
             differences.Count == 0
-                ? $"up to date: {config.OutputRoot}; {CoverageSummary(plan.Index.Operations.Count, plan.Output.Manifest.Coverage)}"
-                : $"{differences.Count} difference(s) in {config.OutputRoot}; {(qualifiedWithoutEvidence ? "check with that evidence before you generate" : "run generate")}:" + Environment.NewLine + string.Join(Environment.NewLine, differences.Take(20).Select(d => "  " + d)) + (differences.Count > 20 ? Environment.NewLine + $"  … {differences.Count - 20} more" : ""),
+                ? [$"up to date: {config.OutputRoot}; {CoverageSummary(plan.Index.Operations.Count, plan.Output.Manifest.Coverage)}"]
+                :
+                [
+                    $"{differences.Count} difference(s) in {config.OutputRoot}; {(qualifiedWithoutEvidence ? "check with that evidence before you generate" : "run generate")}:",
+                    .. differences.Take(20).Select(d => "  " + d),
+                    .. differences.Count > 20 ? new[] { $"  … {differences.Count - 20} more" } : [],
+                ],
             differences.Count == 0 ? null : "OUT OF DATE");
         return Task.FromResult(differences.Count == 0 ? ExitCodes.Success : ExitCodes.DiffMismatch);
     }
@@ -154,11 +159,9 @@ public static partial class Commands
     /// A comparison as text. One change to a type is an entry for every operation that reads or writes the type: each list
     /// says a change once, then the places it was found in, and counts the places beyond the first few.
     /// </summary>
-    private static string DiffText(Generator.Diff.DiffResult result)
+    private static List<string> DiffText(Generator.Diff.DiffResult result)
     {
-        var text = new System.Text.StringBuilder();
-        text.Append("old: ").AppendLine(result.OldHash);
-        text.Append("new: ").Append(result.NewHash);
+        List<string> lines = ["old: " + result.OldHash, "new: " + result.NewHash];
         foreach (var (title, entries) in new[] { ("breaking", result.Breaking), ("review required", result.ReviewRequired), ("compatible", result.Compatible) })
         {
             if (entries.Count == 0)
@@ -166,24 +169,20 @@ public static partial class Commands
                 continue;
             }
 
-            text.AppendLine().Append(title).Append(':');
+            lines.Add(title + ":");
             foreach (var change in entries.GroupBy(e => e.Cause, StringComparer.Ordinal))
             {
-                text.AppendLine().Append("  ").Append(change.Key);
+                lines.Add("  " + change.Key);
                 var places = change.Select(e => e.Place.Length == 0 ? e.Id : $"{e.Id}: {e.Place}").Distinct(StringComparer.Ordinal).ToList();
-                foreach (var place in places.Take(DiffPlacesShown))
-                {
-                    text.AppendLine().Append("    ").Append(place);
-                }
-
+                lines.AddRange(places.Take(DiffPlacesShown).Select(place => "    " + place));
                 if (places.Count > DiffPlacesShown)
                 {
-                    text.AppendLine().Append("    and ").Append(places.Count - DiffPlacesShown).Append(" more (--format json lists every one)");
+                    lines.Add($"    and {places.Count - DiffPlacesShown} more (--format json lists every one)");
                 }
             }
         }
 
-        return text.ToString();
+        return lines;
     }
 
     /// <summary>
@@ -307,7 +306,7 @@ public static partial class Commands
         var bag = new DiagnosticBag { File = output };
         bag.AddRange(diagnostics);
         Output.Report(bag, json, new { output, diagnostics = diagnosticsPath },
-            summary: $"wrote {output}" + (bag.Items.Count > 0 ? $" ({bag.Items.Count} diagnostic(s) above, also in {diagnosticsPath})" : ""));
+            summary: [$"wrote {output}" + (bag.Items.Count > 0 ? $" ({bag.Items.Count} diagnostic(s) above, also in {diagnosticsPath})" : "")]);
         return ExitCodes.Success;
     }
 
@@ -319,38 +318,38 @@ public static partial class Commands
         bag.AddRange(diagnostics);
         if (Generator.Diff.ContractCheck.Compare(path, exported, bag) is not { } result)
         {
-            Output.Report(bag, json, null, "the application exports a contract this CLI does not read: use the same version of its Tisilia packages and of the CLI");
+            Output.Report(bag, json, null, ["the application exports a contract this CLI does not read: use the same version of its Tisilia packages and of the CLI"]);
             return ExitCodes.SemanticOrUnsupported;
         }
 
         var rebuilt = result.RebuiltModules.Count == 0 ? ""
             : $" (the .NET assemblies of {string.Join(", ", result.RebuiltModules)} are another build than the ones it names)";
         Output.Report(bag, json, new { contract = path, result.UpToDate, result.Problem, result.Differences, result.Other, result.RebuiltModules },
-            result.UpToDate ? $"up to date: {path}{rebuilt}"
-                : $"{path} is not what the application exports{rebuilt}" + (result.Problem is null ? Environment.NewLine + CheckText(result) : ": " + result.Problem)
-                    + Environment.NewLine + "run export without --check, then generate",
+            result.UpToDate ? [$"up to date: {path}{rebuilt}"]
+                :
+                [
+                    $"{path} is not what the application exports{rebuilt}" + (result.Problem is null ? "" : ": " + result.Problem),
+                    .. result.Problem is null ? CheckText(result) : [],
+                    "run export without --check, then generate",
+                ],
             result.UpToDate ? null : "OUT OF DATE");
         return result.UpToDate ? ExitCodes.Success : ExitCodes.DiffMismatch;
     }
 
-    private static string CheckText(Generator.Diff.ContractCheckResult result)
+    private static List<string> CheckText(Generator.Diff.ContractCheckResult result)
     {
-        var text = new System.Text.StringBuilder(DiffText(result.Differences!));
+        var lines = DiffText(result.Differences!);
         if (result.Other.Count > 0)
         {
-            text.AppendLine().Append("other:");
-            foreach (var line in result.Other.Take(DiffPlacesShown))
-            {
-                text.AppendLine().Append("  ").Append(line);
-            }
-
+            lines.Add("other:");
+            lines.AddRange(result.Other.Take(DiffPlacesShown).Select(line => "  " + line));
             if (result.Other.Count > DiffPlacesShown)
             {
-                text.AppendLine().Append("  and ").Append(result.Other.Count - DiffPlacesShown).Append(" more (--format json lists every one)");
+                lines.Add($"  and {result.Other.Count - DiffPlacesShown} more (--format json lists every one)");
             }
         }
 
-        return text.ToString();
+        return lines;
     }
 
     /// <summary>
@@ -369,32 +368,34 @@ public static partial class Commands
             return;
         }
 
-        stdout.WriteLine($"doctor: {report["overall"]}; selected {report["selectedCount"]}, analyzed {report["analyzedCount"]}, unanalyzed {report["unanalyzedCount"]}; HTTP unobserved");
-        stdout.WriteLine($"scope: {report["executionScope"]}; DateTime: {report["dateTimeScope"]}");
+        void Line(string text) => stdout.WriteLine(ConsoleText.Line(text));
+
+        Line($"doctor: {report["overall"]}; selected {report["selectedCount"]}, analyzed {report["analyzedCount"]}, unanalyzed {report["unanalyzedCount"]}; HTTP unobserved");
+        Line($"scope: {report["executionScope"]}; DateTime: {report["dateTimeScope"]}");
         foreach (var converter in report["unboundConverters"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>() ?? [])
         {
             var types = converter["types"]!.AsArray().Select(type => type!.GetValue<string>()).ToList();
             var kind = converter["factory"]!.GetValue<bool>() ? "converter factory" : "converter";
-            stdout.WriteLine($"unbound {kind} {converter["converter"]}: {types.Count} type(s) in {converter["operationIds"]!.AsArray().Count} operation(s): {string.Join(", ", types)}; Fix: {converter["fix"]}");
+            Line($"unbound {kind} {converter["converter"]}: {types.Count} type(s) in {converter["operationIds"]!.AsArray().Count} operation(s): {string.Join(", ", types)}; Fix: {converter["fix"]}");
         }
 
         foreach (var gap in report["conformanceGaps"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>() ?? [])
         {
             var types = gap["types"]!.AsArray().Select(type => type!.GetValue<string>()).ToList();
             var missing = string.Join(", ", gap["missing"]!.AsArray().Select(name => name!.GetValue<string>()));
-            stdout.WriteLine($"conformance delegates missing for {gap["converter"]} ({missing}): {types.Count} type(s) in {gap["operationIds"]!.AsArray().Count} operation(s): {string.Join(", ", types)}; Fix: {gap["fix"]}");
+            Line($"conformance delegates missing for {gap["converter"]} ({missing}): {types.Count} type(s) in {gap["operationIds"]!.AsArray().Count} operation(s): {string.Join(", ", types)}; Fix: {gap["fix"]}");
         }
 
         foreach (var gap in report["validationGaps"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>() ?? [])
         {
             var ids = gap["operationIds"]!.AsArray().Select(id => id!.GetValue<string>()).ToList();
-            stdout.WriteLine($"validation answer missing in {gap["api"]}: {ids.Count} operation(s) answer 400 when a validation rule refuses an argument, and their responses do not have it: {string.Join(", ", ids)}; Fix: {gap["fix"]}");
+            Line($"validation answer missing in {gap["api"]}: {ids.Count} operation(s) answer 400 when a validation rule refuses an argument, and their responses do not have it: {string.Join(", ", ids)}; Fix: {gap["fix"]}");
         }
 
         foreach (var cause in report["causes"]!.AsArray())
         {
             var ids = string.Join(", ", cause!["operationIds"]!.AsArray().Select(id => id!.GetValue<string>()));
-            stdout.WriteLine($"cause {cause["reasonCode"]}: {cause["message"]}; {(ids.Length == 0 ? "stops the export as a whole" : "operations: " + ids)}; Fix: {cause["fix"]}");
+            Line($"cause {cause["reasonCode"]}: {cause["message"]}; {(ids.Length == 0 ? "stops the export as a whole" : "operations: " + ids)}; Fix: {cause["fix"]}");
         }
 
         foreach (var probe in report["bindingProbes"]?.AsArray().OfType<System.Text.Json.Nodes.JsonObject>() ?? [])
@@ -402,13 +403,13 @@ public static partial class Commands
             static string List(System.Text.Json.Nodes.JsonNode? values) => string.Join(", ", values!.AsArray().Select(v => v!.GetValue<string>()));
             var detail = probe["status"]!.GetValue<string>() switch { "failed" => $": {probe["failure"]}", "mismatch" => $"; reads outside the declaration: {List(probe["undeclaredReads"])}", _ => "" };
             var unread = List(probe["unreadDeclarations"]);
-            stdout.WriteLine($"binding {probe["operationId"]} {probe["parameter"]} ({probe["binding"]}): {probe["status"]}{detail}" + (unread.Length > 0 ? $"; declared, not read on this call: {unread}" : ""));
+            Line($"binding {probe["operationId"]} {probe["parameter"]} ({probe["binding"]}): {probe["status"]}{detail}" + (unread.Length > 0 ? $"; declared, not read on this call: {unread}" : ""));
         }
 
         foreach (var operation in report["operations"]!.AsArray().OfType<System.Text.Json.Nodes.JsonObject>())
         {
-            stdout.WriteLine($"{operation["operationId"]}: {operation["readiness"]} {operation["route"]}");
-            foreach (var diagnostic in operation["diagnostics"]!.AsArray()) { stdout.WriteLine($"  {diagnostic!["code"]}: {diagnostic["message"]} Fix: {diagnostic["fix"]}"); }
+            Line($"{operation["operationId"]}: {operation["readiness"]} {operation["route"]}");
+            foreach (var diagnostic in operation["diagnostics"]!.AsArray()) { Line($"  {diagnostic!["code"]}: {diagnostic["message"]} Fix: {diagnostic["fix"]}"); }
         }
     }
 

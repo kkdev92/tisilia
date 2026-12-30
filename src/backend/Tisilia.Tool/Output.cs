@@ -6,9 +6,9 @@ namespace Tisilia.Tool;
 /// <summary>Human output on stdout, or machine-readable JSON only on stdout with logs on stderr.</summary>
 public static class Output
 {
-    /// <param name="summary">Human output for the result (one or a few lines); without it the result is printed as JSON. `--format json` always prints the result.</param>
+    /// <param name="summary">Human output for the result, line by line; without it the result is printed as JSON. `--format json` always prints the result.</param>
     /// <param name="status">The human status line when the command failed without an error diagnostic (check: OUT OF DATE); otherwise OK or FAILED.</param>
-    public static void Report(DiagnosticBag bag, bool json, object? result, string? summary = null, string? status = null)
+    public static void Report(DiagnosticBag bag, bool json, object? result, IReadOnlyList<string>? summary = null, string? status = null)
     {
         if (json)
         {
@@ -32,16 +32,13 @@ public static class Output
             return;
         }
 
-        foreach (var d in bag.Items)
+        // both quote what the documents say
+        foreach (var line in bag.Items.Select(d => d.ToString()).Concat(summary ?? []))
         {
-            Console.Out.WriteLine(d.ToString());
+            Console.Out.WriteLine(ConsoleText.Line(line));
         }
 
-        if (summary is not null)
-        {
-            Console.Out.WriteLine(summary);
-        }
-        else if (result is not null)
+        if (summary is null && result is not null)
         {
             Console.Out.WriteLine(JsonSerializer.Serialize(result, TisiliaJson.IndentedOptions));
         }

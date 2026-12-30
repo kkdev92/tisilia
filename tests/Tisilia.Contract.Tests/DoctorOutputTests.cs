@@ -77,4 +77,24 @@ public sealed class DoctorOutputTests
         Assert.Contains("validation answer missing in controllers: 2 operation(s) answer 400 when a validation rule refuses an argument, and their responses do not have it: a, c; Fix: declare it with [ProducesResponseType", text.ToString(), StringComparison.Ordinal);
         Assert.Contains("validation answer missing in minimal APIs: 1 operation(s) answer", text.ToString(), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void A_name_from_the_application_stays_on_the_line_it_is_printed_on()
+    {
+        static List<string> Lines(JsonObject report)
+        {
+            var text = new StringWriter();
+            Commands.WriteDoctorReport(report, "/project/tisilia.doctor.json", json: false, summaryOnly: false, text);
+            return [.. text.ToString().Split(Environment.NewLine)];
+        }
+
+        var report = Report();
+        report["causes"]![0]!["message"] = $"tag 'x\n{(char)0x1B}[2J::error::y'";
+        report["operations"]![1]!["route"] = "/b\n::error::z";
+        var lines = Lines(report);
+        Assert.Equal(Lines(Report()).Count, lines.Count);
+        Assert.Contains(lines, line => line.StartsWith("cause TIS1302/SV05: tag 'x\\n", StringComparison.Ordinal) && line.Contains("[2J::error::y'; operations: b, d; Fix:", StringComparison.Ordinal));
+        Assert.Contains("b: unsupported-feature /b\\n::error::z", lines);
+        Assert.DoesNotContain(lines, line => line.Any(char.IsControl) || line.StartsWith("::", StringComparison.Ordinal));
+    }
 }
