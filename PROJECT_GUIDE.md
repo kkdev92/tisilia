@@ -225,9 +225,14 @@ connections, `nosniff`, `no-referrer` and `no-store`.
 
 ## Nuxt dependency advisories
 
-As of 2026-12-31, Nuxt 4.5 through 4.7 bring two packages with upstream advisories into a consumer installation, and
+As of 2026-12-31, Nuxt 4.5 through 4.7 bring three packages with upstream advisories into a consumer installation, and
 no release that the dependency ranges admit fixes them:
 
+- `glob` 14.x. Before 15.0.5, with the option `includeChildMatches: false`, a directory whose name contains glob
+  characters makes it return and leave out the wrong paths
+  ([GHSA-ph72-6qx5-m2gq](https://github.com/advisories/GHSA-ph72-6qx5-m2gq)). Before 15.0.14, an `ignore` object that
+  excludes directories with `childrenIgnored()` does not exclude one that the pattern names
+  ([GHSA-w4g8-mp59-hhc3](https://github.com/advisories/GHSA-w4g8-mp59-hhc3)).
 - `minimatch` 10.x. Before 11.0.1 it can spend excessive CPU time and memory preprocessing a pattern crafted to
   multiply its parts ([GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249)), and before 11.0.8
   `minimatch.escape()` can return a pattern that matches more or less than the text it was given
@@ -237,6 +242,9 @@ no release that the dependency ranges admit fixes them:
   crash or exhaust memory, and on Windows a crafted file name can give an entry of an archive that it creates a path
   with a drive letter ([GHSA-25mm-r35j-6hgm](https://github.com/advisories/GHSA-25mm-r35j-6hgm) was the first, and
   `npm audit` lists each). 8.0.0 fixes twenty-two of them, and later releases up to 8.2.1 fix the other eleven.
+
+`@vercel/nft` uses `glob` while Nitro builds the server, to find the files that the traced code names. It does not pass
+`includeChildMatches`, and it gives `ignore` as a pattern. Its current release accepts only `glob` 14.
 
 Nitro uses `minimatch` only while it builds the server, through `glob` when `@vercel/nft` traces the server's
 dependencies and through an archive package that zips the output for the Azure Functions preset. The patterns come from
@@ -249,10 +257,10 @@ dependencies. That package reads and writes archives only in its own `install`, 
 which `@vercel/nft` does not call, and none of its 2.x releases accepts `tar` 8. Do not use this dependency to read an
 archive from an untrusted source.
 
-In this repository `minimatch` 10.x and `tar` come only through the Nuxt module's development dependency on Nuxt and
-are not in Tisilia's packages, so their Dependabot alerts are dismissed, and `osv-scanner.toml` sets their advisories
-aside for OSV-Scanner until a review date. Neither has been patched, and a Nuxt consumer's own installation still
-contains the affected releases. A workspace audit with `--omit=dev` excludes the
+In this repository `glob`, `minimatch` 10.x and `tar` come only through the Nuxt module's development dependency on
+Nuxt and are not in Tisilia's packages, so their Dependabot alerts are dismissed, and `osv-scanner.toml` sets their
+advisories aside for OSV-Scanner until a review date. None of the three has been patched, and a Nuxt consumer's own
+installation still contains the affected releases. A workspace audit with `--omit=dev` excludes the
 workspace's Nuxt development dependency and does not describe a Nuxt consumer's full installation. Run `npm audit` in
 the consuming application too.
 

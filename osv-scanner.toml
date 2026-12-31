@@ -12,17 +12,29 @@
 # reads effectiveUntil only from 2.7.1, and earlier versions ignore the whole
 # file over a key they do not know.
 
+# glob 14.0.9
+
+[[IgnoredVulns]]
+id = "GHSA-ph72-6qx5-m2gq"
+ignoreUntil = 2027-02-05
+reason = "glob 14.0.9 comes in only through @vercel/nft 1.11.23, with which Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. The advisory is about the option includeChildMatches: false, which no installed package passes. @vercel/nft accepts only glob ^14.0.7, of which 14.0.9 is the newest release, and the fix is in 15.0.5."
+
+[[IgnoredVulns]]
+id = "GHSA-w4g8-mp59-hhc3"
+ignoreUntil = 2027-02-05
+reason = "glob 14.0.9 comes in only through @vercel/nft 1.11.23, with which Nitro traces a server build, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. The advisory is about an ignore object that excludes directories with childrenIgnored(), and @vercel/nft gives the ignore option as a pattern. @vercel/nft accepts only glob ^14.0.7, of which 14.0.9 is the newest release, and the fix is in 15.0.14."
+
 # minimatch 10.2.6
 
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-02-05
-reason = "minimatch 10.2.6 comes in only through readdir-glob 3.0.0, which archiver 8.0.0 uses when Nitro zips a server build for the Azure Functions preset, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. readdir-glob constructs Minimatch objects and never calls escape(), the function the advisory is about. archiver 8.0.0 accepts only readdir-glob ^3.0.0, which accepts only minimatch ^10.2.2, and the fix is in 11.0.8."
+reason = "minimatch 10.2.6 comes in only through readdir-glob 3.0.1, which archiver 8.0.0 uses when Nitro zips a server build for the Azure Functions preset, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. readdir-glob constructs Minimatch objects and never calls escape(), the function the advisory is about. archiver 8.0.0 accepts only readdir-glob ^3.0.0, which accepts only minimatch ^10.2.2, and the fix is in 11.0.8."
 
 [[IgnoredVulns]]
 id = "GHSA-g3hv-75wg-m249"
 ignoreUntil = 2027-02-05
-reason = "minimatch 10.2.6 comes in only through readdir-glob 3.0.0, which archiver 8.0.0 uses when Nitro zips a server build for the Azure Functions preset, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. The patterns it expands come from Nitro, not from input. archiver 8.0.0 accepts only readdir-glob ^3.0.0, which accepts only minimatch ^10.2.2, and the fix is in 11.0.1."
+reason = "minimatch 10.2.6 comes in only through readdir-glob 3.0.1, which archiver 8.0.0 uses when Nitro zips a server build for the Azure Functions preset, under the Nuxt module's development dependency on Nuxt; Tisilia's packages do not ship it. The patterns it expands come from Nitro, not from input. archiver 8.0.0 accepts only readdir-glob ^3.0.0, which accepts only minimatch ^10.2.2, and the fix is in 11.0.1."
 
 # tar 7.5.24
 
