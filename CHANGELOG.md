@@ -23,6 +23,8 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   system reports.
 - `serverResult` of `useTisiliaOperation` was always `undefined` in a Nuxt application whose `useAsyncData` is deep by default
   (`experimental.defaults.useAsyncData.deep`). The composable now keeps its envelope in a shallow ref whatever that default is.
+- Export ended with an unhandled exception when the source of a handler has a long expression that the source generator quotes, with
+  a character such as an emoji where the quote is cut.
 
 ## [0.14.0-alpha] - 2026-12-26
 

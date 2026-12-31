@@ -964,6 +964,7 @@ internal sealed class HandlerReader
     private static string Text(IOperation operation)
     {
         var text = string.Join(" ", operation.Syntax.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        return text.Length <= 80 ? text : text.Substring(0, 77) + "...";
+        // not between the two halves of a surrogate pair: half a character is no text, and the exporter could not read the record
+        return text.Length <= 80 ? text : text.Substring(0, char.IsHighSurrogate(text[76]) ? 76 : 77) + "...";
     }
 }

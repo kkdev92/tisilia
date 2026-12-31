@@ -263,6 +263,19 @@ public sealed class ResponseInferenceGeneratorTests
         }
         """);
 
+    [Theory]
+    [InlineData("Forbid(\"")]
+    [InlineData("Forbid( \"")]
+    public void A_quoted_expression_is_not_cut_inside_a_character(string call)
+    {
+        // each of these is two chars, and the quote is cut after 77: for one of the two calls that is between them
+        var letters = string.Concat(Enumerable.Repeat(char.ConvertFromUtf32(0x1D49C), 50));
+        var operation = Assert.Single(RunAction("IActionResult", $"{call}{letters}\")").Operations);
+        Assert.Contains("... leaves the response to an authentication handler", operation.Failure, StringComparison.Ordinal);
+        Assert.StartsWith(call, operation.Failure, StringComparison.Ordinal);
+        Assert.InRange(operation.Failure!.IndexOf("...", StringComparison.Ordinal), 76, 77);
+    }
+
     private static string Kinds(Recorded operation) => string.Join(", ", operation.Responses.Select(r =>
     {
         using var response = JsonDocument.Parse(r);
