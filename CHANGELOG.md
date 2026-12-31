@@ -8,6 +8,16 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+### Fixed
+
+- The CLI printed a property name, a media type and any other text of a contract as it is. A line break in one began a line of its
+  own, where a CI service reads its commands, and a terminal carried out the escape sequences. Control characters, line separators
+  and the characters that set the reading direction are now written as JSON escapes, such as `\n` and `\u001b`. So are the marks
+  by which a CI service finds a command: the second `#` of `##`, anywhere in a line, and the first `:` of a line that begins with
+  `::`. The output of `--format json` is as before.
+- `tisilia init` ended with an unhandled exception for a contract that has a name twice, such as two `apiId`. It says so and exits
+  with 2, as for any other file that is not a contract.
+
 ## [0.14.0-alpha] - 2026-12-26
 
 Export takes a C# `union` whose cases are JSON of different kinds. In the client it is the union of its cases, the Explorer has a

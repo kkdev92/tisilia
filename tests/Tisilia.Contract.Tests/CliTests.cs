@@ -99,6 +99,57 @@ public sealed class CliTests : IDisposable
         Assert.Equal(["format", "version", "apiId", "contract", "output", "target", "coveragePolicy", "limits"], config.Select(setting => setting.Key));
     }
 
+    [Theory]
+    [InlineData("""{ "apiId": "one", "apiId": "two" }""")]
+    [InlineData("""{ "apiId": "one", "types": [], "types": [] }""")]
+    [InlineData("""[]""")]
+    [InlineData("""{ "apiId": 1 }""")]
+    [InlineData("""{ "apiId": "one" """)]
+    public void Init_reports_a_file_that_is_no_contract(string text)
+    {
+        File.WriteAllText(Path.Combine(_dir, "tisilia.contract.json"), text);
+        var result = Run("init", "--contract", "tisilia.contract.json", "--output", "generated");
+        Assert.Equal(ExitCodes.ConfigOrSchema, result.ExitCode);
+        Assert.Contains("is not a contract with a string apiId", result.Stdout, StringComparison.Ordinal);
+        Assert.Empty(result.Stderr);
+        Assert.False(File.Exists(Path.Combine(_dir, "tisilia.json")));
+    }
+
+    [Fact]
+    public void What_a_contract_says_is_shown_and_not_carried_out()
+    {
+        // a contract from a pull request: the name of a property clears the line it is printed on, begins a line that a CI service
+        // takes for a command, recolors what follows, and turns the order in which its end is read
+        var name = $"note{(char)0x1B}[2K\n::error::from the contract\r{(char)0x9B}31m{(char)0x202E}txt";
+        var shown = $"note{Escape(0x1B)}[2K\\n::error::from the contract\\r{Escape(0x9B)}31m{Escape(0x202E)}txt";
+        var fixture = File.ReadAllText(Path.Combine(FixtureTests.RepoRoot(), "tests", "fixtures", "minimal-api.contract.json"));
+        File.WriteAllText(Path.Combine(_dir, "old.json"), fixture);
+        var contract = JsonNode.Parse(fixture)!.AsObject();
+        var shape = contract["wires"]!.AsArray().Select(wire => wire!["shape"]).First(shape => shape?["kind"]?.GetValue<string>() == "object" && shape["properties"]!.AsArray().Count > 0)!;
+        shape["properties"]![0]!["name"] = name;
+        File.WriteAllText(Path.Combine(_dir, "new.json"), contract.ToJsonString());
+        Assert.Equal(ExitCodes.Success, Run("hash", "--contract", "new.json", "--write").ExitCode);
+        ShowsTheName(Run("diff", "--old", "old.json", "--new", "new.json"), ExitCodes.DiffMismatch);
+
+        // a script gets the name itself
+        var json = Run("diff", "--old", "old.json", "--new", "new.json", "--format", "json");
+        Assert.Contains(JsonNode.Parse(json.Stdout)!["result"]!["breaking"]!.AsArray(), entry => entry!["cause"]!.GetValue<string>().Contains(name, StringComparison.Ordinal));
+
+        contract["format"] = name;
+        File.WriteAllText(Path.Combine(_dir, "new.json"), contract.ToJsonString());
+        ShowsTheName(Run("validate", "--contract", "new.json"), ExitCodes.ConfigOrSchema);
+
+        void ShowsTheName((int ExitCode, string Stdout, string Stderr) result, int exitCode)
+        {
+            Assert.Equal(exitCode, result.ExitCode);
+            Assert.Contains(shown, result.Stdout, StringComparison.Ordinal);
+            Assert.DoesNotContain(result.Stdout.ReplaceLineEndings("").AsEnumerable(), c => char.IsControl(c) || c == 0x202E);
+            Assert.DoesNotContain(result.Stdout.Split('\n'), line => line.StartsWith("::", StringComparison.Ordinal));
+        }
+
+        static string Escape(int c) => "\\u" + c.ToString("x4", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /// <summary>The fixture contract next to the modules it was exported against, and a config generating into web/generated.</summary>
     private void InitFixtureProject()
     {

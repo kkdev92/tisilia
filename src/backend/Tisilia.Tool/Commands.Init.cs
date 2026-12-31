@@ -82,8 +82,10 @@ public static partial class Commands
         }
         var relativeConfig = Path.GetRelativePath(Environment.CurrentDirectory, configPath);
         Output.Report(bag, json, new { config = configPath, apiId, contract, output, moduleMode = moduleMode.Value.ToString().ToLowerInvariant() },
-            $"wrote {configPath}: apiId '{apiId}', contract '{contract}', output '{output}' ({moduleMode.Value.ToString().ToLowerInvariant()})" + Environment.NewLine +
-            $"next: dotnet tisilia generate --config {relativeConfig}");
+            [
+                $"wrote {configPath}: apiId '{apiId}', contract '{contract}', output '{output}' ({moduleMode.Value.ToString().ToLowerInvariant()})",
+                $"next: dotnet tisilia generate --config {relativeConfig}",
+            ]);
         return ExitCodes.Success;
 
         // the config stores paths relative to its own directory and never leaves it (common.schema.json safePath)
@@ -108,7 +110,8 @@ public static partial class Commands
             {
                 try
                 {
-                    exported = JsonNode.Parse(File.ReadAllText(contractPath))?["apiId"]?.GetValue<string>();
+                    // without the option, a name that the contract has twice would be found on the first look at a member, by another exception
+                    exported = JsonNode.Parse(File.ReadAllText(contractPath), documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false })?["apiId"]?.GetValue<string>();
                 }
                 catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException)
                 {

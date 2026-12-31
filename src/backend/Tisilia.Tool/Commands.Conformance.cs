@@ -248,7 +248,7 @@ public static partial class Commands
 
             foreach (var entry in leftOut)
             {
-                log.WriteLine($"  left out: {entry.CodecId}, {entry.Cases} case(s) ({entry.Reason})");
+                log.WriteLine(ConsoleText.Line($"  left out: {entry.CodecId}, {entry.Cases} case(s) ({entry.Reason})"));
             }
 
             if (cli.Option("suite-output") is { } suiteOutput)
@@ -336,10 +336,10 @@ public static partial class Commands
     }
 
     /// <summary>The result for people: what agrees, what was executed, and what a run never observes. What failed is in the diagnostics.</summary>
-    private static string ConformanceText(ConformanceEvidence evidence, string path, ConformanceClient client, string? typescript, IReadOnlyList<CoverageEntry> coverage)
+    private static string[] ConformanceText(ConformanceEvidence evidence, string path, ConformanceClient client, string? typescript, IReadOnlyList<CoverageEntry> coverage)
     {
         var withoutCodec = coverage.Where(entry => entry.ReasonCodes.Contains("codec-not-applicable", StringComparer.Ordinal)).Select(entry => entry.OperationId).ToList();
-        string[] lines =
+        return
         [
             evidence.Verdict == Verdict.Passed
                 ? $"the codecs of {coverage.Count - withoutCodec.Count} operation(s) agree with the server: {evidence.Counts.Passed} case(s) passed"
@@ -349,7 +349,6 @@ public static partial class Commands
             client.Sources is null ? $"executed: the compiled client in {client.Directory}" : $"executed: the generated TypeScript in {client.Directory}, compiled for this run by TypeScript {typescript}",
             "evidence: " + path,
         ];
-        return string.Join(Environment.NewLine, lines);
     }
 
     /// <param name="compiledBy">The TypeScript that compiled the client in this run; otherwise the one the runner finds is taken for it.</param>
