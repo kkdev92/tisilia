@@ -103,6 +103,19 @@ jobs:
       - name: Test (npm)
         run: npm test
 
+      # apt takes the packages from the first server in the runner's list, one in the runner's own region. At times that server
+      # sends the 140 MB at less than 300 kB/s, and apt moves on to the next one when a download fails, not when it is slow. So
+      # the packages are downloaded before they are installed, and a server that has not sent them within two minutes is taken
+      # off the list. The next step fetches the rest from the server after it. Stopping a download breaks nothing: no package is
+      # being installed yet, and what has arrived is kept.
+      - name: Download the system packages of the test browsers
+        if: runner.os == 'Linux'
+        run: |
+          echo 'APT::Get::Download-Only "true";' > "$RUNNER_TEMP/download-only.conf"
+          sudo env APT_CONFIG="$RUNNER_TEMP/download-only.conf" timeout --kill-after=10 120 \
+            "$(command -v node)" node_modules/playwright-core/cli.js install-deps chromium firefox webkit ||
+            sudo sed -i 1d /etc/apt/apt-mirrors.txt
+
       - name: Install test browsers
         run: npm exec -- playwright install --with-deps chromium firefox webkit
 
