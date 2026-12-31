@@ -88,6 +88,15 @@ jobs:
           npm run typecheck
           npm test
 
+      # As in ci.yml: a server that has not sent the packages within two minutes is taken off the list, and the next step fetches
+      # the rest from the server after it.
+      - name: Download the system packages of the test browsers
+        run: |
+          echo 'APT::Get::Download-Only "true";' > "$RUNNER_TEMP/download-only.conf"
+          sudo env APT_CONFIG="$RUNNER_TEMP/download-only.conf" timeout --kill-after=10 120 \
+            "$(command -v node)" node_modules/playwright-core/cli.js install-deps chromium firefox webkit ||
+            sudo sed -i 1d /etc/apt/apt-mirrors.txt
+
       - name: Install test browsers
         run: npm exec -- playwright install --with-deps chromium firefox webkit
 
