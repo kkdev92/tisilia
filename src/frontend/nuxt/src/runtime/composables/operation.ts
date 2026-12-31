@@ -141,6 +141,9 @@ export function useTisiliaOperation<TArgs, TResult extends OperationResult = Ope
       ...(options.lazy !== undefined ? { lazy: options.lazy } : {}),
       ...(options.immediate !== undefined ? { immediate: options.immediate } : {}),
       ...(options.watch !== undefined ? { watch: options.watch } : {}),
+      // Whatever the application's default is: with a deep ref, `data` is a reactive copy of the envelope, and serverResult
+      // looks the outcome up by the envelope itself.
+      deep: false,
       // Reject mismatches here: once Nuxt accepts a cache hit it skips the initial fetch.
       getCachedData: (k, app, ctx) => {
         if (ctx.cause === "refresh:manual" || ctx.cause === "refresh:hook") {
