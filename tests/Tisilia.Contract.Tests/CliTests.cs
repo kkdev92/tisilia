@@ -242,6 +242,100 @@ public sealed class CliTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Watch_goes_on_when_the_directory_of_the_contract_is_made_only_later_and_made_again()
+    {
+        InitFixtureProject();
+        var api = Path.Combine(_dir, "api");
+        var away = Path.Combine(_dir, "away");
+        var client = Path.Combine(_dir, "web", "generated", "client.ts");
+        Directory.Move(api, away);
+        var psi = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, WorkingDirectory = _dir };
+        foreach (var a in new[] { Path.Combine(AppContext.BaseDirectory, "Tisilia.Tool.dll"), "watch", "--config", "tisilia.json", "--runs", "50", "--debounce-ms", "100" })
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        using var process = Process.Start(psi)!;
+        try
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            Assert.NotNull(await ReadUntil(process.StandardError, "watching 2 file(s)", TimeSpan.FromMinutes(1)));
+            var stderr = process.StandardError.ReadToEndAsync();
+
+            // an application that has not been exported yet: the config names a contract in a directory that is not there
+            CopyDirectory(away, api);
+            Assert.True(await Appears(client), "the contract was written after watch had started, and generate did not run");
+
+            // a clean build, or a switch to another branch, removes the directory and makes it again
+            Directory.Delete(api, recursive: true);
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            File.Delete(client);
+            CopyDirectory(away, api);
+            Assert.True(await Appears(client), "the directory of the contract was made again, and generate did not run");
+        }
+        finally
+        {
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        }
+
+        static async Task<bool> Appears(string file)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (!File.Exists(file) && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(100);
+            }
+
+            return File.Exists(file);
+        }
+
+        // written anew, so with the time of now
+        static void CopyDirectory(string from, string to)
+        {
+            foreach (var file in Directory.GetFiles(from, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+            {
+                var target = Path.Combine(to, Path.GetRelativePath(from, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllBytes(target, File.ReadAllBytes(file));
+            }
+        }
+    }
+
+    [Fact]
+    public void Watch_notices_what_is_written_after_a_run_was_about_to_read_it()
+    {
+        var contract = Path.Combine(_dir, "contract.json");
+        var evidence = Path.Combine(_dir, "later", "evidence.json");
+        File.WriteAllText(contract, "one");
+        var inputs = new WatchedInputs();
+        inputs.Add([contract, evidence]);
+        Assert.Equal(2, inputs.Count);
+        Assert.False(inputs.Changed());
+
+        // the run is told again of a file it has: what it was before the first look counts
+        File.WriteAllText(contract, "another");
+        inputs.Add([contract]);
+        Assert.True(inputs.Changed());
+
+        // a file that is gone is on its way to being replaced; one that came is a change
+        inputs = new WatchedInputs();
+        inputs.Add([contract, evidence]);
+        File.Delete(contract);
+        Assert.False(inputs.Changed());
+        Directory.CreateDirectory(Path.GetDirectoryName(evidence)!);
+        File.WriteAllText(evidence, "{}");
+        Assert.True(inputs.Changed());
+
+        var other = new WatchedInputs();
+        other.Add([evidence, contract]);
+        Assert.True(inputs.SameFilesAs(other));
+        other.Add([Path.Combine(_dir, "tisilia.json")]);
+        Assert.False(inputs.SameFilesAs(other));
+        Assert.False(other.SameFilesAs(inputs));
+    }
+
     /// <summary>The first line that contains <paramref name="text"/>, or null when none arrives in time (or the stream ends).</summary>
     private static async Task<string?> ReadUntil(StreamReader reader, string text, TimeSpan timeout)
     {

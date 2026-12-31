@@ -17,6 +17,10 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
   `::`. The output of `--format json` is as before.
 - `tisilia init` ended with an unhandled exception for a contract that has a name twice, such as two `apiId`. It says so and exits
   with 2, as for any other file that is not a contract.
+- `tisilia watch` noticed nothing more once the directory of the contract had been removed and made again, as a clean build or a
+  switch to another branch does, and did not say so. A contract whose directory was not there at the start, and what was written
+  while a run read the files, went unnoticed too. It now looks at its files twice a second and no longer depends on what the file
+  system reports.
 
 ## [0.14.0-alpha] - 2026-12-26
 

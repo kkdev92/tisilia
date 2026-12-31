@@ -11,13 +11,13 @@ public static partial class Commands
     public static Task<int> GenerateAsync(CommandLine cli, bool json)
     {
         cli.Accept("generate", "config", "evidence", "trusted-issuer", "force");
-        return Task.FromResult(Generate(cli.Require("config"), EvidencePaths(cli), TrustedIssuers(cli), cli.Flag("force"), json, out _));
+        return Task.FromResult(Generate(cli.Require("config"), EvidencePaths(cli), TrustedIssuers(cli), cli.Flag("force"), json));
     }
 
-    /// <summary>One generation run; <paramref name="inputs"/> receives the files the run depended on (config, contract, evidence) so that <c>watch</c> can observe them.</summary>
-    internal static int Generate(string configPath, IReadOnlyList<string> evidencePaths, IReadOnlySet<string> trustedIssuers, bool force, bool json, out IReadOnlyList<string> inputs)
+    /// <summary>One generation run; <paramref name="reads"/> is told the files the run depends on (config, contract, evidence) before it reads them, so that <c>watch</c> notices what is written to them from then on.</summary>
+    internal static int Generate(string configPath, IReadOnlyList<string> evidencePaths, IReadOnlySet<string> trustedIssuers, bool force, bool json, Action<IReadOnlyList<string>>? reads = null)
     {
-        inputs = [Path.GetFullPath(configPath)];
+        reads?.Invoke([configPath]);
         var bag = new DiagnosticBag { File = configPath };
         var config = Pipeline.LoadConfig(configPath, bag);
         if (config is null)
@@ -26,7 +26,7 @@ public static partial class Commands
             return ExitCodes.ConfigOrSchema;
         }
 
-        inputs = [Path.GetFullPath(configPath), Path.GetFullPath(config.ContractPath), .. evidencePaths.Select(Path.GetFullPath)];
+        reads?.Invoke([config.ContractPath, .. evidencePaths]);
         var plan = Pipeline.BuildPlan(config, bag, evidencePaths, trustedIssuers);
         if (plan is null)
         {
