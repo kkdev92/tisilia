@@ -18,11 +18,9 @@ The generated client reads both values without rounding them through a JavaScrip
 
 <a name="platform-requirements"></a>
 
-> **Status:** `0.14.0-alpha`. APIs and contract formats may change before 1.0.
+> **Status:** `0.14.1-alpha`. APIs and contract formats may change before 1.0.
 > Use the same Tisilia version for the server package, CLI and runtime.
 > The example uses .NET 11, Node.js 24 and TypeScript 6.
->
-> This README follows the `main` branch, which is ahead of `0.14.0-alpha`. See the [unreleased changes](CHANGELOG.md#unreleased).
 
 <a name="table-of-contents"></a>
 

@@ -8,6 +8,21 @@ Before 1.0, compatibility may change between releases; breaking changes will be 
 
 ## [Unreleased]
 
+## [0.14.1-alpha] - 2027-01-01
+
+This patch shows the text of a contract in the terminal without acting on it, keeps `tisilia watch` watching
+when the directory of the contract is made again, and gives `serverResult` back to a Nuxt application whose
+`useAsyncData` is deep.
+
+### Compatibility
+
+The contract format, Codec ABI, portable codec DSL and conformance protocol stay at 0.1.
+Regenerate clients with the matching CLI and runtime.
+
+### Changed
+
+- `@kkdev92/tisilia-explorer` depends on `vite` 8.4.6 instead of 8.4.4.
+
 ### Fixed
 
 - The CLI printed a property name, a media type and any other text of a contract as it is. A line break in one began a line of its
@@ -1421,7 +1436,8 @@ The first preview.
 - Custom fetch adapters must expose a Web `ReadableStream` or a native `null` body.
 - The .NET packages and `@kkdev92/tisilia-runtime` have no third-party runtime dependencies.
 
-[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.14.0-alpha...HEAD
+[Unreleased]: https://github.com/kkdev92/tisilia/compare/v0.14.1-alpha...HEAD
+[0.14.1-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.14.1-alpha
 [0.14.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.14.0-alpha
 [0.13.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.13.0-alpha
 [0.12.0-alpha]: https://github.com/kkdev92/tisilia/releases/tag/v0.12.0-alpha
