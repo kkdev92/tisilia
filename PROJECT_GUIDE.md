@@ -278,16 +278,17 @@ admit those releases. Earlier 1.x releases depend on the 13.x line, to which `gl
 the advisory lists only 14.0.2 as patched, so `npm audit` and Dependabot keep reporting 13.0.7: take `glob` 14 with
 `npm update @vercel/nft`. `nitropack` 2.13.5 also brings `glob` 10 through the Azure Functions preset's archive
 packages, and no `glob` 10.x release has the fix; 2.13.6 no longer brings it.
-`node-forge` 1.4.3 is another. Through 1.4.0 it accepts malformed RSA signature encodings
-([GHSA-86w9-cpqp-85rv](https://github.com/advisories/GHSA-86w9-cpqp-85rv)), and 1.4.1 fixed the other advisories its
-maintainers published for those versions on 2026-10-27. Through 1.4.2 its Ed25519 verification accepts small-order
-public keys, a server can block a `forge.http` client with one large response header, and a malicious server can crash
-a `forge.tls` client in two ways ([GHSA-6889-vf6x-f3g5](https://github.com/advisories/GHSA-6889-vf6x-f3g5),
-[GHSA-6cv4-p8m7-4r25](https://github.com/advisories/GHSA-6cv4-p8m7-4r25),
-[GHSA-j8rw-jp99-435v](https://github.com/advisories/GHSA-j8rw-jp99-435v) and
-[GHSA-w4xr-hqv8-ch44](https://github.com/advisories/GHSA-w4xr-hqv8-ch44), published on 2026-11-10); 1.4.3 fixes them.
-It comes through `listhen`, which uses it for local certificate handling and which Nitro depends on (Nuxt 4.5's CLI
-does too), and every `listhen` 1.x release admits 1.4.3.
+`node-forge` 1.7.0 is another. From 2026-10-27 to 2026-12-30 its maintainers published sixty-one
+[advisories](https://github.com/digitalbazaar/forge/security/advisories), among them checks of certificates and
+signatures that can be bypassed and input that blocks or crashes the process, and 1.7.0 is the first release with every
+fix. `npm audit` lists an advisory only once the GitHub Advisory Database has it, and on 2027-01-01 it did not have the
+eight that 1.6.0 and 1.7.0 fix. The package comes through `listhen`, which uses it for local certificate handling and
+which Nitro depends on (Nuxt 4.5's CLI does too), and every `listhen` 1.x release admits 1.7.0.
+`https-proxy-agent` 7.0.7 is another. Through 7.0.6 a proxy can answer an HTTPS request with a response of its own, and
+no certificate is checked
+([GHSA-vm7h-wv5r-wjv6](https://github.com/TooTallNate/proxy-agents/security/advisories/GHSA-vm7h-wv5r-wjv6), published
+on 2026-12-31). It comes through the package that `@vercel/nft` uses to locate prebuilt native binaries, which loads it
+only in its own `install` command and only when a proxy is set, and every 2.x release of that package admits 7.0.7.
 `terser` 5.51.3 is another. Before it, minifying with an input source map copies that map's embedded sources into the
 output map even when sources are excluded ([GHSA-6jpm-p5cq-9q44](https://github.com/advisories/GHSA-6jpm-p5cq-9q44)).
 It comes through the minifier plugin of Nitro's server build, whose releases admit 5.51.3.
