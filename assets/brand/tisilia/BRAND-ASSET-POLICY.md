@@ -77,7 +77,7 @@ For permitted editorial, documentation, and integration uses, these changes are 
 Do not:
 
 - Distort aspect ratio.
-- Mirror Tisilia-chan artwork when doing so moves the asymmetric connection-ring hair accessory to the opposite side.
+- Mirror Tisilia-chan artwork when doing so moves the asymmetric star hairpin to the opposite side.
 - Change the logo or character in a way that could be mistaken for a new official version.
 - Remove provenance or attribution information from files where such information is included as documentation.
 
